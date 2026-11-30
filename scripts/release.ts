@@ -109,7 +109,8 @@ type RefusalReason =
   | "not-on-npm"
   | "tags-split"
   | "release-running"
-  | "canary-took-latest";
+  | "canary-took-latest"
+  | "canary-taken";
 
 /** Publishing now would ship the wrong thing; the message says what the maintainer does next. */
 class ReleaseRefused extends Error {
@@ -309,7 +310,7 @@ function nextCanary(planned: string): Result<string> {
   let highest = 0;
 
   for (const { name } of PACKAGES) {
-    const versions = publishedVersions(name);
+    const versions = publishedVersionsIfAny(name);
 
     if (versions._tag === "err") {
       return versions;
@@ -713,6 +714,34 @@ function publishedVersions(name: string): Result<ReadonlySet<string>> {
   return ok(new Set(value));
 }
 
+/**
+ * Every version npm has of `name`, and none when npm has no such package (E404): a package's first
+ * upload numbers its canary from 1, as on the token path in CONTRIBUTING.md#repository-setup.
+ */
+function publishedVersionsIfAny(name: string): Result<ReadonlySet<string>> {
+  const versions = publishedVersions(name);
+
+  if (versions._tag === "ok") {
+    return versions;
+  }
+
+  const { cause } = versions.error;
+  const stdout = typeof cause === "object" && cause !== null && "stdout" in cause ? String(cause.stdout) : "";
+  const parsed = parseJson("npm view", stdout);
+  const code =
+    parsed._tag === "ok" &&
+    typeof parsed.value === "object" &&
+    parsed.value !== null &&
+    "error" in parsed.value &&
+    typeof parsed.value.error === "object" &&
+    parsed.value.error !== null &&
+    "code" in parsed.value.error
+      ? parsed.value.error.code
+      : undefined;
+
+  return code === "E404" ? ok(new Set()) : versions;
+}
+
 /** When npm received each version of `name`, as epoch milliseconds. */
 function publishTimes(name: string): Result<ReadonlyMap<string, number>> {
   const command = `npm view ${name} time --json`;
@@ -1077,6 +1106,12 @@ function publish(channel: PublishChannel): Result<void> {
     if (free._tag === "err") {
       return free;
     }
+  } else {
+    const fresh = requireCanaryFresh(version.value);
+
+    if (fresh._tag === "err") {
+      return fresh;
+    }
   }
 
   // changeset publish skips a version npm already has, so a rerun after a partial failure uploads only the rest.
@@ -1096,6 +1131,32 @@ function publish(channel: PublishChannel): Result<void> {
   }
 
   return channel === "canary" ? requireLatestNotOn(version.value) : recordRelease(tag, commit.value);
+}
+
+/**
+ * Refuses a canary number npm already has for either package. Prepare numbers past every canary npm
+ * lists, so a taken number means npm's listing was stale and another run took it; `changeset publish`
+ * would skip the upload and the promotion would move `canary` to that run's build.
+ */
+function requireCanaryFresh(version: string): Result<void> {
+  for (const { name } of PACKAGES) {
+    const versions = publishedVersionsIfAny(name);
+
+    if (versions._tag === "err") {
+      return versions;
+    }
+
+    if (versions.value.has(version)) {
+      return err(
+        new ReleaseRefused(
+          "canary-taken",
+          `${name} already has ${version} on npm, so another run took this number; nothing was published. The next merge with a pending bump publishes the next canary`
+        )
+      );
+    }
+  }
+
+  return ok(undefined);
 }
 
 /**
