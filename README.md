@@ -25,13 +25,11 @@ start, so it takes them as a dependency. The two publish together under one vers
 provenance, from `main`: a canary for each merge that leaves a version bump pending, and stable
 versions through the Version Packages PR ([Releases](CONTRIBUTING.md#releases)).
 
-Canary releases are off until the packages are ready
-([#4](https://github.com/elmeragroup/intl/issues/4)). Once they are on, install a canary pair at one
-exact version: resolve the tools' canary, write both entries at that exact version, then install.
-The tools pin the runtime's exact version, so that pair always matches. Write the entries rather
-than using `pnpm add`. Over an existing `^0.1.0` entry, `pnpm add` keeps the caret, even with
-`--save-exact`, and saves the runtime as `^<canary>`; a later update could then move the runtime
-alone. The command writes the tools for a bundled app; a server with no bundler writes them under
+To install a canary pair, take one exact version: resolve the tools' canary, write both entries at
+that exact version, then install. The tools pin the runtime's exact version, so that pair always
+matches. Write the entries rather than using `pnpm add`. Over an existing `^0.1.0` entry, `pnpm add`
+keeps the caret, even with `--save-exact`, and saves the runtime as `^<canary>`; a later update could
+then move the runtime alone. The command writes the tools for a bundled app; a server with no bundler writes them under
 `dependencies` instead.
 
 ```sh

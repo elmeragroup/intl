@@ -151,7 +151,7 @@ Each kind of test lives with its owner:
 ## Public behavior and releases
 
 The two public packages version together, as one `fixed` group in `.changeset/config.json`, and
-publish to npm from `main` through trusted publishing: canaries of pending changesets (off until the packages are ready, #4), and stable
+publish to npm from `main` through trusted publishing: canaries of pending changesets, and stable
 versions through the Version Packages PR ([CONTRIBUTING.md](CONTRIBUTING.md#releases)). Each ships
 its `LICENSE` and a `NOTICE` with the licenses of the third-party code in its `dist`, declarations
 included: the runtime's covers next-intl's relative-time rules and intl-messageformat and its

@@ -1,9 +1,9 @@
 name: Publish Release
 
 # Called by merge.yml after the checks and e2e jobs pass on a push to main. scripts/release.ts picks
-# the channel from the checked commit: a pending bump on main's head would publish a canary of both
-# packages, but canary releases are off until the packages are ready (#4); the merged Version Packages commit publishes its version under latest and records it as a
-# GitHub release; any other commit publishes nothing.
+# the channel from the checked commit: a pending bump on main's head publishes a canary of both
+# packages under canary; the merged Version Packages commit publishes its version under latest and
+# records it as a GitHub release; any other commit publishes nothing.
 on:
   workflow_call:
 
@@ -57,15 +57,10 @@ jobs:
         id: prepare
         run: node scripts/release.ts prepare "$GITHUB_OUTPUT"
 
-      # Canary releases are off until the packages are ready (#4): a canary run stops after Prepare.
-      - name: Canary releases are off
-        if: ${{ steps.prepare.outputs.channel == 'canary' }}
-        run: echo "::notice::canary releases are off until the packages are ready (#4); nothing is published"
-
       # Only the published packages: the example apps' builds (Next, Vite, Nitro) would run more dependency code
       # in the job that holds the OIDC token, for nothing it publishes.
       - name: Build
-        if: ${{ steps.prepare.outputs.channel == 'stable' }}
+        if: ${{ steps.prepare.outputs.channel != 'none' }}
         run: pnpm turbo run build --filter=@elmeragroup/intl --filter=@elmeragroup/intl-tools
 
       # pnpm publish and npm dist-tag exchange the job's OIDC token for a short-lived token (trusted
@@ -73,7 +68,7 @@ jobs:
       # so no version can publish unsigned. pnpm reads pnpm_config_*/PNPM_CONFIG_* variables, not
       # npm_config_* (pnpm.io/configuring).
       - name: Publish
-        if: ${{ steps.prepare.outputs.channel == 'stable' }}
+        if: ${{ steps.prepare.outputs.channel != 'none' }}
         env:
           CHANNEL: ${{ steps.prepare.outputs.channel }}
           GH_TOKEN: ${{ github.token }}

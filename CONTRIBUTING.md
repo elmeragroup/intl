@@ -210,10 +210,8 @@ the checked commit. Pull requests never publish.
       Until then, merges publish canaries planned from the lowered version. This includes a
       revert of the first version commit back to `0.0.0`: only the commit that adds the packages,
       a root commit or one whose parent has neither manifest, skips the comparison.
-  - **canary**: off until the packages are ready
-    ([#4](https://github.com/elmeragroup/intl/issues/4)): the job prepares the canary as below, then
-    skips Build and Publish with a notice. When on, it runs when the pending changesets bump the
-    fixed group and the commit is still `main`'s head (`git ls-remote`).
+  - **canary**: the pending changesets bump the fixed group and the commit is still `main`'s head
+    (`git ls-remote`).
     `changeset version --snapshot canary` writes `x.y.z-canary.<UTC datetime>` into the job's
     checkout (`x.y.z` is the planned version; nothing is committed), and the script checks that both packages carry that one
     canary version. A run for a commit that is no longer the head skips with a log line, so a
