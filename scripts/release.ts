@@ -305,12 +305,12 @@ function plannedVersion(): Result<string | undefined> {
   return ok(version);
 }
 
-/** The next canary of `planned`: one past the highest canary of `planned` either package has on npm, from 1. */
+/** The next canary of `planned`: one past the highest canary of `planned` either package took on npm, from 1. */
 function nextCanary(planned: string): Result<string> {
   let highest = 0;
 
   for (const { name } of PACKAGES) {
-    const versions = publishedVersionsIfAny(name);
+    const versions = takenVersions(name);
 
     if (versions._tag === "err") {
       return versions;
@@ -714,32 +714,44 @@ function publishedVersions(name: string): Result<ReadonlySet<string>> {
   return ok(new Set(value));
 }
 
-/**
- * Every version npm has of `name`, and none when npm has no such package (E404): a package's first
- * upload numbers its canary from 1, as on the token path in CONTRIBUTING.md#repository-setup.
- */
-function publishedVersionsIfAny(name: string): Result<ReadonlySet<string>> {
-  const versions = publishedVersions(name);
-
-  if (versions._tag === "ok") {
-    return versions;
-  }
-
-  const { cause } = versions.error;
+/** Whether `error` is npm reporting that it has no such package (`npm view --json` prints E404). */
+function isNotFound(error: ReleaseError): boolean {
+  const { cause } = error;
   const stdout = typeof cause === "object" && cause !== null && "stdout" in cause ? String(cause.stdout) : "";
   const parsed = parseJson("npm view", stdout);
-  const code =
+
+  return (
     parsed._tag === "ok" &&
     typeof parsed.value === "object" &&
     parsed.value !== null &&
     "error" in parsed.value &&
     typeof parsed.value.error === "object" &&
     parsed.value.error !== null &&
-    "code" in parsed.value.error
-      ? parsed.value.error.code
-      : undefined;
+    "code" in parsed.value.error &&
+    parsed.value.error.code === "E404"
+  );
+}
 
-  return code === "E404" ? ok(new Set()) : versions;
+/**
+ * Every version number of `name` npm will not take again: those it lists, and those in its `time` map,
+ * which keeps an unpublished version's entry while `versions` drops it. None when npm has no such
+ * package (E404): a package's first upload numbers its canary from 1, as on the token path in
+ * CONTRIBUTING.md#repository-setup.
+ */
+function takenVersions(name: string): Result<ReadonlySet<string>> {
+  const versions = publishedVersions(name);
+
+  if (versions._tag === "err") {
+    return isNotFound(versions.error) ? ok(new Set()) : versions;
+  }
+
+  const times = publishTimes(name);
+
+  if (times._tag === "err") {
+    return times;
+  }
+
+  return ok(new Set([...versions.value, ...times.value.keys()]));
 }
 
 /** When npm received each version of `name`, as epoch milliseconds. */
@@ -1134,13 +1146,14 @@ function publish(channel: PublishChannel): Result<void> {
 }
 
 /**
- * Refuses a canary number npm already has for either package. Prepare numbers past every canary npm
- * lists, so a taken number means npm's listing was stale and another run took it; `changeset publish`
- * would skip the upload and the promotion would move `canary` to that run's build.
+ * Refuses a canary number npm already took for either package. Prepare numbers past every canary npm
+ * lists, so a taken number means this run's earlier attempt or another run took it since; `changeset
+ * publish` would skip the upload and the promotion would move `canary` to that build. It reads the same
+ * listing as prepare, so a listing stale for a whole CI cycle still gets past it (#139).
  */
 function requireCanaryFresh(version: string): Result<void> {
   for (const { name } of PACKAGES) {
-    const versions = publishedVersionsIfAny(name);
+    const versions = takenVersions(name);
 
     if (versions._tag === "err") {
       return versions;
@@ -1150,7 +1163,7 @@ function requireCanaryFresh(version: string): Result<void> {
       return err(
         new ReleaseRefused(
           "canary-taken",
-          `${name} already has ${version} on npm, so another run took this number; nothing was published. The next merge with a pending bump publishes the next canary`
+          `${name} already took ${version} on npm, from an earlier attempt of this run or from another run; nothing more was published. While this commit is main's head a rerun publishes the next number; otherwise the next merge with a pending bump does`
         )
       );
     }
