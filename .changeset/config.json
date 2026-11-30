@@ -17,6 +17,6 @@
   "format": "oxfmt",
   "snapshot": {
     "useCalculatedVersion": true,
-    "prereleaseTemplate": "{tag}.{datetime}"
+    "prereleaseTemplate": "{tag}"
   }
 }

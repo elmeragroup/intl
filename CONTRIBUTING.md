@@ -212,9 +212,11 @@ the checked commit. Pull requests never publish.
       a root commit or one whose parent has neither manifest, skips the comparison.
   - **canary**: the pending changesets bump the fixed group and the commit is still `main`'s head
     (`git ls-remote`).
-    `changeset version --snapshot canary` writes `x.y.z-canary.<UTC datetime>` into the job's
-    checkout (`x.y.z` is the planned version; nothing is committed), and the script checks that both packages carry that one
-    canary version. A run for a commit that is no longer the head skips with a log line, so a
+    Canaries are numbered as `@elmeragroup/fuse` and `@elmeragroup/internal` number theirs:
+    `x.y.z-canary.<n>`, where `x.y.z` is the planned version and `<n>` is one more than the highest
+    canary of `x.y.z` either package has on npm, from 1 (`0.1.0-canary.1`, `0.1.0-canary.2`, and so on).
+    `changeset version --snapshot canary.<n>` writes it into the job's checkout (nothing is
+    committed), and the script checks that both packages carry that one canary version. A run for a commit that is no longer the head skips with a log line, so a
     delayed run or a rerun cannot move `canary` back to older code; a failed lookup fails the job. A
     changeset of only `none` entries bumps nothing.
   - **none**: every other commit, such as a docs change after a stable release.
@@ -238,8 +240,8 @@ before `@elmeragroup/intl-tools`, which pins its exact version), then move `cana
 both with `npm dist-tag add`. A channel tag therefore never points at half a pair. `latest` only
 moves forward: a stable run whose version is not newer than npm's current `latest` leaves it, and a
 stable always displaces a prerelease. `canary` relies on the head check instead, because a canary's
-order is its datetime: after a changeset is reverted, the next canary can plan a lower version and
-still be the newest code. npm gives `latest` to a package's first upload whatever its `--tag`
+order is its publish order: after a changeset is reverted, the next canary can plan a lower version
+and still be the newest code. npm gives `latest` to a package's first upload whatever its `--tag`
 ([npm/cli#8490](https://github.com/npm/cli/issues/8490)), so a canary job fails with
 `canary-took-latest` if its canary took `latest`; see [Repository setup](#repository-setup). `pnpm publish` and
 `npm dist-tag` authenticate through npm trusted publishing (the job's OIDC token, no stored npm
@@ -252,7 +254,7 @@ token), and `PNPM_CONFIG_PROVENANCE=true` makes every upload carry provenance or
   GitHub release are repeatable, so the rerun finishes what is missing. Rerunning an older stable run
   cannot move `latest` back.
 - **A canary run failed.** A rerun publishes only while its commit is still `main`'s head, and then
-  under a new datetime. Once `main` has moved, a canary rerun skips, so it cannot repair anything; the
+  under the next number. Once `main` has moved, a canary rerun skips, so it cannot repair anything; the
   next merge with a pending bump publishes the next canary. A canary version left under `pending` by a
   failed run stays on npm, unused and untagged by any channel.
 - **The two packages' channel tags are split**, because a promotion failed after moving one of them.
@@ -265,8 +267,8 @@ token), and `PNPM_CONFIG_PROVENANCE=true` makes every upload carry provenance or
   3. From a session logged in to npm and to `gh`, with publish rights on both packages, run
      `node scripts/release.ts promote <version> <canary|latest>`. It refuses while a Merge run on
      `main` has not completed, checks that both packages have `<version>` on npm, reads both tags
-     and decides for the pair before writing either. A tag moves only forward (`canary` by snapshot
-     datetime, `latest` by semver), and a tag already at `<version>` stays. If the tags differ and
+     and decides for the pair before writing either. A tag moves only forward (`canary` by npm publish
+     time, `latest` by semver), and a tag already at `<version>` stays. If the tags differ and
      one is ahead of `<version>`, it refuses and names the version that aligns both, when both
      packages have it. npm may prompt for a one-time password.
   4. `gh workflow enable merge.yml --repo elmeragroup/intl`. Never merge, or bypass branch

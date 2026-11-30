@@ -17,15 +17,16 @@
  *   lowered version (a reverted version commit) fails too: npm never takes a version twice. Only the
  *   commit that adds the packages, whose parent has neither manifest, skips the comparison.
  * - canary: pending changesets bump the fixed group, and the commit is still `origin/main`'s head.
- *   `changeset version --snapshot canary` writes `x.y.z-canary.<UTC datetime>` (x.y.z is the planned
- *   version) into this disposable checkout only. A run for an older commit skips, so a delayed run or
- *   a rerun cannot move `canary` back to older code.
+ *   `changeset version --snapshot canary.<n>` writes `x.y.z-canary.<n>` into this disposable checkout
+ *   only: x.y.z is the planned version and n is one more than the highest canary of x.y.z that either
+ *   package has on npm, from 1. A run for an older commit skips, so a delayed run or a rerun cannot
+ *   move `canary` back to older code.
  * - none: anything else.
  *
  * Both channels publish under the staging dist-tag `pending`, then promote both packages to `canary` or
  * `latest`, so a channel tag never points at one package of a pair whose other upload failed. `latest`
  * only moves forward, so rerunning an older stable run cannot roll it back; `canary` relies on the head
- * check. `promote` moves either tag only forward, ordering canaries by their snapshot datetime, refuses
+ * check. `promote` moves either tag only forward, ordering canaries by their npm publish time, refuses
  * any move that would leave the pair split, and refuses while a Merge run on `main` could publish.
  */
 import { execFileSync } from "node:child_process";
@@ -39,6 +40,8 @@ const PACKAGES = [
   { name: "@elmeragroup/intl-tools", directory: "packages/intl-tools" },
 ] as const;
 const STATUS_FILE = ".artifacts/release/status.json";
+/** The runtime, which every release uploads first (the tools pin its exact version). */
+const RUNTIME = PACKAGES[0].name;
 /** The dist-tag both packages publish under before either channel tag moves. */
 const STAGING_TAG = "pending";
 const REPOSITORY = "elmeragroup/intl";
@@ -48,8 +51,11 @@ const BUMP_TYPES: ReadonlySet<unknown> = new Set(["major", "minor", "patch"]);
 const RELEASE_WORKFLOW = "merge.yml";
 /** Every run status that is not `completed`: such a run can still publish. */
 const ACTIVE_RUN_STATUSES = ["queued", "in_progress", "requested", "waiting", "pending"] as const;
-/** A canary version as `.changeset/config.json`'s `{tag}.{datetime}` snapshot template writes it. */
-const CANARY_VERSION = /^\d+\.\d+\.\d+-canary\.(\d{14})$/u;
+/**
+ * A canary version as `prepareCanary` numbers it: the planned version, then a counter from 1 that counts
+ * the canaries npm has of that planned version, as `@elmeragroup/fuse` and `@elmeragroup/internal` do.
+ */
+const CANARY_VERSION = /^(\d+\.\d+\.\d+)-canary\.([1-9]\d*)$/u;
 
 /** Where a run publishes: a canary of pending changesets, the stable version on `main`, or nothing. */
 type Channel = "canary" | "stable" | "none";
@@ -231,8 +237,11 @@ function releaseVersion(source: ManifestSource): Result<string> {
   return ok(version);
 }
 
-/** Whether the pending changesets bump the fixed group; a changeset of only `none` entries does not. */
-function plansBump(): Result<boolean> {
+/**
+ * The version the pending changesets plan for the fixed group, or `undefined` when they bump nothing (a
+ * changeset of only `none` entries bumps nothing).
+ */
+function plannedVersion(): Result<string | undefined> {
   mkdirSync(dirname(resolve(ROOT, STATUS_FILE)), { recursive: true });
   const ran = stream("pnpm", ["exec", "changeset", "status", "--output", STATUS_FILE]);
 
@@ -264,13 +273,58 @@ function plansBump(): Result<boolean> {
   }
 
   const releases: ReadonlyArray<unknown> = value.releases;
+  const names: ReadonlySet<unknown> = new Set(PACKAGES.map(({ name }) => name));
+  const planned = new Set<string>();
 
-  return ok(
-    releases.some(
-      (release) =>
-        typeof release === "object" && release !== null && "type" in release && BUMP_TYPES.has(release.type)
-    )
-  );
+  for (const release of releases) {
+    if (
+      typeof release !== "object" ||
+      release === null ||
+      !("type" in release) ||
+      !BUMP_TYPES.has(release.type) ||
+      !("name" in release) ||
+      !names.has(release.name)
+    ) {
+      continue;
+    }
+
+    if (!("newVersion" in release) || typeof release.newVersion !== "string") {
+      return err(new UnexpectedFile(STATUS_FILE, `no newVersion for ${String(release.name)}`));
+    }
+
+    planned.add(release.newVersion);
+  }
+
+  const [version, ...others] = planned;
+
+  if (others.length > 0) {
+    return err(new VersionMismatch([...planned], "the fixed group must plan one version"));
+  }
+
+  return ok(version);
+}
+
+/** The next canary of `planned`: one past the highest canary of `planned` either package has on npm, from 1. */
+function nextCanary(planned: string): Result<string> {
+  let highest = 0;
+
+  for (const { name } of PACKAGES) {
+    const versions = publishedVersions(name);
+
+    if (versions._tag === "err") {
+      return versions;
+    }
+
+    for (const version of versions.value) {
+      const match = CANARY_VERSION.exec(version);
+
+      if (match?.[1] === planned) {
+        highest = Math.max(highest, Number(match[2]));
+      }
+    }
+  }
+
+  return ok(`${planned}-canary.${highest + 1}`);
 }
 
 /** The checked commit, as git reports it. */
@@ -305,7 +359,7 @@ function mainHead(): Result<{ readonly checked: string; readonly head: string }>
   return ok({ checked: checked.value, head });
 }
 
-function prepareCanary(): Result<Channel> {
+function prepareCanary(planned: string): Result<Channel> {
   const commits = mainHead();
 
   if (commits._tag === "err") {
@@ -322,7 +376,15 @@ function prepareCanary(): Result<Channel> {
     return ok("none");
   }
 
-  const versioned = stream("pnpm", ["exec", "changeset", "version", "--snapshot", "canary"]);
+  const canary = nextCanary(planned);
+
+  if (canary._tag === "err") {
+    return canary;
+  }
+
+  // `.changeset/config.json`'s snapshot template is `{tag}`, so the tag carries the counter.
+  const tag = canary.value.slice(planned.length + 1);
+  const versioned = stream("pnpm", ["exec", "changeset", "version", "--snapshot", tag]);
 
   if (versioned._tag === "err") {
     return versioned;
@@ -334,8 +396,8 @@ function prepareCanary(): Result<Channel> {
     return version;
   }
 
-  if (!version.value.includes("-canary.")) {
-    return err(new VersionMismatch([version.value], "the snapshot must write a -canary. version"));
+  if (version.value !== canary.value) {
+    return err(new VersionMismatch([version.value], `the snapshot must write ${canary.value}`));
   }
 
   process.stdout.write(`canary ${version.value}\n`);
@@ -376,7 +438,36 @@ function isAfter(candidate: ParsedVersion, current: ParsedVersion): boolean {
     return candidate.prerelease === undefined && current.prerelease !== undefined;
   }
 
-  return candidate.prerelease > current.prerelease;
+  return prereleaseAfter(candidate.prerelease.split("."), current.prerelease.split("."));
+}
+
+/**
+ * Semver precedence of two prereleases, identifier by identifier: numbers compare numerically and order
+ * before words, and with an equal prefix the longer one is later. So `canary.10` is after `canary.9`.
+ */
+function prereleaseAfter(candidate: ReadonlyArray<string>, current: ReadonlyArray<string>): boolean {
+  for (const [index, part] of candidate.entries()) {
+    const other = current[index];
+
+    if (other === undefined) {
+      return true;
+    }
+
+    if (part === other) {
+      continue;
+    }
+
+    const numeric = /^\d+$/u.test(part);
+    const otherNumeric = /^\d+$/u.test(other);
+
+    if (numeric && otherNumeric) {
+      return Number(part) > Number(other);
+    }
+
+    return numeric === otherNumeric ? part > other : otherNumeric;
+  }
+
+  return false;
 }
 
 /** How `next` orders against `previous`; an unparsable version is an error naming `source`. */
@@ -482,30 +573,30 @@ function prepare(): Result<Channel> {
     return raised;
   }
 
-  const bump = plansBump();
+  const planned = plannedVersion();
 
-  if (bump._tag === "err") {
-    return bump;
+  if (planned._tag === "err") {
+    return planned;
   }
 
   if (raised.value) {
-    return bump.value
-      ? err(
+    return planned.value === undefined
+      ? ok("stable")
+      : err(
           new ReleaseRefused(
             "stale-release-pr",
             "this commit versions the packages, but changesets still plan a bump: the Version Packages PR was merged while behind main, so its version can be too low (a patch for a breaking change). Nothing was published. The Version Packages job on this push regenerates the release PR from the pending changesets; merge that PR to release"
           )
-        )
-      : ok("stable");
+        );
   }
 
-  if (!bump.value) {
+  if (planned.value === undefined) {
     process.stdout.write("nothing to release: no pending bump, and this commit versioned nothing\n");
 
     return ok("none");
   }
 
-  return prepareCanary();
+  return prepareCanary(planned.value);
 }
 
 /** The GitHub release body: each package's changelog at the release tag. */
@@ -532,8 +623,9 @@ function distTag(name: string, tag: ChannelTag): Result<string | undefined> {
 /**
  * How `next` orders against `current` on a channel tag.
  *
- * - `canary`: by snapshot UTC datetime, the canary's real order and the one CI's head check keeps.
- *   After a reverted minor changeset, `0.1.1-canary.<later>` is newer than `0.2.0-canary.<earlier>`.
+ * - `canary`: by npm publish time, the canary's real order and the one CI's head check keeps. After a
+ *   reverted minor changeset, `0.1.1-canary.1` is newer than `0.2.0-canary.3`. The times are the
+ *   runtime's, which every release uploads first, so it has every version the tools have.
  * - `latest`: semver order, except that a release always displaces a prerelease. npm gives `latest` to
  *   a package's first upload even under another tag (npm/cli#8490), so `latest` can start on a canary
  *   (or the `0.0.0-stage` placeholder) whose core is above the first stable.
@@ -546,21 +638,33 @@ function channelOrder(next: string, current: string, tag: ChannelTag): Result<"a
   }
 
   if (tag === "canary") {
-    const nextTime = CANARY_VERSION.exec(next)?.[1];
-    const currentTime = CANARY_VERSION.exec(current)?.[1];
+    if (!CANARY_VERSION.test(next) || !CANARY_VERSION.test(current)) {
+      return err(
+        new UnexpectedFile(source, `cannot order ${next} against ${current}: canary needs x.y.z-canary.<n>`)
+      );
+    }
+
+    const times = publishTimes(RUNTIME);
+
+    if (times._tag === "err") {
+      return times;
+    }
+
+    const nextTime = times.value.get(next);
+    const currentTime = times.value.get(current);
 
     if (nextTime === undefined || currentTime === undefined) {
       return err(
         new UnexpectedFile(
           source,
-          `cannot order ${next} against ${current}: canary needs x.y.z-canary.<datetime>`
+          `cannot order ${next} against ${current}: ${RUNTIME} has no publish time for both`
         )
       );
     }
 
-    // Same datetime with different versions cannot come from one snapshot run; refuse to guess.
+    // Two uploads in the same millisecond cannot come from the serialized release job; refuse to guess.
     if (nextTime === currentTime) {
-      return err(new UnexpectedFile(source, `${next} and ${current} share a snapshot datetime`));
+      return err(new UnexpectedFile(source, `${next} and ${current} share a publish time`));
     }
 
     return ok(nextTime > currentTime ? "after" : "before");
@@ -607,6 +711,40 @@ function publishedVersions(name: string): Result<ReadonlySet<string>> {
   }
 
   return ok(new Set(value));
+}
+
+/** When npm received each version of `name`, as epoch milliseconds. */
+function publishTimes(name: string): Result<ReadonlyMap<string, number>> {
+  const command = `npm view ${name} time --json`;
+  const listed = capture("npm", ["view", name, "time", "--json"]);
+
+  if (listed._tag === "err") {
+    return listed;
+  }
+
+  const parsed = parseJson(command, listed.value);
+
+  if (parsed._tag === "err") {
+    return parsed;
+  }
+
+  const { value } = parsed;
+
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return err(new UnexpectedFile(command, "not a time map"));
+  }
+
+  const times = new Map<string, number>();
+
+  for (const [version, time] of Object.entries(value)) {
+    const at = typeof time === "string" ? Date.parse(time) : Number.NaN;
+
+    if (!Number.isNaN(at)) {
+      times.set(version, at);
+    }
+  }
+
+  return ok(times);
 }
 
 /** The packages missing `version` on npm; empty when both have it. */
@@ -1084,14 +1222,16 @@ function main(args: ReadonlyArray<string>): Result<void> | "usage" {
   }
 
   if (command === "plan") {
-    const bump = plansBump();
+    const planned = plannedVersion();
 
-    if (bump._tag === "err") {
-      return bump;
+    if (planned._tag === "err") {
+      return planned;
     }
 
-    process.stdout.write(`pending bump: ${String(bump.value)}\n`);
-    writeOutput(first, `bump=${String(bump.value)}`);
+    const bump = String(planned.value !== undefined);
+
+    process.stdout.write(`pending bump: ${bump}\n`);
+    writeOutput(first, `bump=${bump}`);
 
     return ok(undefined);
   }
