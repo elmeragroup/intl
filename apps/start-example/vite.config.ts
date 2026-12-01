@@ -4,7 +4,7 @@ import viteReact from "@vitejs/plugin-react";
 import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
 
-import { intl } from "@elmeragroup/intl-tools/vite";
+import { intl } from "@elmeragroup/intl/vite";
 
 export default defineConfig({
   server: { port: 3031 },

@@ -1,1 +1,1 @@
-/// <reference types="@elmeragroup/intl-tools/po" />
+/// <reference types="@elmeragroup/intl/po" />

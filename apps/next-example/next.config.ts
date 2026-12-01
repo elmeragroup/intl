@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-import { withIntl } from "@elmeragroup/intl-tools/next";
+import { withIntl } from "@elmeragroup/intl/next/plugin";
 
 const config = {
   reactStrictMode: true,

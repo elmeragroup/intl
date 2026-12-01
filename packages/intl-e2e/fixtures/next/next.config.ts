@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 import createMDX from "@next/mdx";
 
-import { withIntl } from "@elmeragroup/intl-tools/next";
+import { withIntl } from "@elmeragroup/intl/next/plugin";
 
 // @next/mdx composed as a Next.js host app with MDX pages composes it.
 const withMDX = createMDX({ options: { remarkPlugins: [], rehypePlugins: [] } });
