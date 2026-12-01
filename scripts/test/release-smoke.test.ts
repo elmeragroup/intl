@@ -19,10 +19,20 @@ afterEach(() => {
   }
 });
 
-// A loadable Next plugin, a bin that runs `extract` and writes the catalog, and a valid `/core` module: each case
-// replaces one of these with a broken file or drops it.
+// A loadable Next plugin, a bin that runs `extract` and writes the catalog, a `/core` with its Catalog type and the
+// `/po` declarations of *.po imports: an archive of these passes every check, and each case replaces one with a broken
+// file or drops it.
 const WORKING_FILES = {
   "dist/core.js": "export {};\n",
+  "dist/core.d.ts": "export type Catalog = { readonly [key: string]: string };\n",
+  "po.d.ts": [
+    'declare module "*.po" {',
+    '  import type { Catalog } from "@elmeragroup/intl/core";',
+    "  const catalog: Catalog;",
+    "  export default catalog;",
+    "}",
+    "",
+  ].join("\n"),
   "dist/react.js": "export {};\n",
   "dist/react-server.js": "export {};\n",
   "dist/tools/next.js": "export function withIntl(config) { return config; }\n",
@@ -43,13 +53,14 @@ const MANIFEST = {
   type: "module",
   bin: { "elmera-intl": "./tools/bin/elmera-intl.js" },
   exports: {
-    "./core": { "elmera-source": "./src/core.ts", import: "./dist/core.js" },
+    "./core": { "elmera-source": "./src/core.ts", types: "./dist/core.d.ts", import: "./dist/core.js" },
     "./react": {
       "react-server": { "elmera-source": "./src/react-server.tsx", import: "./dist/react-server.js" },
       "elmera-source": "./src/react.tsx",
       import: "./dist/react.js",
     },
     "./next/plugin": { "elmera-source": "./tools/src/next.ts", default: "./dist/tools/next.js" },
+    "./po": { types: "./po.d.ts" },
   },
 };
 
@@ -77,8 +88,8 @@ function archive(files: Readonly<Record<string, string | undefined>>): string {
   return tarball;
 }
 
-// The check the smoke check names when it refuses the archive; it must refuse.
-function refusal(tarball: string): SmokeCheckFailed["check"] {
+// The check the smoke check names when it refuses the archive, or "accepted".
+function outcome(tarball: string): SmokeCheckFailed["check"] | "accepted" {
   try {
     smokeCheckArchive(tarball, { root: ROOT });
   } catch (error) {
@@ -89,10 +100,15 @@ function refusal(tarball: string): SmokeCheckFailed["check"] {
     throw error;
   }
 
-  throw new Error("the smoke check accepted a broken archive");
+  return "accepted";
 }
 
 describe("smokeCheckArchive", () => {
+  // The stand-in passes, so each refusal below is the broken file's doing.
+  it("accepts the working stand-in", () => {
+    expect(outcome(archive({}))).toBe("accepted");
+  });
+
   it.each([
     { broken: "a missing import target", files: { "dist/core.js": undefined }, check: "exports" },
     {
@@ -121,9 +137,12 @@ describe("smokeCheckArchive", () => {
       files: { "tools/bin/elmera-intl.js": "#!/usr/bin/env node\n" },
       check: "bin",
     },
-    // No po.d.ts in the archive: `/// <reference types=".../po" />` does not resolve.
-    { broken: "no /po declarations", files: {}, check: "po-types" },
+    {
+      broken: "/po declarations that declare no *.po module",
+      files: { "po.d.ts": "export {};\n" },
+      check: "po-types",
+    },
   ] as const)("refuses an archive with $broken at the $check check", ({ files, check }) => {
-    expect(refusal(archive(files))).toBe(check);
+    expect(outcome(archive(files))).toBe(check);
   });
 });

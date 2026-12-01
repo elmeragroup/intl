@@ -140,6 +140,8 @@ Each kind of test lives with its owner:
 - Tools behavior, the extraction ↔ runtime differential corpus, the serializer fuzz and the lint
   rule's RuleTester cases: `packages/intl/tools/test/`.
 - The workspace's own lint rules (RuleTester cases) and manifest checks: `tooling/lint/test/`.
+- The workspace scripts' behavior (the release smoke check refusing a broken archive): `scripts/test/`, run by
+  `pnpm test:scripts` (turbo's `//#test:scripts`, part of `ci:checks`).
 - Public surface and client bundle boundary: `packages/intl/test/public-surface.test.ts` and
   `packages/intl/test/bundle-boundary.test.ts`, against the built package.
 - Host integration as consumers get it: `packages/intl-e2e`, whose script builds each fixture app on

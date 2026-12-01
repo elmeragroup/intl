@@ -256,14 +256,6 @@ retry dispatch.
   a version commit that did not come from the release PR, cannot be fixed by a re-run. Fix it on
   `main` and let the Version Packages job regenerate the PR. To undo a release, revert its code in
   an ordinary PR with a changeset, never the version commit: npm never takes a version twice.
-- **The record cannot be created.** The engine creates the tag and the GitHub release with the
-  job's `GITHUB_TOKEN`, which has no `workflows` permission. GitHub refuses that for a commit that
-  changes `.github/workflows/` relative to the default branch
-  ([Create a release](https://docs.github.com/en/rest/releases/releases#create-a-release)), which
-  can happen when `main` has moved on and changed a workflow before a re-run. Then a commit
-  after it publishes the next canary; a stable needs its tag created by a maintainer with workflow
-  rights (`gh api repos/elmeragroup/intl/git/refs -f ref=refs/tags/v<version> -f sha=<commit>`)
-  before the re-run.
 
 Build and publish share a job, so dependency code run by the build can request the job's OIDC token
 while it runs. Removing the request pair from the adapter's environment stops code that reads its
