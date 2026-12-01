@@ -4,17 +4,18 @@
  * and fails closed; the full packed e2e (fixture apps, Playwright) stays in Merge CI.
  *
  * 1. pnpm installs the archive's whole tree from the registry, under the workspace's `minimumReleaseAge`.
- * 2. Every target the installed manifest's `exports` and `bin` name exists, under every condition a consumer resolves
- *    (`elmera-source` points at the workspace's source, which the archive does not ship).
+ * 2. Every target the installed manifest's `exports` and `bin` name is a `./` path to a file in the package, under every
+ *    condition a consumer resolves (`elmera-source` points at the workspace's source, which the archive does not ship).
  * 3. `require("@elmeragroup/intl/next/plugin")` loads in CommonJS, as a `next.config.js` does, and gives `withIntl`.
  * 4. The installed `elmera-intl` bin runs `extract` on a one-file project and writes its catalog.
- * 5. A module importing that catalog through `/// <reference types="@elmeragroup/intl/po" />` type-checks.
+ * 5. A module importing that catalog through `/// <reference types="@elmeragroup/intl/po" />`, in both import forms,
+ *    type-checks as a `Catalog`, never `any`.
  */
 import * as Schema from "effect/Schema";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 /** The package the archive must install as. */
 const PACKAGE_NAME = "@elmeragroup/intl";
@@ -61,25 +62,20 @@ export class SmokeCheckFailed extends Error {
   }
 }
 
-/** What the smoke check takes from the workspace: where its pnpm, release age and type-checker come from. */
-export type SmokeWorkspace = {
-  /** The workspace root, whose `packageManager` and `minimumReleaseAge` the consumer installs under. */
-  readonly root: string;
-};
-
 /**
  * Installs `tarball` into a fresh consumer and runs every check above, removing the consumer afterwards.
  *
  * @param tarball - The archive to check: the bytes the engine publishes.
- * @param workspace - The workspace the release runs in.
+ * @param root - The workspace root: the consumer installs with its `packageManager` under its `minimumReleaseAge`, and
+ *   type-checks with its tsrs.
  * @throws SmokeCheckFailed - at the first check that fails, so the engine uploads nothing. The engine's pack seam is
  *   synchronous and takes a throw as the adapter's failure.
  */
-export function smokeCheckArchive(tarball: string, workspace: SmokeWorkspace): void {
+export function smokeCheckArchive(tarball: string, root: string): void {
   const consumer = mkdtempSync(join(tmpdir(), "intl-release-smoke-"));
 
   try {
-    install(tarball, consumer, workspace);
+    install(tarball, consumer, root);
     passed("install");
     checkTargets(join(consumer, "node_modules", PACKAGE_NAME));
     passed("exports");
@@ -87,7 +83,7 @@ export function smokeCheckArchive(tarball: string, workspace: SmokeWorkspace): v
     passed("next-plugin");
     checkBin(consumer);
     passed("bin");
-    checkPoTypes(consumer, workspace);
+    checkPoTypes(consumer, root);
     passed("po-types");
   } finally {
     rmSync(consumer, { recursive: true, force: true });
@@ -134,8 +130,8 @@ function packageManager(root: string): string {
  * A full install of the archive in a directory outside the workspace, as an app gets it: the workspace's pnpm, and
  * its release age, which a directory outside the workspace does not read.
  */
-function install(tarball: string, consumer: string, workspace: SmokeWorkspace): void {
-  const age = run("install", "pnpm", ["config", "get", "minimumReleaseAge"], workspace.root).trim();
+function install(tarball: string, consumer: string, root: string): void {
+  const age = run("install", "pnpm", ["config", "get", "minimumReleaseAge"], root).trim();
 
   if (!/^\d+$/u.test(age)) {
     throw new SmokeCheckFailed(
@@ -146,7 +142,7 @@ function install(tarball: string, consumer: string, workspace: SmokeWorkspace): 
 
   writeFileSync(
     join(consumer, "package.json"),
-    `${JSON.stringify({ private: true, type: "module", packageManager: packageManager(workspace.root) })}\n`
+    `${JSON.stringify({ private: true, type: "module", packageManager: packageManager(root) })}\n`
   );
   writeFileSync(join(consumer, "pnpm-workspace.yaml"), `minimumReleaseAge: ${age}\n`);
   run("install", "pnpm", ["add", tarball], consumer);
@@ -161,7 +157,21 @@ function exportTargets(target: ExportTargets): ReadonlyArray<string> {
       );
 }
 
-/** Every `exports` and `bin` target of the installed manifest exists. An empty list fails too. */
+/**
+ * Node loads a target only as a `./` path to a file inside the package: a bare path fails the import
+ * (`ERR_INVALID_PACKAGE_TARGET`), and so does a directory (`ERR_UNSUPPORTED_DIR_IMPORT`).
+ */
+function loadable(installed: string, target: string): boolean {
+  const file = resolve(installed, target);
+
+  return (
+    target.startsWith("./") &&
+    file.startsWith(`${installed}${sep}`) &&
+    statSync(file, { throwIfNoEntry: false })?.isFile() === true
+  );
+}
+
+/** Every `exports` and `bin` target of the installed manifest is loadable. An empty list fails too. */
 function checkTargets(installed: string): void {
   const manifestFile = join(installed, "package.json");
 
@@ -179,10 +189,13 @@ function checkTargets(installed: string): void {
     throw new SmokeCheckFailed("exports", "the installed manifest names no export or bin target");
   }
 
-  const missing = targets.filter((target) => !existsSync(join(installed, target)));
+  const unloadable = targets.filter((target) => !loadable(installed, target));
 
-  if (missing.length > 0) {
-    throw new SmokeCheckFailed("exports", `missing from the archive: ${[...new Set(missing)].join(", ")}`);
+  if (unloadable.length > 0) {
+    throw new SmokeCheckFailed(
+      "exports",
+      `not a ./ path to a file in the archive: ${[...new Set(unloadable)].join(", ")}`
+    );
   }
 }
 
@@ -229,10 +242,11 @@ function checkBin(consumer: string): void {
 }
 
 /**
- * `/po` declares `*.po` imports as compiled catalogs: a module importing the catalog the bin wrote type-checks against
- * the installed declarations (and theirs: `skipLibCheck` off), with the workspace's type-checker.
+ * `/po` declares `*.po` and `*.po?source` imports as compiled catalogs: a module importing the catalog the bin wrote in
+ * both forms type-checks against the installed declarations (and theirs: `skipLibCheck` off), with the workspace's
+ * type-checker, and neither import is `any`. The packed e2e's `assertToolsDeclarations` probes the same forms.
  */
-function checkPoTypes(consumer: string, workspace: SmokeWorkspace): void {
+function checkPoTypes(consumer: string, root: string): void {
   writeFileSync(
     join(consumer, "tsconfig.json"),
     `${JSON.stringify({
@@ -254,11 +268,16 @@ function checkPoTypes(consumer: string, workspace: SmokeWorkspace): void {
     [
       `/// <reference types="${PACKAGE_NAME}/po" />`,
       `import type { Catalog } from "${PACKAGE_NAME}/core";`,
-      `import catalog from "./messages/nb.po";`,
+      `import nb from "./messages/nb.po";`,
+      `import en from "./messages/nb.po?source";`,
       "",
-      "export const checked: Catalog = catalog;",
+      "export const catalogs: { readonly nb: Catalog; readonly en: Catalog } = { nb, en };",
+      "// @ts-expect-error a compiled catalog is a Catalog, not any",
+      "export const notAny: number = nb;",
+      "// @ts-expect-error the source catalog too",
+      "export const sourceNotAny: number = en;",
       "",
     ].join("\n")
   );
-  run("po-types", join(workspace.root, "node_modules/.bin/tsrs"), ["--noEmit", "-p", consumer], consumer);
+  run("po-types", join(root, "node_modules/.bin/tsrs"), ["--noEmit", "-p", consumer], consumer);
 }

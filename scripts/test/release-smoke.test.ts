@@ -6,18 +6,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { SmokeCheckFailed, smokeCheckArchive } from "../release-smoke.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
-const scratches: Array<string> = [];
-
-afterEach(() => {
-  for (const scratch of scratches.splice(0)) {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
 
 // A loadable Next plugin, a bin that runs `extract` and writes the catalog, a `/core` with its Catalog type and the
 // `/po` declarations of *.po imports: an archive of these passes every check, and each case replaces one with a broken
@@ -27,6 +20,11 @@ const WORKING_FILES = {
   "dist/core.d.ts": "export type Catalog = { readonly [key: string]: string };\n",
   "po.d.ts": [
     'declare module "*.po" {',
+    '  import type { Catalog } from "@elmeragroup/intl/core";',
+    "  const catalog: Catalog;",
+    "  export default catalog;",
+    "}",
+    'declare module "*.po?source" {',
     '  import type { Catalog } from "@elmeragroup/intl/core";',
     "  const catalog: Catalog;",
     "  export default catalog;",
@@ -64,14 +62,18 @@ const MANIFEST = {
   },
 };
 
-// A tarball as `pnpm pack` lays one out (everything under `package/`), from the working files with `files` applied.
-function archive(files: Readonly<Record<string, string | undefined>>): string {
+// A tarball as `pnpm pack` lays one out (everything under `package/`), from the working files with `files` applied and
+// the manifest with `exports` added.
+function archive(
+  files: Readonly<Record<string, string | undefined>>,
+  exports: Readonly<Record<string, { readonly import: string }>> = {}
+): string {
   const scratch = mkdtempSync(join(tmpdir(), "intl-release-smoke-test-"));
-  scratches.push(scratch);
+  onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
   const contents = new Map<string, string | undefined>([
     ...Object.entries(WORKING_FILES),
     ...Object.entries(files),
-    ["package.json", `${JSON.stringify(MANIFEST)}\n`],
+    ["package.json", `${JSON.stringify({ ...MANIFEST, exports: { ...MANIFEST.exports, ...exports } })}\n`],
   ]);
 
   for (const [path, text] of contents) {
@@ -91,7 +93,7 @@ function archive(files: Readonly<Record<string, string | undefined>>): string {
 // The check the smoke check names when it refuses the archive, or "accepted".
 function outcome(tarball: string): SmokeCheckFailed["check"] | "accepted" {
   try {
-    smokeCheckArchive(tarball, { root: ROOT });
+    smokeCheckArchive(tarball, ROOT);
   } catch (error) {
     if (error instanceof SmokeCheckFailed) {
       return error.check;
@@ -118,6 +120,18 @@ describe("smokeCheckArchive", () => {
     },
     { broken: "a missing bin target", files: { "tools/bin/elmera-intl.js": undefined }, check: "exports" },
     {
+      broken: "an import target without ./ (dist/start.js)",
+      exports: { "./start": { import: "dist/start.js" } },
+      files: { "dist/start.js": "export {};\n" },
+      check: "exports",
+    },
+    {
+      broken: "a directory as an import target",
+      exports: { "./start": { import: "./dist/tools" } },
+      files: {},
+      check: "exports",
+    },
+    {
       broken: "a Next plugin that throws on require",
       files: { "dist/tools/next.js": 'throw new Error("broken");\n' },
       check: "next-plugin",
@@ -142,7 +156,12 @@ describe("smokeCheckArchive", () => {
       files: { "po.d.ts": "export {};\n" },
       check: "po-types",
     },
-  ] as const)("refuses an archive with $broken at the $check check", ({ files, check }) => {
-    expect(outcome(archive(files))).toBe(check);
+    {
+      broken: "/po declarations that make *.po imports any",
+      files: { "po.d.ts": 'declare module "*.po";\n' },
+      check: "po-types",
+    },
+  ] as const)("refuses an archive with $broken at the $check check", ({ files, exports, check }) => {
+    expect(outcome(archive(files, exports))).toBe(check);
   });
 });

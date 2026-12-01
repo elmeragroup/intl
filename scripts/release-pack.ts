@@ -9,6 +9,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import type { ReleaseIntent } from "@elmeragroup/internal/release";
+
 import { smokeCheckArchive } from "./release-smoke.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -31,19 +33,6 @@ const RELEASE_CREDENTIAL_ENV = [
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
   "ACTIONS_ID_TOKEN_REQUEST_URL",
 ] as const;
-
-/**
- * The release identity the engine passes: structurally its `ReleaseIntent`, which this module does not import so it
- * stays free of the engine's Effect types.
- */
-export type PackIntent = {
-  /** The version to publish, `x.y.z` or `x.y.z-canary.<n>`. */
-  readonly version: string;
-  /** The full SHA of the checked commit. */
-  readonly commit: string;
-  /** The channel the engine promotes the version to. */
-  readonly channel: "canary" | "stable";
-};
 
 /**
  * Runs `work` with the publish credentials removed from `process.env`, then restores them, also when `work` throws.
@@ -79,7 +68,7 @@ function run(command: string, args: ReadonlyArray<string>, cwd: string): void {
 }
 
 /** The manifest with the release identity: the engine reads `version` and `elmeraRelease` back from the archive. */
-function stampedManifest(committed: string, intent: PackIntent): string {
+function stampedManifest(committed: string, intent: ReleaseIntent): string {
   const manifest = Schema.decodeSync(Manifest)(committed);
   const elmeraRelease = { commit: intent.commit, channel: intent.channel };
 
@@ -95,7 +84,7 @@ function stampedManifest(committed: string, intent: PackIntent): string {
  * @returns The bytes of the checked archive.
  * @throws Error - when a step fails: the engine's pack seam is synchronous and records nothing it did not get bytes for.
  */
-export function pack(intent: PackIntent): Uint8Array {
+export function pack(intent: ReleaseIntent): Uint8Array {
   const committed = readFileSync(MANIFEST);
 
   return withoutReleaseCredentials(() => {
@@ -104,11 +93,15 @@ export function pack(intent: PackIntent): Uint8Array {
       run("pnpm", ["--filter", "@elmeragroup/intl", "run", "build"], ROOT);
       rmSync(PACK_DIRECTORY, { recursive: true, force: true });
       mkdirSync(PACK_DIRECTORY, { recursive: true });
-      const tarball = join(PACK_DIRECTORY, "intl.tgz");
-      run("pnpm", ["pack", "--out", tarball], PACKAGE_DIRECTORY);
-      smokeCheckArchive(tarball, { root: ROOT });
+      const packed = join(PACK_DIRECTORY, "intl.tgz");
+      run("pnpm", ["pack", "--out", packed], PACKAGE_DIRECTORY);
+      // Read once: the smoke check runs dependency code, so it checks a copy of these bytes, and they are what returns.
+      const bytes = readFileSync(packed);
+      const checked = join(PACK_DIRECTORY, "checked.tgz");
+      writeFileSync(checked, bytes);
+      smokeCheckArchive(checked, ROOT);
 
-      return readFileSync(tarball);
+      return bytes;
     } finally {
       writeFileSync(MANIFEST, committed);
     }

@@ -209,15 +209,17 @@ requests never publish.
     `x.y.z` is the version the pending changesets plan, or the next patch when none is pending, so
     every eligible push publishes a canary. A commit skips, with a log line, when a canary of a
     later commit or a stable at or past its base is already on npm, so a delayed run or a rerun
-    cannot move `canary` back to older code.
+    cannot move `canary` back to older code. It also skips (`regressed-base`) when a canary on a
+    higher base is already published or reserved, as after a reverted minor bump: the base went
+    down, and `canary` never moves to a lower one.
 
   The engine records the release as a draft GitHub release (tag `v<version>` or
   `canary-<commit>`) and calls the pack adapter. The adapter stamps `version` and
   `elmeraRelease: { commit, channel }` into `packages/intl/package.json`, builds, runs `pnpm pack`
   once and smoke-checks those exact bytes in a consumer outside the workspace
   ([`scripts/release-smoke.ts`](scripts/release-smoke.ts)): a full install of the archive, every
-  export and bin target present, `require("@elmeragroup/intl/next/plugin")`, the installed
-  `elmera-intl` bin, and `/po` through a type-check. A failed check publishes nothing. The adapter
+  export and bin target a `./` path to a file in the package, `require("@elmeragroup/intl/next/plugin")`,
+  the installed `elmera-intl` bin, and both `/po` import forms through a type-check. A failed check publishes nothing. The adapter
   puts the manifest back byte for byte, and runs with the GitHub token and the OIDC request
   variables removed from its environment. The full packed e2e stays in Merge's `e2e` job.
 
@@ -229,7 +231,8 @@ requests never publish.
   trusted publishing (the job's OIDC token, no stored npm token), and `NPM_CONFIG_PROVENANCE=true`
   makes every upload carry provenance or fail.
 
-- **Version Packages** (`version-packages.yml`) runs after Publish Release succeeds. It opens or
+- **Version Packages** (`version-packages.yml`) runs after Publish Release succeeds, a successful skip
+  included, so it waits for the release job but not for a publish. It opens or
   updates the `changeset-release/main` PR with the next stable version, the changelog and the
   lockfile. Only the run for `main`'s current head updates it. When no changeset bumps the package
   any more (the last pending change was reverted), it closes that PR with a comment instead, because
@@ -256,6 +259,10 @@ retry dispatch.
   a version commit that did not come from the release PR, cannot be fixed by a re-run. Fix it on
   `main` and let the Version Packages job regenerate the PR. To undo a release, revert its code in
   an ordinary PR with a changeset, never the version commit: npm never takes a version twice.
+- **A re-run stays red after npm shows the version and the tag.** The engine finishes the GitHub
+  release record with an update that GitHub may refuse to `GITHUB_TOKEN` when workflow files
+  changed on `main` since the run. A maintainer publishes the draft release (tag `v<version>` or
+  `canary-<commit>`) by hand from the Releases page, then re-runs the job.
 
 Build and publish share a job, so dependency code run by the build can request the job's OIDC token
 while it runs. Removing the request pair from the adapter's environment stops code that reads its

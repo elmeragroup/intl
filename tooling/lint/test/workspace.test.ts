@@ -172,6 +172,17 @@ describe("workspace packages", () => {
     expect(parseJsonc(read(".changeset/config.json"))).toMatchObject({ fixed: [], linked: [] });
   });
 
+  // The release engine's stable gate counts only top-level `.changeset/*.md` files as pending, while the Changesets CLI
+  // also plans the ones under `.changeset/pre/`: a Version Packages PR would pass `check-pr` with a bump left. Until the
+  // engine counts them (elmeragroup/internal#50), `.changeset/` holds only changesets, its config and its README.
+  it("keeps only top-level changesets in .changeset", () => {
+    const strays = readdirSync(join(ROOT, ".changeset"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || !(entry.name.endsWith(".md") || entry.name === "config.json"))
+      .map((entry) => entry.name);
+
+    expect(strays).toEqual([]);
+  });
+
   it.each(PACKAGES)("$path takes every dependency from the catalog or the workspace", ({ manifest }) => {
     const specs = Object.entries({ ...manifest.dependencies, ...manifest.devDependencies });
 

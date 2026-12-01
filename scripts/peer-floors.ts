@@ -40,7 +40,7 @@ const FLOORS = "floors";
 const DEFAULT = "default";
 /**
  * The release scripts' catalog: its effect is the release engine's own, which no peer range promises, so no floor
- * replaces it, and a package that takes it is no consumer of the floor.
+ * replaces it, and the workspace root's dependency on it is no consumer of the floor (any other package's is).
  */
 const RELEASE = "release";
 
@@ -290,9 +290,12 @@ function workspaceDirectories(): Result<ReadonlyArray<string>> {
   return paths.length === 0 ? err(new UnexpectedFile("pnpm ls", "no workspace packages")) : ok(paths);
 }
 
-/** Whether a dependency specifier takes the named catalog. */
-function takesCatalog(spec: string | undefined, catalog: string): boolean {
-  return spec === `catalog:${catalog}` || (catalog === DEFAULT && spec === "catalog:");
+/**
+ * Whether a workspace package's direct dependency must resolve the floor: every one does, whatever its specifier, but
+ * the release scripts' own (the workspace root's `catalog:release`), which is the release engine's and no consumer's.
+ */
+function takesFloor(directory: string, spec: string | undefined): boolean {
+  return spec !== undefined && !(directory === ROOT && spec === `catalog:${RELEASE}`);
 }
 
 /** Each floors entry against every workspace package that takes it: the resolved lines, or every miss. */
@@ -320,11 +323,9 @@ function checkResolved(
   const misses: Array<string> = [];
   const resolved: Array<string> = [];
 
-  for (const { name, floor, catalog } of swaps) {
-    // A package takes the floor only through the catalog it replaced (`catalog:` is the default one); the release
-    // scripts' effect, from another catalog, stays the engine's.
+  for (const { name, floor } of swaps) {
     const consumers = takers
-      .filter(({ specs }) => takesCatalog(specs.get(name), catalog))
+      .filter(({ directory, specs }) => takesFloor(directory, specs.get(name)))
       .map(({ directory }) => directory);
 
     if (consumers.length === 0) {

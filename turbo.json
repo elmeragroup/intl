@@ -23,8 +23,10 @@
       "inputs": ["scripts/**", "tooling/typescript/**"]
     },
     // The smoke check's tests pack and install small archives of their own; they read no workspace package's build.
+    // They read the root manifest's `packageManager`, the workspace file's `minimumReleaseAge`, and run the installed
+    // tsrs, which the lockfile pins.
     "//#test:scripts": {
-      "inputs": ["scripts/**"]
+      "inputs": ["scripts/**", "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml"]
     },
     "build": {
       "dependsOn": ["^build"],
