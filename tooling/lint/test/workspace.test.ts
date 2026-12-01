@@ -120,6 +120,24 @@ function conditionsOf(target: ExportTarget): ReadonlyArray<string> {
     : Object.entries(target).flatMap(([condition, value]) => [condition, ...conditionsOf(value)]);
 }
 
+// Every file an export names under any condition, the `elmera-source` branch and nested conditions included.
+function allTargets(target: ExportTarget): ReadonlyArray<string> {
+  return typeof target === "string" ? [target] : Object.values(target).flatMap((value) => allTargets(value));
+}
+
+// The source tree a target belongs to: the runtime's (`src`, and `dist` outside `dist/tools`) or the tools'
+// (`tools/src`, `dist/tools`), else none.
+function treeOf(target: string): "runtime" | "tools" | undefined {
+  if (target.startsWith("./tools/src/") || target.startsWith("./dist/tools/")) {
+    return "tools";
+  }
+
+  return target.startsWith("./src/") || target.startsWith("./dist/") ? "runtime" : undefined;
+}
+
+// The subpaths that ship declarations only: the `*.po` module types.
+const TYPE_ONLY_SUBPATHS: ReadonlySet<string> = new Set(["./po"]);
+
 function sourceTargets(target: ExportTarget): ReadonlyArray<string> {
   return typeof target === "string"
     ? []
@@ -272,6 +290,25 @@ describe.each(PUBLISHED)("published $manifest.name", ({ path, manifest }) => {
   });
 
   // Each source tree's declarations come from that tree only: the runtime's from src, the tools' from tools/src.
+  // Unit under test: each export's targets under every condition, sources and nested branches included. Oracle: a subpath
+  // belongs to one tree, so no condition (a bundler's `browser`, the workspace's source, `react-server`) can load the
+  // other tree's code through it; a type-only subpath names declarations alone, so no condition makes it run.
+  it.each(Object.entries(manifest.exports ?? {}))("resolves %s inside one tree", (subpath, target) => {
+    const targets = allTargets(target);
+
+    expect(targets.length).toBeGreaterThan(0);
+
+    if (TYPE_ONLY_SUBPATHS.has(subpath)) {
+      expect(targets.filter((file) => !file.endsWith(".d.ts"))).toEqual([]);
+    } else {
+      const trees = [...new Set(targets.map((file) => treeOf(file)))];
+
+      // On failure the targets show which condition crossed into the other tree.
+      expect({ trees, targets }).toEqual({ trees: [trees[0] ?? "none"], targets });
+      expect(targets.filter((file) => treeOf(file) === undefined)).toEqual([]);
+    }
+  });
+
   it("emits declarations from src and tools/src only", () => {
     expect([
       parseJsonc(read(`${path}/tsconfig.build.json`)),

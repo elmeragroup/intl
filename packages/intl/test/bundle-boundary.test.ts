@@ -51,65 +51,13 @@ function externalImports(output: RolldownOutput["output"]): ReadonlyArray<string
 }
 
 // Unit under test: the export map's subpaths. Oracle: the partition above, stated by hand, so a subpath added to the map
-// is placed in one part on purpose before the checks below cover it.
+// is placed in one part on purpose before the checks below cover it (the manifest test holds each subpath's targets to
+// one tree, and /po's to declarations).
 it("partitions the export map into runtime, tools and type-only subpaths", () => {
   const partition = [...RUNTIME_SUBPATHS, ...TOOLS_SUBPATHS, ...TYPE_ONLY_SUBPATHS];
 
   expect(new Set(partition).size).toBe(partition.length);
   expect(partition.toSorted()).toEqual(Object.keys(manifest.exports).toSorted());
-});
-
-type ExportTarget = string | { readonly [condition: string]: ExportTarget };
-
-// Every target a subpath resolves to under a consumer's conditions, with its condition path (`react-server.import`),
-// nested conditions included; the workspace's `elmera-source` branch is skipped, since no consumer enables it.
-function consumerTargets(
-  target: ExportTarget,
-  path = ""
-): ReadonlyArray<{ condition: string; file: string }> {
-  if (typeof target === "string") {
-    return [{ condition: path, file: target }];
-  }
-
-  return Object.entries(target).flatMap(([condition, value]) =>
-    condition === "elmera-source"
-      ? []
-      : consumerTargets(value, path === "" ? condition : `${path}.${condition}`)
-  );
-}
-
-const EXPORTS: Readonly<Record<string, ExportTarget>> = manifest.exports;
-const targetsOf = (subpath: string) => consumerTargets(EXPORTS[subpath] ?? {});
-const inToolsDist = (file: string) => file.startsWith("./dist/tools/");
-const isDeclaration = (file: string) => file.endsWith(".d.ts");
-
-// Unit under test: the export map's targets, per part of the partition. Oracle: what each part is: the runtime's
-// subpaths resolve outside dist/tools, so no runtime specifier loads a tools build; the tools' resolve inside it; and
-// `./po` names declarations only, under `types` alone, so no condition makes it a module that runs.
-it("resolves each part of the partition to its own targets", () => {
-  expect({
-    runtimeInTools: RUNTIME_SUBPATHS.flatMap((subpath) =>
-      targetsOf(subpath)
-        .filter(({ file }) => inToolsDist(file))
-        .map(({ condition, file }) => `${subpath} ${condition} ${file}`)
-    ),
-    toolsOutside: TOOLS_SUBPATHS.flatMap((subpath) =>
-      targetsOf(subpath)
-        .filter(({ file }) => !inToolsDist(file))
-        .map(({ condition, file }) => `${subpath} ${condition} ${file}`)
-    ),
-    typeOnlyRunnable: TYPE_ONLY_SUBPATHS.flatMap((subpath) =>
-      targetsOf(subpath)
-        .filter(({ condition, file }) => condition !== "types" || !isDeclaration(file))
-        .map(({ condition, file }) => `${subpath} ${condition} ${file}`)
-    ),
-  }).toEqual({ runtimeInTools: [], toolsOutside: [], typeOnlyRunnable: [] });
-  // Every part has targets, so the empty lists above are not empty because nothing was read.
-  expect(
-    [...RUNTIME_SUBPATHS, ...TOOLS_SUBPATHS, ...TYPE_ONLY_SUBPATHS].filter(
-      (subpath) => targetsOf(subpath).length === 0
-    )
-  ).toEqual([]);
 });
 
 it("keeps parsers, PO and Node built-ins out of the browser bundle of /react", async () => {
@@ -164,6 +112,35 @@ const CONDITIONS = {
 } as const;
 type Condition = keyof typeof CONDITIONS;
 const CONDITION_KEYS: ReadonlyArray<Condition> = ["default", "react-server"];
+
+// Every condition key a runtime export names, at any depth: each `"key":` of its JSON (a target is a path, which holds
+// no `":`).
+function conditionKeys(subpath: string): ReadonlyArray<string> {
+  const target = Object.entries(manifest.exports).find(([name]) => name === subpath)?.[1];
+
+  return [...JSON.stringify(target ?? {}).matchAll(/"([^"]+)":/gu)].map((match) => match[1] ?? "");
+}
+
+// The conditions the walks below resolve with, and the two that load no code: `types` (declarations) and the
+// workspace's `elmera-source`, which no consumer enables.
+const WALKED_CONDITIONS: ReadonlySet<string> = new Set([
+  ...Object.values(CONDITIONS).flat(),
+  "types",
+  "elmera-source",
+]);
+
+// Unit under test: the conditions each runtime export names. Oracle: the walks' condition sets, so a branch only another
+// consumer takes (a bundler's `browser`, `worker`, `node`) cannot load code the walks never see; such a branch fails
+// here, naming its export and condition, until a walk covers it.
+it("walks every condition a runtime export names", () => {
+  expect(
+    RUNTIME_SUBPATHS.flatMap((subpath) =>
+      conditionKeys(subpath)
+        .filter((condition) => !WALKED_CONDITIONS.has(condition))
+        .map((condition) => `${subpath} ${condition}`)
+    )
+  ).toEqual([]);
+});
 
 const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
 const TOOLS_DIST = fileURLToPath(new URL("../dist/tools/", import.meta.url));
