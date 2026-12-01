@@ -55,6 +55,13 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: pnpm exec changeset status --since="origin/$BASE_REF"
 
+      # The Version Packages PR, from this repository's changeset-release/main: the release engine's stable gate on the
+      # checkout (the version advances over main's, every changeset is consumed, the changelog names the version), so a
+      # stale or incomplete release PR fails here, before it merges.
+      - name: Validate the stable release PR
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: pnpm release check-pr
+
   # The fixture apps (Next.js and TanStack Start) built and served on the workspace-linked packages,
   # then on their packed archives installed as real copies, with the Playwright gates over each
   # pass. A job of its own, so a unit or type failure does not wait on the builds.
@@ -166,21 +173,27 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Canary or stable publication of the checked commit (CONTRIBUTING.md#releases). npm's trusted
-  # publishing validates the calling workflow's filename for a workflow_call, so the npm entries name
-  # merge.yml. The called workflow cannot hold more than this grant. Both release jobs wait for the
-  # repository variable RELEASE_ENABLED to be `true`: until then a push to main publishes nothing and
-  # opens no Version Packages PR.
+  # Canary or stable publication of the checked commit through the shared release engine
+  # (CONTRIBUTING.md#releases). npm's trusted publishing validates the calling workflow's filename for a
+  # workflow_call, so the npm entry names merge.yml. The called workflow cannot hold more than this
+  # grant. Both release jobs wait for the repository variable RELEASE_ENABLED to be `true`: until then a
+  # push to main publishes nothing and opens no Version Packages PR. Gating versioning too matters: a
+  # Version Packages PR merged while publishing is off would land its stable bump without publishing it.
   release:
     needs: [checks, e2e, floors]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_ENABLED == 'true' }}
     permissions:
       contents: write
+      pull-requests: read
       id-token: write
     uses: ./.github/workflows/publish-release.yml
+    with:
+      source_commit: ${{ github.sha }}
 
+  # After the publication: the engine succeeds only once npm shows the version, so the release PR is
+  # opened or refreshed only from a commit whose release went out.
   version:
-    needs: [checks, e2e, floors]
+    needs: [release]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_ENABLED == 'true' }}
     permissions:
       contents: write
