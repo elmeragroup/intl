@@ -570,7 +570,7 @@ const rows: ReadonlyArray<Row> = [
 
 // Under the package, so row imports resolve its node_modules; one directory per run, so concurrent runs (a watch run
 // beside ci:checks) neither overwrite nor delete each other's rows.
-const cache = join(import.meta.dirname, "../.cache");
+const cache = join(import.meta.dirname, "../../.cache");
 mkdirSync(cache, { recursive: true });
 const dir = mkdtempSync(join(cache, "differential-"));
 afterAll(() => {

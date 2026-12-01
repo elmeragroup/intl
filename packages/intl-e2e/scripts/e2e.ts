@@ -75,13 +75,16 @@ function unpack(tarball: string, target: string): PackedManifest {
   // SAFETY: the package.json `pnpm pack` wrote into the archive; a field it lacks reads as absent.
   const packed = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as PackedManifest;
 
-  Object.keys(packed.dependencies ?? {}).forEach((name) => {
-    const link = join(target, "node_modules", name);
-    mkdirSync(dirname(link), { recursive: true });
-    symlinkSync(realpathSync(join(packageSource, "node_modules", name)), link);
-  });
+  Object.keys(packed.dependencies ?? {}).forEach((name) => linkFromPackage(target, name));
 
   return packed;
+}
+
+// A package of the package's own install, linked into a directory's node_modules under its name.
+function linkFromPackage(dir: string, name: string): void {
+  const link = join(dir, "node_modules", name);
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(realpathSync(join(packageSource, "node_modules", name)), link);
 }
 
 // The package's `pnpm pack` archive, in `packDir`.
@@ -105,12 +108,12 @@ function installPacked(tarball: string): PackedManifest {
 // and `/effect` load without it, but not whether an installer would add it. Only the manifest shows that, for all four.
 const OPTIONAL_PEERS = ["effect", "react", "vite", "vitest"] as const;
 
-// Each peer in OPTIONAL_PEERS is a declared peer, marked optional, and in neither `dependencies` nor
-// `optionalDependencies`.
 // What the tools' build bundles (packages/intl/tsdown.config.ts): never a dependency of the archive, whose install
 // would then add `effect` (@effect/platform-node-shared requires it as a peer) to every app.
 const BUNDLED = ["effect", "@effect/platform-node-shared"] as const;
 
+// Each peer in OPTIONAL_PEERS is a declared peer, marked optional, and in neither `dependencies` nor
+// `optionalDependencies`.
 function assertOptionalPeers(packed: PackedManifest): void {
   const listed = BUNDLED.filter(
     (name) => packed.dependencies?.[name] !== undefined || packed.optionalDependencies?.[name] !== undefined
@@ -144,14 +147,16 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
+// A setting as pnpm reads it in a directory.
+function pnpmConfig(cwd: string, key: string): string {
+  return execFileSync("pnpm", ["config", "get", key], { cwd, encoding: "utf8" }).trim();
+}
+
 // The release age the workspace installs under (pnpm-workspace.yaml's `minimumReleaseAge`), which a directory outside
 // the workspace does not read: each consumer's install keeps it, so it resolves no release younger than the workspace
 // would.
 function minimumReleaseAge(): string {
-  const age = execFileSync("pnpm", ["config", "get", "minimumReleaseAge"], {
-    cwd: workspaceRoot,
-    encoding: "utf8",
-  }).trim();
+  const age = pnpmConfig(workspaceRoot, "minimumReleaseAge");
 
   if (!/^\d+$/u.test(age)) {
     process.stderr.write(`pnpm reads no minimumReleaseAge in the workspace (got ${JSON.stringify(age)})\n`);
@@ -164,10 +169,7 @@ function minimumReleaseAge(): string {
 // The `effect` version the default catalog pins, as pnpm parses the catalog, which the consumer installs beside the
 // package as an app on `/effect` does.
 function catalogEffect(): string {
-  const version = execFileSync("pnpm", ["config", "get", "catalog.effect"], {
-    cwd: workspaceRoot,
-    encoding: "utf8",
-  }).trim();
+  const version = pnpmConfig(workspaceRoot, "catalog.effect");
 
   if (!/^\d+\.\d+\.\d+$/u.test(version)) {
     process.stderr.write(`the workspace's catalog pins no exact effect (got ${JSON.stringify(version)})\n`);
@@ -209,13 +211,11 @@ function installEffectConsumer(tarball: string): string {
     join(dir, "package.json"),
     `${JSON.stringify({ private: true, type: "module", packageManager: workspaceManifest.packageManager })}\n`
   );
-  writeFileSync(join(dir, "pnpm-workspace.yaml"), `minimumReleaseAge: ${minimumReleaseAge()}\n`);
-  const age = execFileSync("pnpm", ["config", "get", "minimumReleaseAge"], {
-    cwd: dir,
-    encoding: "utf8",
-  }).trim();
+  const workspaceAge = minimumReleaseAge();
+  writeFileSync(join(dir, "pnpm-workspace.yaml"), `minimumReleaseAge: ${workspaceAge}\n`);
+  const age = pnpmConfig(dir, "minimumReleaseAge");
 
-  if (age !== minimumReleaseAge()) {
+  if (age !== workspaceAge) {
     process.stderr.write(`effect consumer: pnpm reads minimumReleaseAge ${age} in ${dir}\n`);
     process.exit(1);
   }
@@ -226,16 +226,11 @@ function installEffectConsumer(tarball: string): string {
   return dir;
 }
 
-// The URL Node resolves a specifier to from a directory, under the given Node options.
-function resolveFrom(cwd: string, specifier: string, options: ReadonlyArray<string> = []): string {
+// The URL Node resolves a specifier to from a directory.
+function resolveFrom(cwd: string, specifier: string): string {
   return execFileSync(
     process.execPath,
-    [
-      ...options,
-      "--input-type=module",
-      "--eval",
-      `console.log(import.meta.resolve(${JSON.stringify(specifier)}))`,
-    ],
+    ["--input-type=module", "--eval", `console.log(import.meta.resolve(${JSON.stringify(specifier)}))`],
     { cwd, encoding: "utf8" }
   ).trim();
 }
@@ -297,7 +292,7 @@ function assertEffectConsumer(dir: string): void {
 function assertToolsDeclarations(tarball: string): void {
   const dir = tempDir("intl-declarations-");
   unpack(tarball, join(dir, "node_modules", manifest.name));
-  symlinkSync(realpathSync(join(packageSource, "node_modules", "vite")), join(dir, "node_modules", "vite"));
+  linkFromPackage(dir, "vite");
 
   if (!missingFrom(dir, "effect")) {
     process.stderr.write(`tools declarations: effect is not missing from ${dir}\n`);
@@ -305,11 +300,7 @@ function assertToolsDeclarations(tarball: string): void {
   }
 
   // Vite's own declarations reference Node's, linked as `vite` is.
-  mkdirSync(join(dir, "node_modules", "@types"));
-  symlinkSync(
-    realpathSync(join(packageSource, "node_modules", "@types", "node")),
-    join(dir, "node_modules", "@types", "node")
-  );
+  linkFromPackage(dir, "@types/node");
   writeFileSync(join(dir, "package.json"), `${JSON.stringify({ private: true, type: "module" })}\n`);
   writeFileSync(join(dir, "tsconfig.json"), consumerTsconfig(["node"]));
   writeFileSync(

@@ -26,6 +26,12 @@ const TSRS = join(
   tsrsManifest.bin.tsrs
 );
 
+// A test that resolves one subpath in a fresh Node and imports the built entry it names: about 0.1 s on an idle
+// machine, past Vitest's default 5 s once under extreme load (load average 77). Its spawn is killed before the test's
+// timeout, so a hung Node fails the test with its own error.
+const RESOLVES = { timeout: 30_000 };
+const SPAWN_GUARD = { timeout: 25_000, killSignal: "SIGKILL" } as const;
+
 // Node's own resolver (the package resolving itself by name), so export conditions apply as they do for an app;
 // Vitest's resolver applies its own. Resolution only: the module loads in Vitest, which can load next's extensionless
 // subpaths.
@@ -40,7 +46,7 @@ function resolveExport(subpath: string, conditions: ReadonlyArray<string> = []):
       "--eval",
       `console.log(import.meta.resolve(${JSON.stringify(specifier)}))`,
     ],
-    { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" }
+    { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", ...SPAWN_GUARD }
   ).trim();
 }
 
@@ -59,19 +65,19 @@ it("exports the public subpaths and internal ones only", () => {
   );
 });
 
-it.each(RUNTIME_SURFACE)("%s exports its public runtime names", async (subpath, names) => {
+it.each(RUNTIME_SURFACE)("%s exports its public runtime names", RESOLVES, async (subpath, names) => {
   expect(await exportNames(resolveExport(subpath))).toEqual([...names].toSorted());
 });
 
 // The plugin name is the rule-id prefix apps write in .oxlintrc.json, a global namespace: `elmera-intl/extractable`.
-it("names the oxlint plugin in the elmera- namespace", async () => {
+it("names the oxlint plugin in the elmera- namespace", RESOLVES, async () => {
   const plugin: unknown = await import(resolveExport("./oxlint"));
 
   expect(plugin).toHaveProperty("default.meta.name", "elmera-intl");
   expect(plugin).toHaveProperty("default.rules.extractable");
 });
 
-it("/react exports the same names under the react-server condition", async () => {
+it("/react exports the same names under the react-server condition", RESOLVES, async () => {
   const serverReact = resolveExport("./react", ["react-server"]);
 
   // The condition took effect, so the names below are the server build's.

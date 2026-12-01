@@ -87,9 +87,9 @@ export function isPackageSpecifier(specifier: string): boolean {
   return PACKAGE_SPECIFIER.test(name) && !TOOLS_SUBPATHS.has(name);
 }
 
-// Whether a specifier names one of the package's build-time subpaths.
-function isToolsSpecifier(specifier: string): boolean {
-  return TOOLS_SUBPATHS.has(unqualified(specifier));
+// Whether a specifier names the package at all: its runtime or its build-time subpaths.
+function isOwnSpecifier(specifier: string): boolean {
+  return PACKAGE_SPECIFIER.test(unqualified(specifier));
 }
 
 // The package a registry scheme names, without the scheme or a version: Deno imports the intl package as
@@ -104,16 +104,13 @@ function unqualified(specifier: string): string {
 // package.
 function isForeignSpecifier(specifier: string): boolean {
   return (
-    FOREIGN_SPECIFIER.test(specifier) &&
-    !specifier.startsWith(WORKSPACE_SCOPE) &&
-    !isPackageSpecifier(specifier) &&
-    !isToolsSpecifier(specifier)
+    FOREIGN_SPECIFIER.test(specifier) && !specifier.startsWith(WORKSPACE_SCOPE) && !isOwnSpecifier(specifier)
   );
 }
 
 // A module of the app: relative, aliased (`@/`, `~/`, `#`) or in the workspace's scope, other than the intl package.
 function isAppSpecifier(specifier: string): boolean {
-  return !isForeignSpecifier(specifier) && !isPackageSpecifier(specifier) && !isToolsSpecifier(specifier);
+  return !isForeignSpecifier(specifier) && !isOwnSpecifier(specifier);
 }
 
 // Whether a `var` of this name written in this scope sits inside a catch clause whose parameter has the name. Only a

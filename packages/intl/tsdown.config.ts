@@ -54,9 +54,11 @@ export default defineConfig([
     alias: { "@formatjs/icu-messageformat-parser": noParser },
   },
   {
+    ...shared,
     // The build-time tools, for Node only. Effect and its Node platform services are bundled, so an app that never
     // imports `/effect` installs no `effect`, and `/effect`'s optional peer stays the app's own copy. The JS source maps
-    // stay: tools/test/load-graph.test.ts reads them to see what each built file holds.
+    // stay, without the text of their sources: tools/test/load-graph.test.ts reads their `sources` to see what each built
+    // file holds, and the bundled Effect's text would otherwise ship a second time inside them.
     entry: {
       oxlint: "tools/src/oxlint.ts",
       cli: "tools/src/cli.ts",
@@ -67,16 +69,13 @@ export default defineConfig([
       "po-loader": "tools/src/po-loader.ts",
     },
     outDir: "dist/tools",
-    format: ["esm"],
     tsconfig: "tsconfig.tools.json",
     dts: { sourcemap: true },
     clean: false,
-    sourcemap: true,
-    treeshake: true,
     platform: "node",
     // The tools' Node floor: RegExp.escape and Promise.try are Node 24 built-ins.
     target: "node24.14.0",
-    outExtensions: () => ({ js: ".js", dts: ".d.ts" }),
+    outputOptions: { sourcemapExcludeSources: true },
     deps: { neverBundle: [SELF], alwaysBundle: ["effect", /^effect\//u, /^@effect\//u] },
   },
 ]);

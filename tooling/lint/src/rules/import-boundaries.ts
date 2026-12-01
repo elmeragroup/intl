@@ -116,7 +116,7 @@ export const importBoundaries: Rule = {
 
     function check(source: ESTree.StringLiteral, typeOnly: boolean): void {
       const specifier = source.value;
-      const data = { specifier, package: pkg.name ?? "" };
+      const data = { specifier, package: pkg.name ?? "", tree: tree?.directory ?? "" };
 
       if (specifier.startsWith(".")) {
         const target = resolve(dirname(context.filename), specifier);
@@ -135,11 +135,7 @@ export const importBoundaries: Rule = {
         }
 
         if (shipped && !`${target}/`.startsWith(`${treeRoot}/`)) {
-          context.report({
-            node: source,
-            messageId: "outside",
-            data: { ...data, tree: tree?.directory ?? "" },
-          });
+          context.report({ node: source, messageId: "outside", data });
         }
 
         return;
@@ -148,11 +144,7 @@ export const importBoundaries: Rule = {
       // An alias a config maps (`#name`): shipped code may not use one, since its dist would not resolve it.
       if (specifier.startsWith("#")) {
         if (shipped) {
-          context.report({
-            node: source,
-            messageId: "outside",
-            data: { ...data, tree: tree?.directory ?? "" },
-          });
+          context.report({ node: source, messageId: "outside", data });
         }
 
         return;
@@ -188,19 +180,15 @@ export const importBoundaries: Rule = {
         return;
       }
 
-      if (
-        shipped &&
-        name !== pkg.name &&
-        !pkg.installed.has(name) &&
+      if (shipped && name !== pkg.name && !pkg.installed.has(name)) {
+        const bundled = TOOLS_BUNDLED.has(name);
+
         // The tools' bundled dependencies are theirs alone: a runtime declaration naming one would need it installed.
-        !(typeOnly && pkg.development.has(name) && !(inRuntimeSource && TOOLS_BUNDLED.has(name))) &&
-        !(inToolsSource && TOOLS_BUNDLED.has(name) && pkg.development.has(name))
-      ) {
-        context.report({
-          node: source,
-          messageId: inRuntimeSource && TOOLS_BUNDLED.has(name) ? "toolsBundled" : "undeclared",
-          data,
-        });
+        if (inRuntimeSource && bundled) {
+          context.report({ node: source, messageId: "toolsBundled", data });
+        } else if (!(pkg.development.has(name) && (typeOnly || (inToolsSource && bundled)))) {
+          context.report({ node: source, messageId: "undeclared", data });
+        }
       }
     }
 

@@ -125,6 +125,15 @@ function allTargets(target: ExportTarget): ReadonlyArray<string> {
   return typeof target === "string" ? [target] : Object.values(target).flatMap((value) => allTargets(value));
 }
 
+// The condition path to each file an export names, outermost first: `["elmera-source", "types"]` for a nested branch.
+function conditionPaths(target: ExportTarget): ReadonlyArray<ReadonlyArray<string>> {
+  return typeof target === "string"
+    ? [[]]
+    : Object.entries(target).flatMap(([condition, value]) =>
+        conditionPaths(value).map((branch) => [condition, ...branch])
+      );
+}
+
 // The source tree a target belongs to: the runtime's (`src`, and `dist` outside `dist/tools`) or the tools'
 // (`tools/src`, `dist/tools`), else none.
 function treeOf(target: string): "runtime" | "tools" | undefined {
@@ -303,6 +312,13 @@ describe.each(PUBLISHED)("published $manifest.name", ({ path, manifest }) => {
       // No runnable condition at all: Node resolves `default`, `import` or `require` even to a declaration file.
       expect(
         conditionsOf(target).filter((condition) => condition !== "types" && condition !== "elmera-source")
+      ).toEqual([]);
+      // Every file is reached through `types`: one `elmera-source` names directly, without it, is what Node resolves
+      // and imports under that condition.
+      expect(
+        conditionPaths(target)
+          .filter((branch) => !branch.includes("types"))
+          .map((branch) => branch.join(" > "))
       ).toEqual([]);
     } else {
       const trees = [...new Set(targets.map((file) => treeOf(file)))];
