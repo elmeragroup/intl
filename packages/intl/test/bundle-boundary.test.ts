@@ -121,10 +121,10 @@ function conditionKeys(subpath: string): ReadonlyArray<string> {
   return [...JSON.stringify(target ?? {}).matchAll(/"([^"]+)":/gu)].map((match) => match[1] ?? "");
 }
 
-// The conditions the walks below resolve with, and the two that load no code: `types` (declarations) and the
-// workspace's `elmera-source`, which no consumer enables.
+// The conditions the walks below resolve with (the sets CONDITION_KEYS walks, and no other), and the two that load no
+// code: `types` (declarations) and the workspace's `elmera-source`, which no consumer enables.
 const WALKED_CONDITIONS: ReadonlySet<string> = new Set([
-  ...Object.values(CONDITIONS).flat(),
+  ...CONDITION_KEYS.flatMap((key) => CONDITIONS[key]),
   "types",
   "elmera-source",
 ]);
