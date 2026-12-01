@@ -15,7 +15,7 @@ catalog:
   "@changesets/read": 1.0.1
   # First-party lint plugins (`@elmeragroup/internal/oxlint*`) and the release engine (`/release`); bump with the exclude
   # entry below, and the `release` catalog's effect with it.
-  "@elmeragroup/internal": 0.2.0-canary.26
+  "@elmeragroup/internal": 0.2.0-canary.27
   # The oxlint release the workspace lints with. @elmeragroup/internal brings its own, newer copy for its plugins.
   "@oxlint/plugins": 1.93.0
   "@types/node": 26.6.5
@@ -141,4 +141,4 @@ minimumReleaseAge: 4320
 
 minimumReleaseAgeExclude:
   # Canary line of the in-house tooling package; bump this exact entry with the catalog pin.
-  - "@elmeragroup/internal@0.2.0-canary.26"
+  - "@elmeragroup/internal@0.2.0-canary.27"

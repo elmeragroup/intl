@@ -25,8 +25,8 @@ catalogs:
       specifier: 0.1.0-canary.208
       version: 0.1.0-canary.208
     '@elmeragroup/internal':
-      specifier: 0.2.0-canary.26
-      version: 0.2.0-canary.26
+      specifier: 0.2.0-canary.27
+      version: 0.2.0-canary.27
     '@fontsource/inter':
       specifier: 5.3.0
       version: 5.3.0
@@ -165,7 +165,7 @@ importers:
         version: 0.70.0
       '@elmeragroup/internal':
         specifier: 'catalog:'
-        version: 0.2.0-canary.26
+        version: 0.2.0-canary.27
       '@elmeragroup/typescript-config':
         specifier: workspace:*
         version: link:tooling/typescript
@@ -907,8 +907,8 @@ packages:
       tailwindcss:
         optional: true
 
-  '@elmeragroup/internal@0.2.0-canary.26':
-    resolution: {integrity: sha512-r2tVF5rl17JYOXxENW9LNA1FOyPmRVWad0knaaPQ9ac8EhhoP1U0r8chrihdWljMRS+3iIEEtDh1t16jRTRzjQ==}
+  '@elmeragroup/internal@0.2.0-canary.27':
+    resolution: {integrity: sha512-FwvzhkAUSf6hCjfyow7bQsPgbc73ktw2m0QvjmgLXTLkMq1BgV820W1abdnE/xqC8An0IgnhlZZhGwhOHYNRAw==}
     engines: {node: '>=24.13.0 <25'}
 
   '@emnapi/core@2.0.0-beta.2':
@@ -4950,7 +4950,7 @@ snapshots:
       - '@types/react'
       - date-fns
 
-  '@elmeragroup/internal@0.2.0-canary.26':
+  '@elmeragroup/internal@0.2.0-canary.27':
     dependencies:
       '@oxlint/plugins': 1.95.0
       effect: 4.1.7
