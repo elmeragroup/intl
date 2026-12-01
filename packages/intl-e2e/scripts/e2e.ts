@@ -107,7 +107,20 @@ const OPTIONAL_PEERS = ["effect", "react", "vite", "vitest"] as const;
 
 // Each peer in OPTIONAL_PEERS is a declared peer, marked optional, and in neither `dependencies` nor
 // `optionalDependencies`.
+// What the tools' build bundles (packages/intl/tsdown.config.ts): never a dependency of the archive, whose install
+// would then add `effect` (@effect/platform-node-shared requires it as a peer) to every app.
+const BUNDLED = ["effect", "@effect/platform-node-shared"] as const;
+
 function assertOptionalPeers(packed: PackedManifest): void {
+  const installed = BUNDLED.filter(
+    (name) => packed.dependencies?.[name] !== undefined || packed.optionalDependencies?.[name] !== undefined
+  );
+
+  if (installed.length > 0) {
+    process.stderr.write(`packed package: it installs what the tools bundle: ${installed.join(", ")}\n`);
+    process.exit(1);
+  }
+
   OPTIONAL_PEERS.forEach((name) => {
     const optional =
       packed.peerDependencies?.[name] !== undefined &&
