@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": minor
+"@elmeragroup/intl": minor
 ---
 
 `withIntl` now returns Next's phase function, `(phase) => config`, in place of the config, and refuses a project it cannot read only in the phases that compile through Turbopack: `next build` and `next typegen`, `next dev` and a dev custom server, and `next analyze`. There the refusals and their messages are as before. Every other phase compiles nothing, so there `withIntl` reads nothing and returns the config as passed, the very object: `next start` and a production custom server do not read the project, so a pruned deployment starts without `elmera-intl.json` or its source, or as a user who cannot read them, and with catalogs that lie outside the root Next detects there (before, `next start` exited with `withIntl: the catalogs … are outside the Turbopack root …`).

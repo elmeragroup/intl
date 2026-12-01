@@ -38,7 +38,7 @@ Share the evidence with the user before editing, unless their request already co
 Pick one owner-boundary batch. Delete test-only seams and dead production paths outright. Move
 retained regressions to their keepers. A replacement test that restates the same implementation
 fails the gate, and an uncertain candidate stays as it is. Removing a public export of
-`@elmeragroup/intl` or `@elmeragroup/intl-tools` changes its API and needs a changeset.
+`@elmeragroup/intl` (its runtime or its tools) changes its API and needs a changeset.
 
 ## 4. Validation
 

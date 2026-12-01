@@ -19,10 +19,10 @@ createTester().run("global-names", globalNames, {
     { code: `server.hot.send({ type: "custom", event: "elmera-intl:catalog" });`, filename: "d.ts" },
     {
       code: `export const CONFIG_FILE = "elmera-intl.json";\nexport const CATALOG_UPDATE_EVENT = "elmera-intl:catalog";`,
-      filename: fixture("tools/src/project.ts"),
+      filename: fixture("runtime/tools/src/project.ts"),
     },
     // Outside published src a `*_FILE` constant is an ordinary path; and an imported name is scoped by its specifier.
-    { code: `const PROBE_FILE = "src/probe.tsx";`, filename: fixture("tools/test/watch.test.ts") },
+    { code: `const PROBE_FILE = "src/probe.tsx";`, filename: fixture("runtime/tools/test/watch.test.ts") },
     {
       code: `export const rule = { meta: { type: "problem" }, create() {} };\nexport function intl() {}`,
       filename: "e.ts",
@@ -150,7 +150,7 @@ createTester().run("global-names", globalNames, {
     },
     {
       code: `export const CONFIG_FILE = "intl.json";`,
-      filename: fixture("tools/src/project.ts"),
+      filename: fixture("runtime/tools/src/project.ts"),
       errors: [{ messageId: "prefix" }],
     },
   ],

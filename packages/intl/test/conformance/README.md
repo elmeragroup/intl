@@ -1,6 +1,6 @@
 # next-intl conformance suite
 
-next-intl's own message-formatting and formatter tests, ported from tag `v4.14.9` (the version the first adopting app ran) and run against our public API: `createIntl` + `t`, `<T>` under `<IntlProvider>` for rich text, and `intl.format` / `useFormat()` for the formatter. The oracle is next-intl's hand-written expected output, copied verbatim. Every message goes through `compileCatalog` (intl-tools) first, as an app's catalog does: `strict.tsx` compiles each `t` message, and each `<T>` a first render reports as not extracted, then formats from the compiled catalog. It also makes `onError` throw, so a message missing from the catalog or one that fails to format cannot pass.
+next-intl's own message-formatting and formatter tests, ported from tag `v4.14.9` (the version the first adopting app ran) and run against our public API: `createIntl` + `t`, `<T>` under `<IntlProvider>` for rich text, and `intl.format` / `useFormat()` for the formatter. The oracle is next-intl's hand-written expected output, copied verbatim. Every message goes through `compileCatalog` (the tools' `/compile`) first, as an app's catalog does: `strict.tsx` compiles each `t` message, and each `<T>` a first render reports as not extracted, then formats from the compiled catalog. It also makes `onError` throw, so a message missing from the catalog or one that fails to format cannot pass.
 
 The ported cases and their expected outputs are next-intl's, used under its MIT license: see [LICENSE-next-intl](LICENSE-next-intl).
 

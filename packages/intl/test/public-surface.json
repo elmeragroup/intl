@@ -25,5 +25,11 @@
   "./next": ["useLocaleSwitch"],
   "./next/server": ["createRequestConfig"],
   "./start": ["createCatalogReload", "loadIntlConfig", "useLocaleSwitch"],
-  "./effect": ["CurrentIntl"]
+  "./effect": ["CurrentIntl"],
+  "./vite": ["intl", "intlCatalogs"],
+  "./next/plugin": ["withIntl"],
+  "./compile": ["CatalogCompileError", "compileCatalog", "loadCatalog"],
+  "./po": [],
+  "./oxlint": ["default"],
+  "./vitest": ["default"]
 }

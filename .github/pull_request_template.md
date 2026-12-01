@@ -32,24 +32,24 @@ See CONTRIBUTING.md#test-value. -->
 and the result you saw, or marked n/a with the reason the change cannot reach it. A gate the
 change reaches that you could not run is "not run", with why. Do not delete rows. -->
 
-| Gate                    | Command                                                             | Result |
-| ----------------------- | ------------------------------------------------------------------- | ------ |
-| G0 Reproduced           | <!-- the failing command or test, before the change -->             |        |
-| G1 Static               | `pnpm format:check && pnpm lint && pnpm type-check`                 |        |
-| G2 Behavior vs. oracle  | `pnpm test`                                                         |        |
-| G3 Red before green     | <!-- the test, and the mutation that turned it red -->              |        |
-| G4 Conformance ledger   | `pnpm turbo run test:run --filter=@elmeragroup/intl -- conformance` |        |
-| G5 Extraction ↔ runtime | `pnpm turbo run test:run --filter=@elmeragroup/intl-tools`          |        |
-| G6 Public surface       | `pnpm build && pnpm test`                                           |        |
-| G7 Client bundle        | `pnpm turbo run test:run --filter=@elmeragroup/intl -- bundle`      |        |
-| G8 Fixture apps (e2e)   | `pnpm test:e2e`                                                     |        |
-| G9 Cost                 | `pnpm bench`                                                        |        |
+| Gate                    | Command                                                                 | Result |
+| ----------------------- | ----------------------------------------------------------------------- | ------ |
+| G0 Reproduced           | <!-- the failing command or test, before the change -->                 |        |
+| G1 Static               | `pnpm format:check && pnpm lint && pnpm type-check`                     |        |
+| G2 Behavior vs. oracle  | `pnpm test`                                                             |        |
+| G3 Red before green     | <!-- the test, and the mutation that turned it red -->                  |        |
+| G4 Conformance ledger   | `pnpm turbo run test:run --filter=@elmeragroup/intl -- conformance`     |        |
+| G5 Extraction ↔ runtime | `pnpm turbo run test:run --filter=@elmeragroup/intl -- --project tools` |        |
+| G6 Public surface       | `pnpm build && pnpm test`                                               |        |
+| G7 Client bundle        | `pnpm turbo run test:run --filter=@elmeragroup/intl -- bundle`          |        |
+| G8 Fixture apps (e2e)   | `pnpm test:e2e`                                                         |        |
+| G9 Cost                 | `pnpm bench`                                                            |        |
 
 <!-- Below the table: what each changed ledger row, public-surface entry or bench number means,
 and anything you could not check. -->
 
 ## Release
 
-<!-- What the changeset says ships in @elmeragroup/intl and @elmeragroup/intl-tools, and whether
+<!-- What the changeset says ships in @elmeragroup/intl, and whether
 the public surface changed (a semver decision), or why the PR carries the no-changeset label.
 See CONTRIBUTING.md#release-impact. -->

@@ -1,6 +1,6 @@
 {
   "name": "@elmeragroup/intl",
-  "description": "Fixture: a published runtime package, as the rules read one.",
+  "description": "Fixture: the published package, its runtime (src) and its tools (tools/src), as the rules read one.",
   "sideEffects": false,
   "exports": {
     "./core": {
@@ -20,19 +20,40 @@
       "elmera-source": "./src/unlisted.ts",
       "import": "./dist/unlisted.js"
     },
+    "./compile": {
+      "elmera-source": "./tools/src/compile.ts",
+      "types": "./dist/tools/compile.d.ts",
+      "import": "./dist/tools/compile.js"
+    },
+    "./po": {
+      "elmera-source": {
+        "types": "./po.d.ts"
+      },
+      "types": "./po.d.ts"
+    },
     "./internal/message": {
       "elmera-source": "./src/message.ts",
       "import": "./dist/internal/message.js"
+    },
+    "./internal/formatter": {
+      "elmera-source": {
+        "types": "./src/formatter.ts"
+      },
+      "types": "./dist/internal/formatter.d.ts",
+      "import": "./dist/internal/formatter.js"
     }
   },
   "dependencies": {
-    "intl-messageformat": "1.0.0"
+    "intl-messageformat": "1.0.0",
+    "oxc-parser": "1.0.0"
   },
   "peerDependencies": {
     "effect": "4.1.3",
     "react": "19.0.0"
   },
   "devDependencies": {
+    "@effect/platform-node-shared": "4.1.3",
+    "@oxlint/plugins": "1.0.0",
     "@types/react": "19.0.0"
   }
 }

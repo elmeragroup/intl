@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": minor
+"@elmeragroup/intl": minor
 ---
 
 Extraction and the `elmera-intl/extractable` lint rule fail an IntlInstance used as a value in the file that binds it ([#40](https://github.com/elmeragroup/intl/issues/40)). Before, a page could hand its instance to a child (`<Row intl={intl} />`), and a child that does not import `@elmeragroup/intl` read `const { t } = intl` unchecked: its messages were silently left out of the catalogs and shipped untranslated, with `check` green. Now an instance bound from `useIntl()`, `getIntl()`, `createIntl()` or `yield* CurrentIntl` may only be read through its own members (`t`, `format`, `locale`, `timeZone`, `catalog`, `formats`), bound by a declaration that is not exported, cleared by a plain assignment (`intl = undefined`; a compound one, `intl ??= other`, reads it and fails), listed in a dependency array, spread into an object (`<Row {...intl}>` under the automatic JSX runtime, or given as the props of a `createElement` bound to a `react` import, which copies them), or discarded (`await getIntl();`, `void getIntl()`). The failure is at the parent, names the expression (`intl`, `useIntl()`, `createIntl(…)`, `yield* CurrentIntl`) and the fix. The files that receive an instance read as before.

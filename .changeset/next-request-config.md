@@ -1,6 +1,5 @@
 ---
 "@elmeragroup/intl": minor
-"@elmeragroup/intl-tools": minor
 ---
 
 Next.js apps no longer import setup code in every page, layout and server action. `withIntl` now adds a Turbopack alias from the runtime's request config to the app's request module, `intl/request.ts` (or the new `request` option), whose default export is `createRequestConfig(adapter)` from `@elmeragroup/intl/next/server`; route handlers and server actions read the request's locale with no import. Drop `"sideEffects": true` and the `intl/configure` imports.

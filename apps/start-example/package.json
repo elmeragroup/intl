@@ -2,7 +2,7 @@
   "name": "@elmeragroup/start-example",
   "version": "0.0.0",
   "private": true,
-  "description": "Example: @elmeragroup/intl and @elmeragroup/intl-tools in a TanStack Start app on Elmera's Fuse design system, in English, Norwegian Bokmål, Swedish and Finnish.",
+  "description": "Example: @elmeragroup/intl in a TanStack Start app on Elmera's Fuse design system, in English, Norwegian Bokmål, Swedish and Finnish.",
   "type": "module",
   "scripts": {
     "build": "vite build",
@@ -29,7 +29,6 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@elmeragroup/intl-tools": "workspace:*",
     "@elmeragroup/typescript-config": "workspace:*",
     "@playwright/test": "catalog:",
     "@tailwindcss/vite": "catalog:",

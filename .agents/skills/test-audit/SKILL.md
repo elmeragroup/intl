@@ -19,7 +19,7 @@ lives. This skill decides whether a test earns its place.
 ## Terms
 
 - The **owner boundary** is the public entry point of the module that owns a behavior: a subpath
-  export of `@elmeragroup/intl` or `@elmeragroup/intl-tools`, the `elmera-intl` CLI, a lint rule
+  export of `@elmeragroup/intl`, the `elmera-intl` CLI, a lint rule
   object, a build plugin, or a compiled catalog. A contract's one primary test there is its
   **keeper**.
 - The **oracle** is the independently defined expectation a test reproduces; the Tests section of

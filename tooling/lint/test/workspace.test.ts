@@ -120,6 +120,33 @@ function conditionsOf(target: ExportTarget): ReadonlyArray<string> {
     : Object.entries(target).flatMap(([condition, value]) => [condition, ...conditionsOf(value)]);
 }
 
+// Every file an export names under any condition, the `elmera-source` branch and nested conditions included.
+function allTargets(target: ExportTarget): ReadonlyArray<string> {
+  return typeof target === "string" ? [target] : Object.values(target).flatMap((value) => allTargets(value));
+}
+
+// The condition path to each file an export names, outermost first: `["elmera-source", "types"]` for a nested branch.
+function conditionPaths(target: ExportTarget): ReadonlyArray<ReadonlyArray<string>> {
+  return typeof target === "string"
+    ? [[]]
+    : Object.entries(target).flatMap(([condition, value]) =>
+        conditionPaths(value).map((branch) => [condition, ...branch])
+      );
+}
+
+// The source tree a target belongs to: the runtime's (`src`, and `dist` outside `dist/tools`) or the tools'
+// (`tools/src`, `dist/tools`), else none.
+function treeOf(target: string): "runtime" | "tools" | undefined {
+  if (target.startsWith("./tools/src/") || target.startsWith("./dist/tools/")) {
+    return "tools";
+  }
+
+  return target.startsWith("./src/") || target.startsWith("./dist/") ? "runtime" : undefined;
+}
+
+// The subpaths that ship declarations only: the `*.po` module types.
+const TYPE_ONLY_SUBPATHS: ReadonlySet<string> = new Set(["./po"]);
+
 function sourceTargets(target: ExportTarget): ReadonlyArray<string> {
   return typeof target === "string"
     ? []
@@ -135,20 +162,14 @@ function sourceTargets(target: ExportTarget): ReadonlyArray<string> {
 // Unit under test: the committed workspace configuration. Oracle: the conventions AGENTS.md states, each case naming
 // the one it checks.
 describe("workspace packages", () => {
-  it("finds the published packages", () => {
-    expect(PUBLISHED.map(({ manifest }) => manifest.name).toSorted()).toEqual([
-      "@elmeragroup/intl",
-      "@elmeragroup/intl-tools",
-    ]);
+  // One package carries the runtime and its build-time tools, so an app installs one name.
+  it("finds the one published package", () => {
+    expect(PUBLISHED.map(({ manifest }) => manifest.name)).toEqual(["@elmeragroup/intl"]);
   });
 
-  // The published packages release as one: `.changeset/config.json`'s one fixed group holds exactly them.
-  it("puts exactly the published packages in one changeset fixed group", () => {
-    const config = parseJsonc(read(".changeset/config.json"));
-    const fixed =
-      typeof config === "object" && config !== null && "fixed" in config ? config.fixed : undefined;
-
-    expect(fixed).toEqual([PUBLISHED.map(({ manifest }) => manifest.name).toSorted()]);
+  // With one published package nothing versions with anything else: `.changeset/config.json` groups none.
+  it("groups no packages in the changeset config", () => {
+    expect(parseJsonc(read(".changeset/config.json"))).toMatchObject({ fixed: [], linked: [] });
   });
 
   it.each(PACKAGES)("$path takes every dependency from the catalog or the workspace", ({ manifest }) => {
@@ -222,16 +243,10 @@ describe.each(PUBLISHED)("published $manifest.name", ({ path, manifest }) => {
     }
   });
 
-  it("versions with the other published package", () => {
-    expect(new Set(PUBLISHED.map((pkg) => pkg.manifest.version))).toEqual(new Set([manifest.version]));
-  });
-
-  it("imports no @elmeragroup package but the runtime", () => {
+  it("depends on no @elmeragroup package", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies });
 
-    expect(names.filter((name) => name.startsWith("@elmeragroup/") && name !== "@elmeragroup/intl")).toEqual(
-      []
-    );
+    expect(names.filter((name) => name.startsWith("@elmeragroup/"))).toEqual([]);
   });
 
   // The source condition comes first, so TypeScript and Node reach src before `types`; then `types` before the
@@ -283,8 +298,45 @@ describe.each(PUBLISHED)("published $manifest.name", ({ path, manifest }) => {
     expect(committed.toSorted()).toEqual(exported.toSorted());
   });
 
-  it("emits declarations from src only", () => {
-    expect(parseJsonc(read(`${path}/tsconfig.build.json`))).toHaveProperty("include", ["src"]);
+  // Each source tree's declarations come from that tree only: the runtime's from src, the tools' from tools/src.
+  // Unit under test: each export's targets under every condition, sources and nested branches included. Oracle: a subpath
+  // belongs to one tree, so no condition (a bundler's `browser`, the workspace's source, `react-server`) can load the
+  // other tree's code through it; a type-only subpath names declarations alone, so no condition makes it run.
+  it.each(Object.entries(manifest.exports ?? {}))("resolves %s inside one tree", (subpath, target) => {
+    const targets = allTargets(target);
+
+    expect(targets.length).toBeGreaterThan(0);
+
+    if (TYPE_ONLY_SUBPATHS.has(subpath)) {
+      expect(targets.filter((file) => !file.endsWith(".d.ts"))).toEqual([]);
+      // No runnable condition at all: Node resolves `default`, `import` or `require` even to a declaration file.
+      expect(
+        conditionsOf(target).filter((condition) => condition !== "types" && condition !== "elmera-source")
+      ).toEqual([]);
+      // Every file is reached through `types`: one `elmera-source` names directly, without it, is what Node resolves
+      // and imports under that condition.
+      expect(
+        conditionPaths(target)
+          .filter((branch) => !branch.includes("types"))
+          .map((branch) => branch.join(" > "))
+      ).toEqual([]);
+    } else {
+      const trees = [...new Set(targets.map((file) => treeOf(file)))];
+
+      // On failure the targets show which condition crossed into the other tree.
+      expect({ trees, targets }).toEqual({ trees: [trees[0] ?? "none"], targets });
+      expect(targets.filter((file) => treeOf(file) === undefined)).toEqual([]);
+    }
+  });
+
+  it("emits declarations from src and tools/src only", () => {
+    expect([
+      parseJsonc(read(`${path}/tsconfig.build.json`)),
+      parseJsonc(read(`${path}/tsconfig.tools.json`)),
+    ]).toEqual([
+      expect.objectContaining({ include: ["src"] }),
+      expect.objectContaining({ include: ["tools/src"] }),
+    ]);
   });
 });
 
@@ -417,15 +469,12 @@ const PEERS = new Map<string, Readonly<Record<string, StatedPeer>>>([
         optional: true,
         why: "/react, /server, /next and /start render with it (/next/server through next); /core and /effect do not",
       },
-      next: { optional: true, why: "/next and /next/server only" },
+      next: { optional: true, why: "/next, /next/server and the /next/plugin build plugin only" },
       "@tanstack/react-router": { optional: true, why: "/start only" },
-      effect: { optional: true, why: "/effect only, which no other subpath reaches" },
-    },
-  ],
-  [
-    "@elmeragroup/intl-tools",
-    {
-      next: { optional: true, why: "the /next build plugin only" },
+      effect: {
+        optional: true,
+        why: "/effect only, which no other subpath reaches; the tools bundle their own copy",
+      },
       vite: { optional: true, why: "the /vite plugins only" },
       vitest: {
         optional: true,
@@ -460,7 +509,7 @@ function peerSetFindings(
 // one a run has tested at both ends, its floor by merge.yml's floors job (the `floors` catalog's entry) and its top
 // major by every other job (the catalog the package's dev dependency on the peer takes, which its own tests run on).
 describe("peer ranges", () => {
-  // Both published packages declare peers, so an entry stating none would leave the rows below with nothing to check.
+  // The published package declares peers, so an entry stating none would leave the rows below with nothing to check.
   it("states the peers of each published package, and of no other", () => {
     expect([...PEERS.keys()].toSorted()).toEqual(PUBLISHED.map(({ manifest }) => manifest.name).toSorted());
     expect([...PEERS].filter(([, peers]) => Object.keys(peers).length === 0).map(([pkg]) => pkg)).toEqual([]);

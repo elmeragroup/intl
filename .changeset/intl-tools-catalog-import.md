@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 During `vite dev`, an edit to `elmera-intl.json` invalidates a compiled PO import, so its next load compiles with the

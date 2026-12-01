@@ -7,6 +7,6 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["test/**/*.test.ts"],
-    globalSetup: ["@elmeragroup/intl-tools/vitest"],
+    globalSetup: ["@elmeragroup/intl/vitest"],
   },
 });

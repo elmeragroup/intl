@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 // never meets a missing catalog.
 import { fileURLToPath } from "node:url";
 
-import { loadCatalog } from "@elmeragroup/intl-tools/compile";
+import { loadCatalog } from "@elmeragroup/intl/compile";
 import type { Catalog } from "@elmeragroup/intl/core";
 
 import { formats } from "./formats.ts";

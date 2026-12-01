@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 `extract`, `extract --watch` and the Vite dev watch do what they did, with one exception: a watch (the CLI's or

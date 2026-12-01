@@ -1,5 +1,5 @@
 /**
- * Releases `@elmeragroup/intl` and `@elmeragroup/intl-tools` from a checked commit on `main`, run by
+ * Releases `@elmeragroup/intl` from a checked commit on `main`, run by
  * `.github/workflows/publish-release.yml` in two steps around the build:
  *
  *   node scripts/release.ts prepare [output]   # picks the channel; for canary, writes snapshot versions
@@ -34,10 +34,7 @@ import { dirname, resolve } from "node:path";
 import process from "node:process";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const PACKAGES = [
-  { name: "@elmeragroup/intl", directory: "packages/intl" },
-  { name: "@elmeragroup/intl-tools", directory: "packages/intl-tools" },
-] as const;
+const PACKAGES = [{ name: "@elmeragroup/intl", directory: "packages/intl" }] as const;
 const STATUS_FILE = ".artifacts/release/status.json";
 /** The dist-tag both packages publish under before either channel tag moves. */
 const STAGING_TAG = "pending";
@@ -722,7 +719,7 @@ function promote(version: string, tag: ChannelTag, order: PromotionOrder): Resul
         return err(splitRefusal(version, tag, states, newestOn(tag, first, rest)));
       }
 
-      process.stdout.write(`keeping ${tag} at ${first} for both: ${version} is not newer\n`);
+      process.stdout.write(`keeping ${tag} at ${first}: ${version} is not newer\n`);
 
       return ok(undefined);
     }

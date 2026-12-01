@@ -21,7 +21,7 @@ export type { CompiledAst, Formats, MessageValue, RichValues } from "./icu";
 export type IntlConfig = {
   /** Opaque locale id, passed to `Intl` as is. */
   readonly locale: string;
-  /** The compiled catalog for `locale` (a `*.po` import, or `loadCatalog` from `@elmeragroup/intl-tools/compile`). */
+  /** The compiled catalog for `locale` (a `*.po` import, or `loadCatalog` from `@elmeragroup/intl/compile`). */
   readonly catalog: Catalog;
   /** IANA zone every date and time formats in, so server and client agree. */
   readonly timeZone: string;
@@ -233,7 +233,7 @@ function decodedOf(catalog: Catalog): Decoded {
   // A catalog from another compiler version would decode wrongly: a build or install defect, not a request's.
   if (catalog.v !== CATALOG_VERSION) {
     throw new Error(
-      `@elmeragroup/intl: catalog version ${String(catalog.v)}, this runtime reads ${CATALOG_VERSION}; install matching @elmeragroup/intl and @elmeragroup/intl-tools`
+      `@elmeragroup/intl: catalog version ${String(catalog.v)}, this runtime reads ${CATALOG_VERSION}; another version of @elmeragroup/intl compiled it: install one version and rebuild the catalogs with it`
     );
   }
 

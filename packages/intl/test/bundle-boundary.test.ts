@@ -1,4 +1,9 @@
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
+import { relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { parseSync, Visitor } from "oxc-parser";
 import type { RolldownOutput } from "rolldown";
 import { rolldown } from "rolldown";
 import { expect, it } from "vitest";
@@ -8,11 +13,38 @@ import manifest from "../package.json" with { type: "json" };
 const SELF = `${manifest.name}/`;
 const EFFECT = /^effect(?:\/|$)/u;
 
-// Lint sees imports one file at a time; what reaches a browser is the bundle. Bundling the client entry from source
-// for the browser, with every third-party package left external, lists exactly the packages it pulls in, so a
-// tools module (parser, PO, filesystem) reached through any chain of runtime files shows up here. `effect` is the
-// tools' PO codec and the optional peer of `/effect` only.
-const PARSE_TIME = [/^@elmeragroup\/intl-tools/u, /^oxc-/u, /^@oxc-/u, EFFECT, /^node:/u];
+// The tools' own dependencies, which no runtime entry may reach: the extractor's parser and transform, the source map
+// reader, every `@effect/*` package (Effect's Node platform among them; no runtime module needs one, and a consumer
+// installs none), and Node's built-ins, with or without `node:` (every `node:` id counts, since `isBuiltin` reports an
+// experimental one such as `node:stream/iter` only under its flag). `effect` itself is the tools' (bundled) and the
+// optional peer of `/effect` only.
+const TOOLS_DEPENDENCIES = [/^oxc-/u, /^@oxc-/u, /^@jridgewell\//u, /^@effect\//u];
+const isToolsDependency = (id: string): boolean =>
+  id.startsWith("node:") || isBuiltin(id) || TOOLS_DEPENDENCIES.some((pattern) => pattern.test(id));
+// The ICU parser's packages: the runtime's only formatter bundles intl-messageformat without its parser, so no runtime
+// entry imports either.
+const ICU_PARSER = /^(?:intl-messageformat|@formatjs\/)/u;
+
+// The export map, partitioned by hand: the runtime's subpaths (public and internal), which reach apps' bundles and
+// browsers; the build-time tools', which run in Node (dist/tools); and the one that ships only declarations.
+const RUNTIME_SUBPATHS = [
+  "./core",
+  "./react",
+  "./server",
+  "./next",
+  "./next/server",
+  "./start",
+  "./effect",
+  "./internal/formatter",
+  "./internal/catalog",
+  "./internal/icu",
+  "./internal/message",
+  "./internal/request-config",
+  "./internal/request-module",
+  "./internal/react-client",
+];
+const TOOLS_SUBPATHS = ["./vite", "./next/plugin", "./compile", "./oxlint", "./vitest"];
+const TYPE_ONLY_SUBPATHS = ["./po"];
 
 // Every package but this one's own subpaths stays external.
 const isExternal = (id: string): boolean =>
@@ -27,6 +59,16 @@ function externalImports(output: RolldownOutput["output"]): ReadonlyArray<string
   );
 }
 
+// Unit under test: the export map's subpaths. Oracle: the partition above, stated by hand, so a subpath added to the map
+// is placed in one part on purpose before the checks below cover it (the manifest test holds each subpath's targets to
+// one tree, and /po's to declarations).
+it("partitions the export map into runtime, tools and type-only subpaths", () => {
+  const partition = [...RUNTIME_SUBPATHS, ...TOOLS_SUBPATHS, ...TYPE_ONLY_SUBPATHS];
+
+  expect(new Set(partition).size).toBe(partition.length);
+  expect(partition.toSorted()).toEqual(Object.keys(manifest.exports).toSorted());
+});
+
 it("keeps parsers, PO and Node built-ins out of the browser bundle of /react", async () => {
   const bundle = await rolldown({
     input: fileURLToPath(new URL("../src/react.tsx", import.meta.url)),
@@ -40,7 +82,7 @@ it("keeps parsers, PO and Node built-ins out of the browser bundle of /react", a
   const packages = externalImports(output);
 
   expect(packages).toContain("react");
-  expect(packages.filter((id) => PARSE_TIME.some((pattern) => pattern.test(id)))).toEqual([]);
+  expect(packages.filter((id) => isToolsDependency(id) || EFFECT.test(id))).toEqual([]);
 });
 
 // ErrorKind names only the parser's own module contains; no-parser.js has none of them.
@@ -80,8 +122,14 @@ const CONDITIONS = {
 type Condition = keyof typeof CONDITIONS;
 const CONDITION_KEYS: ReadonlyArray<Condition> = ["default", "react-server"];
 
-const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
-const SUBPATHS = Object.keys(manifest.exports);
+const PACKAGE_URL = new URL("..", import.meta.url);
+const PACKAGE_DIR = fileURLToPath(PACKAGE_URL);
+const RUNTIME_DIST = fileURLToPath(new URL("../dist/", import.meta.url));
+const TOOLS_DIST = fileURLToPath(new URL("../dist/tools/", import.meta.url));
+// Each runtime subpath under each consumer condition set.
+const CASES = RUNTIME_SUBPATHS.flatMap((subpath) =>
+  CONDITION_KEYS.map((condition) => [subpath, condition] as const)
+);
 
 // What a subpath reaches under a condition set, bundled from the package directory by its specifier as a consumer's
 // bundler resolves it: Rolldown's own resolver walks the export map (whose order decides the branch a condition set
@@ -121,18 +169,23 @@ async function reach(subpath: string, condition: Condition) {
     entry: output.flatMap((file) =>
       file.type === "chunk" && file.isEntry && file.facadeModuleId !== null ? [file.facadeModuleId] : []
     )[0],
+    // Every module this subpath's graph loads code from, by path: a runtime module that reached a tools build would show
+    // up here.
     modules: new Set(output.flatMap((file) => (file.type === "chunk" ? file.moduleIds : []))),
     external: new Set(externalImports(output)),
+    // The emitted chunks, as an app's bundler would take them in: a parser inlined into a built module shows up in their
+    // code, where no import names it.
+    chunks: output.flatMap((file) =>
+      file.type === "chunk" ? [{ fileName: file.fileName, code: file.code }] : []
+    ),
     specifiers,
   };
 }
 
 const REACH = new Map(
   await Promise.all(
-    SUBPATHS.flatMap((subpath) =>
-      CONDITION_KEYS.map(
-        async (condition) => [`${subpath} ${condition}`, await reach(subpath, condition)] as const
-      )
+    CASES.map(
+      async ([subpath, condition]) => [`${subpath} ${condition}`, await reach(subpath, condition)] as const
     )
   )
 );
@@ -146,6 +199,77 @@ function reachOf(subpath: string, condition: Condition) {
 
   return reached;
 }
+
+// An export map entry: a target path, or conditions mapping to further entries.
+type ExportTarget = string | { readonly [condition: string]: ExportTarget };
+
+// Every path an export entry can load code from, at any depth, whatever condition selects it: all but the branches under
+// `types` (declarations) and the workspace's `elmera-source`, which no consumer enables.
+function runnableTargets(target: ExportTarget): ReadonlyArray<string> {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the export map is package.json's JSON: only the representation tells a target path from nested conditions, as the manifest test's conditionsOf reads it.
+  if (typeof target === "string") {
+    return [fileURLToPath(new URL(target, PACKAGE_URL))];
+  }
+
+  return Object.entries(target).flatMap(([condition, value]) =>
+    condition === "types" || condition === "elmera-source" ? [] : runnableTargets(value)
+  );
+}
+
+// The conditions the walks resolve with: the sets CONDITION_KEYS walks, and no other.
+const WALKED_CONDITIONS: ReadonlySet<string> = new Set(CONDITION_KEYS.flatMap((key) => CONDITIONS[key]));
+
+// Each branch of an export entry, at any depth outside `types` and `elmera-source`, that some consumer may select though
+// no walk does, by its condition path: a condition the walks do not resolve with (a bundler's `browser`, Node's
+// `require`), and a `default` beside an `import` that names another target than it, which `require()` loads while
+// every walk takes the `import`.
+function unwalkedConditions(target: ExportTarget, path: ReadonlyArray<string> = []): ReadonlyArray<string> {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the export map is package.json's JSON: only the representation tells a target path from nested conditions, as the manifest test's conditionsOf reads it.
+  if (typeof target === "string") {
+    return [];
+  }
+
+  const branches = Object.entries(target).filter(
+    ([condition]) => condition !== "types" && condition !== "elmera-source"
+  );
+  const unwalked = branches
+    .filter(([condition]) => !WALKED_CONDITIONS.has(condition))
+    .map(([condition]) => [...path, condition].join("."));
+  const divergentDefault =
+    "import" in target && "default" in target && !isDeepStrictEqual(target.import, target.default)
+      ? [[...path, "default"].join(".")]
+      : [];
+
+  return [
+    ...unwalked,
+    ...divergentDefault,
+    ...branches.flatMap(([condition, value]) => unwalkedConditions(value, [...path, condition])),
+  ];
+}
+
+// Unit under test: the targets and conditions each runtime export maps to. Oracle: the modules the walks above resolved
+// its specifier to, and the condition sets they resolved with. A target no walk reaches loads code the checks below
+// never see, whichever condition selects it (a `react-server` or `default` that an `import` before it shadows from the
+// walks); a condition no walk resolves with, or a `default` that differs from the `import` beside it, sends some
+// consumer to a module no walk took for it, even when another walk visited that module. Each fails here, naming its
+// export and path or condition, until a walk covers it.
+it("walks every target and condition a runtime export maps to", () => {
+  const exportsOf = (subpath: string): ExportTarget =>
+    Object.entries(manifest.exports).find(([name]) => name === subpath)?.[1] ?? {};
+
+  expect({
+    targets: RUNTIME_SUBPATHS.flatMap((subpath) => {
+      const walked = new Set(CONDITION_KEYS.map((condition) => reachOf(subpath, condition).entry));
+
+      return [...new Set(runnableTargets(exportsOf(subpath)))]
+        .filter((path) => !walked.has(path))
+        .map((path) => `${subpath} ${relative(PACKAGE_DIR, path)}`);
+    }),
+    conditions: RUNTIME_SUBPATHS.flatMap((subpath) =>
+      unwalkedConditions(exportsOf(subpath)).map((condition) => `${subpath} ${condition}`)
+    ),
+  }).toEqual({ targets: [], conditions: [] });
+});
 
 const REQUEST_CONFIG = `${SELF}internal/request-config`;
 const REQUEST_MODULE = `${SELF}internal/request-module`;
@@ -182,10 +306,10 @@ it("resolves the request config to its own module under react-server", () => {
 });
 
 // Unit under test: each subpath's import graph under each consumer condition set, as Rolldown's resolver follows it
-// through the export map and the package's own specifiers, for every subpath the manifest lists (new ones included).
+// through the export map and the package's own specifiers, for every runtime subpath (the partition test places new ones).
 // Oracle: the server-only contracts above, as ALLOWED states them by hand per subpath and condition; the allowed cases
 // are the positive controls, so a walk that stopped seeing a module, or stopped following a condition, would fail them.
-it.each(SUBPATHS.flatMap((subpath) => CONDITION_KEYS.map((condition) => [subpath, condition] as const)))(
+it.each(CASES)(
   "%s under %s reaches effect, the request config and module, and next/headers only where allowed",
   (subpath, condition) => {
     const { modules, external, specifiers } = reachOf(subpath, condition);
@@ -208,3 +332,117 @@ it.each(SUBPATHS.flatMap((subpath) => CONDITION_KEYS.map((condition) => [subpath
     });
   }
 );
+
+// Control: the walk sees a tools build and the tools' dependencies where they are, so an empty list below means none was
+// reached, not that the walk cannot see them.
+it("sees dist/tools and the tools' dependencies in the graph of /vite", async () => {
+  const { modules, external } = await reach("./vite", "default");
+
+  expect([...modules].some((file) => file.startsWith(TOOLS_DIST))).toBe(true);
+  expect([...external].some((id) => isToolsDependency(id))).toBe(true);
+});
+
+// The subpath the contract lets hold intl-messageformat's code: the runtime's one formatter, built without the parser
+// (the bundling test above holds its build to no parser either).
+const FORMATTER_SUBPATH = "./internal/formatter";
+const FORMATTER_ENTRY = reachOf(FORMATTER_SUBPATH, "default").entry;
+
+// The CommonJS requires a chunk calls, by callee: `require`, bare or as the bundler's `__require` shim, optional calls
+// included, as its parsed code calls them (comments and strings name none). The runtime is ESM-only, and a built-in
+// loaded this way leaves no import for the checks above to see (tsdown rewrites `require("fs")` to `__require("fs")`).
+function commonJsRequires(fileName: string, code: string): ReadonlyArray<string> {
+  const calls: Array<string> = [];
+
+  new Visitor({
+    CallExpression(call) {
+      if (
+        call.callee.type === "Identifier" &&
+        (call.callee.name === "require" || call.callee.name === "__require")
+      ) {
+        calls.push(`${fileName} ${call.callee.name}`);
+      }
+    },
+  }).visit(parseSync(fileName, code).program);
+
+  return calls;
+}
+
+const SOURCE_MAPPING_URL = /\/\/# sourceMappingURL=(\S+)\s*$/u;
+// The package a path inside node_modules belongs to: the last `node_modules/` segment's scoped or bare name.
+const NODE_MODULES_PACKAGE = /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//u;
+
+// Forwarding only: imports and re-exports, no statement that runs code of its own (a built module that only re-exports
+// another specifier, which tsdown emits without a source map).
+function forwardsOnly(file: string, code: string): boolean {
+  return parseSync(file, code).program.body.every(
+    (statement) =>
+      statement.type === "ImportDeclaration" ||
+      statement.type === "ExportAllDeclaration" ||
+      (statement.type === "ExportNamedDeclaration" && statement.declaration === null)
+  );
+}
+
+// The packages a built module bundles, by name, from the `sources` of the source map it declares: a dependency inlined
+// into a built module leaves no import behind, only its sources in the map. A module declaring none must only forward.
+function bundledPackages(file: string): ReadonlyArray<string> {
+  const code = readFileSync(file, "utf8");
+  const declared = SOURCE_MAPPING_URL.exec(code)?.[1];
+
+  if (declared === undefined) {
+    if (!forwardsOnly(file, code)) {
+      throw new Error(`${file} runs code but declares no source map, so what it bundles cannot be checked`);
+    }
+
+    return [];
+  }
+
+  const mapUrl = new URL(declared, pathToFileURL(file));
+  // SAFETY: a source map's `sources` are paths or URLs relative to the map.
+  const { sources } = JSON.parse(readFileSync(mapUrl, "utf8")) as { readonly sources: ReadonlyArray<string> };
+
+  return sources.flatMap((source) => NODE_MODULES_PACKAGE.exec(new URL(source, mapUrl).pathname)?.[1] ?? []);
+}
+
+// Control: the map reading sees a bundled package where one is: the formatter bundles intl-messageformat.
+it("reads intl-messageformat from the built formatter's source map", () => {
+  expect(FORMATTER_ENTRY).toEqual(expect.any(String));
+  expect(bundledPackages(FORMATTER_ENTRY ?? "")).toContain("intl-messageformat");
+});
+
+// Each tools dependency (every `@effect/*` package among them), `effect` or ICU parser package a reached runtime module
+// bundles, by its file: `effect` outside the `/effect` entry, and the ICU packages outside the formatter.
+function inlined(modules: ReadonlySet<string>): ReadonlyArray<string> {
+  return [...modules]
+    .filter((file) => file.startsWith(RUNTIME_DIST) && !file.startsWith(TOOLS_DIST))
+    .flatMap((file) =>
+      bundledPackages(file)
+        .filter(
+          (name) =>
+            TOOLS_DEPENDENCIES.some((pattern) => pattern.test(name)) ||
+            (EFFECT.test(name) && file !== EFFECT_ENTRY) ||
+            (ICU_PARSER.test(name) && file !== FORMATTER_ENTRY)
+        )
+        .map((name) => `${relative(RUNTIME_DIST, file)} ${name}`)
+    );
+}
+
+// Unit under test: each runtime subpath's import graph under each consumer condition set, as above, the code it emits
+// and the sources its built modules' maps name. Oracle: the tools stay out of what reaches apps' bundles and browsers:
+// no module of dist/tools, none of the tools' own dependencies (oxc, the source map reader, `@effect/*`, Node's built-ins) imported or
+// inlined, no `effect` inlined outside `/effect`, no ICU parser package imported, whose parser-free build the formatter
+// bundles, or inlined outside it, none of the parser's error codes in the emitted code, so a parser inlined into a
+// built module fails as an imported one does, and no CommonJS require, which loads a module no import names.
+it.each(CASES)("%s under %s reaches no tools build, tools dependency or ICU parser", (subpath, condition) => {
+  const { modules, external, chunks } = reachOf(subpath, condition);
+  const code = chunks.map((chunk) => chunk.code).join("\n");
+
+  expect({
+    tools: [...modules].filter((file) => file.startsWith(TOOLS_DIST)),
+    dependencies: [...external].filter((id) => isToolsDependency(id)),
+    inlined: inlined(modules),
+    parser: [...external].filter((id) => ICU_PARSER.test(id)),
+    parserCode:
+      subpath === FORMATTER_SUBPATH ? [] : PARSER_ERROR_CODES.filter((codeName) => code.includes(codeName)),
+    require: chunks.flatMap((chunk) => commonJsRequires(chunk.fileName, chunk.code)),
+  }).toEqual({ tools: [], dependencies: [], inlined: [], parser: [], parserCode: [], require: [] });
+});

@@ -1,0 +1,54 @@
+{
+  // Its Effect files are checked by the Effect language service (tooling/typescript/effect.json).
+  "extends": [
+    "@elmeragroup/typescript-config/react-library.json",
+    "@elmeragroup/typescript-config/effect.json"
+  ],
+  "compilerOptions": {
+    "composite": false,
+    "noEmit": true,
+    "verbatimModuleSyntax": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    // The oxlint plugin's import graph is loaded from source by Node's type stripping.
+    "erasableSyntaxOnly": true,
+    // The committed bin shim is plain JS (it must run before a build); type-check it like the source.
+    "allowJs": true,
+    "checkJs": true,
+    // Vitest's `configureVitest` plugin hook (intlCatalogs registers one), which `vitest/config` adds to Vite's Plugin
+    // type. The declarations name only Vite's Plugin, so a consumer without Vitest reads them unchanged.
+    "types": ["node", "vitest/config"],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        // Globs resolve against this file, and an override's list replaces the preset's. The tests' unstable APIs:
+        // effect/Arbitrary for the PO codec's round-trip property, effect/cli for a host's own CLI settings,
+        // @effect/vitest (it.effect and its TestClock) for the watch's timing, effect/FileSystem,
+        // effect/PlatformError and effect/ByteSize for the synchronous and in-memory file systems the tests read
+        // through, and effect/Path with @effect/platform-node-shared for the paths (POSIX and Win32) they pair with.
+        "overrides": [
+          {
+            "include": ["test/**/*"],
+            "options": {
+              "allowedUnstableApis": [
+                "effect/Arbitrary",
+                "effect/cli",
+                "@effect/vitest",
+                "effect/FileSystem",
+                "effect/PlatformError",
+                "effect/ByteSize",
+                "effect/Path",
+                "@effect/platform-node-shared"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  // The tests import the runtime's message corpus (../test/fixtures.tsx), its one home, so this program type-checks that
+  // fixture and the runtime source it imports too, under these options. The package root's tsconfig.json checks the
+  // runtime itself, and its configs (vitest.config.ts, tsdown.config.ts).
+  "include": ["bench", "bin", "src", "test"],
+  "exclude": ["dist", "node_modules"]
+}

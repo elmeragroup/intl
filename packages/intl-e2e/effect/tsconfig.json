@@ -1,12 +1,13 @@
 {
   // The Effect consumer, as lint and the editor read it in the workspace. `effect` is not a dependency of this package
   // (it would reach the Next and Start fixtures' resolution), so its declarations come from @elmeragroup/intl's
-  // devDependency. scripts/e2e.ts type-checks the same file against the packed package instead, with real links.
+  // devDependency. scripts/e2e.ts type-checks the same file against the packed package instead, in a full install without
+  // Node's types: here `/compile` is read from its source, which imports Node's modules, so this program takes them.
   "extends": ["@elmeragroup/typescript-config/base.json", "@elmeragroup/typescript-config/effect.json"],
   "compilerOptions": {
     "target": "es2022",
     "lib": ["ESNext", "DOM"],
-    "types": [],
+    "types": ["node"],
     "verbatimModuleSyntax": true,
     // Node runs server.ts by type stripping.
     "erasableSyntaxOnly": true,

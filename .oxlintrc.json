@@ -19,7 +19,7 @@
     // runtime's src through the `elmera-source` condition, which the lint script passes to Node.
     {
       "name": "elmera-intl",
-      "specifier": "./packages/intl-tools/src/oxlint.ts"
+      "specifier": "./packages/intl/tools/src/oxlint.ts"
     },
     // This workspace's own contracts (tooling/lint), loaded from source.
     {
@@ -254,10 +254,10 @@
         "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }]
       }
     },
-    // @elmeragroup/intl and intl-tools are self-contained: they may import no other @elmeragroup package. Their source
-    // implements the API the extraction contract restricts, and their tests break it on purpose.
+    // @elmeragroup/intl is self-contained: it may import no other @elmeragroup package. Its source (the runtime and the
+    // tools) implements the API the extraction contract restricts, and its tests break it on purpose.
     {
-      "files": ["packages/intl/**", "packages/intl-tools/**"],
+      "files": ["packages/intl/**"],
       "rules": {
         "elmera-intl/extractable": "off",
         "no-restricted-imports": [
@@ -266,7 +266,7 @@
             "patterns": [
               {
                 "group": ["@elmeragroup/*", "!@elmeragroup/intl", "!@elmeragroup/intl/*"],
-                "message": "@elmeragroup/intl and intl-tools are self-contained: they may import no other @elmeragroup package, so consumers install nothing else of ours."
+                "message": "@elmeragroup/intl is self-contained: it may import no other @elmeragroup package, so consumers install nothing else of ours."
               }
             ]
           }
@@ -329,14 +329,14 @@
     // so `typeof value` is the discriminant; ast-children walks the fields `visitorKeys` names, which TypeScript
     // cannot index, and checks each is a node.
     {
-      "files": ["packages/intl-tools/src/extract-message.ts", "packages/intl-tools/src/ast-children.ts"],
+      "files": ["packages/intl/tools/src/extract-message.ts", "packages/intl/tools/src/ast-children.ts"],
       "rules": {
         "anti-slop/no-runtime-typeof": "off"
       }
     },
     // ast-children takes the node's field values, which oxc types as unknown, and checks each is a node.
     {
-      "files": ["packages/intl-tools/src/ast-children.ts"],
+      "files": ["packages/intl/tools/src/ast-children.ts"],
       "rules": {
         "anti-slop/no-unknown-parameters": "off"
       }
@@ -361,7 +361,7 @@
     // The `elmera-intl` bin's entry module: running at import is its job, and nothing imports it (the bin shim
     // spawns it), so no bundler can drop it.
     {
-      "files": ["packages/intl-tools/src/cli.ts"],
+      "files": ["packages/intl/tools/src/cli.ts"],
       "rules": {
         "elmera-workspace/side-effect-free": "off"
       }
@@ -380,7 +380,7 @@
       "files": [
         "packages/intl/src/catalog.ts",
         "packages/intl/src/icu.ts",
-        "packages/intl-tools/src/compile.ts"
+        "packages/intl/tools/src/compile.ts"
       ],
       "rules": {
         "typescript/no-unsafe-enum-comparison": "off",
@@ -389,7 +389,7 @@
     },
     // A webpack/Turbopack loader receives its context as `this`.
     {
-      "files": ["packages/intl-tools/src/po-loader.ts"],
+      "files": ["packages/intl/tools/src/po-loader.ts"],
       "rules": {
         "oxc/no-this-in-exported-function": "off"
       }
@@ -443,7 +443,7 @@
     // Config boundary of the intl CLI: elmera-intl.json (project-config.ts) and the app's formats module
     // (project-formats.ts) are parsed here.
     {
-      "files": ["packages/intl-tools/src/project-config.ts", "packages/intl-tools/src/project-formats.ts"],
+      "files": ["packages/intl/tools/src/project-config.ts", "packages/intl/tools/src/project-formats.ts"],
       "rules": {
         "anti-slop/no-runtime-typeof": "off"
       }

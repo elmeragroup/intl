@@ -1,6 +1,6 @@
 # Docs site
 
-The documentation site for `@elmeragroup/intl` and `@elmeragroup/intl-tools`: a Next.js App Router
+The documentation site for `@elmeragroup/intl`: a Next.js App Router
 app on Elmera's [Fuse](https://github.com/elmeragroup/fuse) design system, built on the frame of
 Fuse's own docs site (its `apps/docs`). The landing is `src/app/(landing)`; each docs page is a
 `page.mdx` route under `src/app/(docs)/docs` with an entry in [src/lib/pages.ts](src/lib/pages.ts),

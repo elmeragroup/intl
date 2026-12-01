@@ -2,8 +2,8 @@ import { publicSurface } from "../src/rules/public-surface.ts";
 import { createTester, fixture } from "./rule-tester.ts";
 
 // Unit under test: elmera-workspace/public-surface. Oracle: fixtures/runtime's manifest and committed surface
-// (`./core`: createIntl, msg; `./react`: T, useT, for both the default and the react-server source; `./unlisted` has
-// no entry; `./internal/*` is unchecked): an entry module's runtime exports must equal its subpath's list.
+// (`./core`: createIntl, msg; `./react`: T, useT, for both the default and the react-server source; the tools' `./compile`:
+// compileCatalog; `./unlisted` has no entry; `./internal/*` is unchecked): an entry module's runtime exports must equal its subpath's list.
 createTester().run("public-surface", publicSurface, {
   valid: [
     {
@@ -21,8 +21,23 @@ createTester().run("public-surface", publicSurface, {
     },
     // Not an entry module.
     { code: `export const anything = 1;`, filename: fixture("runtime/src/intl.ts") },
+    // A tools entry is held to its subpath's list like a runtime one.
+    {
+      code: `export function compileCatalog() {}\nexport type CompileOptions = {};`,
+      filename: fixture("runtime/tools/src/compile.ts"),
+    },
   ],
   invalid: [
+    {
+      code: `export function compileCatalog() {}\nexport function loadCatalog() {}`,
+      filename: fixture("runtime/tools/src/compile.ts"),
+      errors: [
+        {
+          messageId: "extra",
+          data: { name: "loadCatalog", subpath: "./compile", file: "test/public-surface.json" },
+        },
+      ],
+    },
     {
       code: `export { createIntl, msg, keyOf } from "./intl";`,
       filename: fixture("runtime/src/core.ts"),

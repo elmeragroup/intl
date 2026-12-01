@@ -1,10 +1,10 @@
 # Next.js example
 
-`@elmeragroup/intl` and `@elmeragroup/intl-tools` in a Next.js App Router app, in English (the
+`@elmeragroup/intl` in a Next.js App Router app, in English (the
 source language), Norwegian Bokmål, Swedish and Finnish. The app is a power retailer's back office
 built on Elmera's [Fuse](https://github.com/elmeragroup/fuse) design system: Fuse's app-shell block
 (sidebar, header, command menu, overview, invoices, metering points and settings) with every string
-translated, and the packages' features a Next app uses placed where such an app would use them (the
+translated, and the package's features a Next app uses placed where such an app would use them (the
 few left out are listed below).
 
 The block's source is Fuse's docs app at commit
@@ -13,7 +13,7 @@ The block's source is Fuse's docs app at commit
 `@elmeragroup/fuse@0.1.0-canary.208` was built from. Fuse is MIT-licensed, © Elmera Group; each
 ported file names the block file it came from.
 
-From the repository root, through turbo, which builds the packages the app links first (a fresh
+From the repository root, through turbo, which builds the package the app links first (a fresh
 checkout has no `dist`):
 
 ```sh
@@ -130,10 +130,10 @@ What an app does not call itself, and `/effect`, which has an example of its own
 
   ```json
   {
-    "jsPlugins": [{ "name": "elmera-intl", "specifier": "@elmeragroup/intl-tools/oxlint" }],
+    "jsPlugins": [{ "name": "elmera-intl", "specifier": "@elmeragroup/intl/oxlint" }],
     "rules": { "elmera-intl/extractable": "error" }
   }
   ```
 
-- **Type-check** reads the packages' built declarations (`tsrs --noEmit --customConditions null`),
+- **Type-check** reads the package's built declarations (`tsrs --noEmit --customConditions null`),
   as an app installing them from npm does.

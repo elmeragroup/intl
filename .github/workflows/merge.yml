@@ -109,7 +109,7 @@ jobs:
   # linked and packed passes over the Next and Start fixtures) on the `floors` catalog of pnpm-workspace.yaml (the
   # lowest Next, Vite, Vitest, router, React and Effect the manifests accept), after scripts/peer-floors.ts put each in
   # place of its catalog entry and checked every package resolved it. The effect example's unit tests run too, because
-  # its Vitest config registers @elmeragroup/intl-tools/vitest, so Vitest itself loads and calls the public global
+  # its Vitest config registers @elmeragroup/intl/vitest, so Vitest itself loads and calls the public global
   # setup on the floor (the setup's own tests call it by hand). The other jobs test the top of each range on the
   # catalog's versions; the manifest test holds the ranges to both. What it does not prove: the example apps' specs are
   # not run (they show the recommended setup on the catalog's versions); the Next fixture renders Next's vendored
@@ -146,8 +146,7 @@ jobs:
 
       - name: Unit tests on the floors
         run: >-
-          pnpm turbo run test:run --filter=@elmeragroup/intl --filter=@elmeragroup/intl-tools
-          --filter=@elmeragroup/effect-example
+          pnpm turbo run test:run --filter=@elmeragroup/intl --filter=@elmeragroup/effect-example
         env:
           TURBO_RUN_SUMMARY: "true"
 
@@ -169,10 +168,12 @@ jobs:
 
   # Canary or stable publication of the checked commit (CONTRIBUTING.md#releases). npm's trusted
   # publishing validates the calling workflow's filename for a workflow_call, so the npm entries name
-  # merge.yml. The called workflow cannot hold more than this grant.
+  # merge.yml. The called workflow cannot hold more than this grant. Both release jobs wait for the
+  # repository variable RELEASE_ENABLED to be `true`: until then a push to main publishes nothing and
+  # opens no Version Packages PR.
   release:
     needs: [checks, e2e, floors]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_ENABLED == 'true' }}
     permissions:
       contents: write
       id-token: write
@@ -180,7 +181,7 @@ jobs:
 
   version:
     needs: [checks, e2e, floors]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_ENABLED == 'true' }}
     permissions:
       contents: write
       pull-requests: write

@@ -1,8 +1,6 @@
-import type * as Compile from "#compile";
 // Benchmark, not a test: per-request translation and Accept-Language negotiation cost and the client formatter's size, the
-// numbers a PR's G9 gate reports. Run `pnpm bench` from the repository root, which builds both packages first; it
-// reads the built runtime through its exports and the built compiler by path (intl-tools depends on this package,
-// not the reverse).
+// numbers a PR's G9 gate reports. Run `pnpm bench` from the repository root, which builds the package first; it
+// reads the built runtime and compiler through its exports.
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -57,11 +55,8 @@ const po = [
   'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=utf-8\\n"\n',
   ...corpus.map(({ source, nb }) => `msgid ${JSON.stringify(source)}\nmsgstr ${JSON.stringify(nb)}\n`),
 ].join("\n");
-// The built compiler by path at runtime, typed from its source (`#compile`), so type-checking this package needs no
-// intl-tools build.
-const compilerUrl = new URL("../../intl-tools/dist/compile.js", import.meta.url).href;
-// SAFETY: the module at that path is the build of the source `#compile` names; a stale or missing build fails here.
-const { compileCatalog } = (await import(compilerUrl)) as typeof Compile;
+// The built compiler, by its public specifier through the export map (the bench runs without the source condition).
+const { compileCatalog } = await import("@elmeragroup/intl/compile");
 const result = compileCatalog(po, "nb");
 
 if (result._tag !== "Compiled") {

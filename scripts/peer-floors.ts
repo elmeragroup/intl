@@ -1,5 +1,5 @@
 /**
- * Installs the workspace on the lowest version of each peer the published packages declare, for merge.yml's floors
+ * Installs the workspace on the lowest version of each peer the published package declares, for merge.yml's floors
  * job, which then runs the packages' and the effect example's unit tests and the fixture e2e on that install:
  *
  *   node scripts/peer-floors.ts [pnpm install flags]   # e.g. --no-runtime, as CI's installs pass it

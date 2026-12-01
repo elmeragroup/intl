@@ -11,7 +11,7 @@ const MISSING =
   "in a Client Component (or a module one imports), that code imported @elmeragroup/intl/server, which only server " +
   "code may use (Server Components, server actions and route handlers); in the Client Component, read the " +
   "provider's config with useT and useFormat from @elmeragroup/intl/react instead. In server code on Next.js " +
-  "(Turbopack), either next.config does not wrap its config in withIntl from @elmeragroup/intl-tools/next, or the " +
+  "(Turbopack), either next.config does not wrap its config in withIntl from @elmeragroup/intl/next/plugin, or the " +
   "request module does not resolve: " +
   "create intl/request.ts with `export default createRequestConfig(adapter)` (from @elmeragroup/intl/next/server), " +
   "or point withIntl's `request` option at the module you have. Turbopack falls back to this stub, without an " +

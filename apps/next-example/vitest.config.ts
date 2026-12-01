@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-import { intlCatalogs } from "@elmeragroup/intl-tools/vite";
+import { intlCatalogs } from "@elmeragroup/intl/vite";
 
 // The unit tests, apart from the Playwright specs in tests/. Next builds with Turbopack (withIntl in next.config.ts),
 // but Vitest runs on Vite, so the tests take the Vite plugin: intlCatalogs() alone compiles `*.po` imports, without the
@@ -11,6 +11,6 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["test/**/*.test.ts"],
-    globalSetup: ["@elmeragroup/intl-tools/vitest"],
+    globalSetup: ["@elmeragroup/intl/vitest"],
   },
 });

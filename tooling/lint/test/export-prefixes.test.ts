@@ -45,7 +45,7 @@ createTester().run("export-prefixes", exportPrefixes, {
     { code: `export function configureServer(): void {}`, filename: fixture("runtime/src/next-server.ts") },
     {
       code: `export function compileCatalog(): string { return ""; }`,
-      filename: fixture("tools/src/compile.ts"),
+      filename: fixture("runtime/tools/src/compile.ts"),
     },
     // Not shipped source: a test helper or an app may name things as it likes.
     { code: `export function getNumberFormat() { return 1; }`, filename: fixture("runtime/test/helpers.ts") },
