@@ -731,7 +731,7 @@ describe("extractor and runtime agree on the Effect service", () => {
     const { catalog, keys } = recordingCatalog();
     // SAFETY: EFFECT_ROW's program reads only CurrentIntl and cannot fail, which the type of its source states; the
     // dynamic import loses that type.
-    // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off anyUnknownInErrorContext:off - the SAFETY reason above
+    // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off anyUnknownInErrorContext:off -- the SAFETY reason above
     const needsIntl = program as Effect.Effect<unknown, never, CurrentIntl>;
     Effect.runSync(
       needsIntl.pipe(Effect.provide(CurrentIntl.layer({ locale: "nb", catalog, timeZone: "UTC" })))

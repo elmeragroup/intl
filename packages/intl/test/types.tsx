@@ -97,15 +97,15 @@ declare const intlOptions: Effect.Effect<CreateIntlOptions, "CatalogUnavailable"
 const provided = greet.pipe(CurrentIntl.provide(intlOptions));
 const _inferred: Effect.Effect<string, "CatalogUnavailable", RequestCookie> = provided;
 // @ts-expect-error the options effect's requirement stays until the request provides it
-// @effect-diagnostics-next-line missingEffectContext:off - a type test: the @ts-expect-error above is the assertion
+// @effect-diagnostics-next-line missingEffectContext:off -- a type test: the @ts-expect-error above is the assertion
 const _unprovided: Effect.Effect<string, "CatalogUnavailable"> = provided;
 const served = provided.pipe(Effect.provideService(RequestCookie, "nb"));
 const _complete: Effect.Effect<string, "CatalogUnavailable"> = served;
 // @ts-expect-error the options effect's failure stays in E
-// @effect-diagnostics-next-line missingEffectError:off - a type test: the @ts-expect-error above is the assertion
+// @effect-diagnostics-next-line missingEffectError:off -- a type test: the @ts-expect-error above is the assertion
 const _infallible: Effect.Effect<string> = served;
 // @ts-expect-error without CurrentIntl.provide the handler still requires CurrentIntl
-// @effect-diagnostics-next-line missingEffectContext:off - a type test: the @ts-expect-error above is the assertion
+// @effect-diagnostics-next-line missingEffectContext:off -- a type test: the @ts-expect-error above is the assertion
 const _unserved: Effect.Effect<string> = greet;
 // CurrentIntl.layer discharges the CurrentIntl requirement and adds neither a failure nor a requirement of its own.
 declare const fixedOptions: CreateIntlOptions;

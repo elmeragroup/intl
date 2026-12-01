@@ -432,14 +432,6 @@
         ]
       }
     },
-    // The release script's JSON boundary: package.json and `changeset status` output are read here, with no schema
-    // library in the workspace scripts, so typeof is how their fields are checked before use.
-    {
-      "files": ["scripts/release.ts"],
-      "rules": {
-        "anti-slop/no-runtime-typeof": "off"
-      }
-    },
     // Config boundary of the intl CLI: elmera-intl.json (project-config.ts) and the app's formats module
     // (project-formats.ts) are parsed here.
     {

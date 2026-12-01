@@ -9,6 +9,9 @@ catalogs:
     '@changesets/cli':
       specifier: 3.0.3
       version: 3.0.3
+    '@changesets/read':
+      specifier: 1.0.1
+      version: 1.0.1
     '@effect/platform-node-shared':
       specifier: 4.1.3
       version: 4.1.3
@@ -22,8 +25,8 @@ catalogs:
       specifier: 0.1.0-canary.208
       version: 0.1.0-canary.208
     '@elmeragroup/internal':
-      specifier: 0.2.0-canary.22
-      version: 0.2.0-canary.22
+      specifier: 0.2.0-canary.27
+      version: 0.2.0-canary.27
     '@fontsource/inter':
       specifier: 5.3.0
       version: 5.3.0
@@ -145,6 +148,10 @@ catalogs:
     react-dom:
       specifier: 19.3.1
       version: 19.3.1
+  release:
+    effect:
+      specifier: 4.1.7
+      version: 4.1.7
 
 importers:
 
@@ -158,7 +165,7 @@ importers:
         version: 0.70.0
       '@elmeragroup/internal':
         specifier: 'catalog:'
-        version: 0.2.0-canary.22
+        version: 0.2.0-canary.27
       '@elmeragroup/typescript-config':
         specifier: workspace:*
         version: link:tooling/typescript
@@ -168,6 +175,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.5
+      effect:
+        specifier: catalog:release
+        version: 4.1.7
       eslint-plugin-turbo:
         specifier: 'catalog:'
         version: 2.11.10(eslint@10.15.0(jiti@2.7.0))(turbo@2.11.10)
@@ -186,6 +196,9 @@ importers:
       turbo:
         specifier: 'catalog:'
         version: 2.11.10
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1))
 
   apps/docs:
     dependencies:
@@ -542,6 +555,9 @@ importers:
 
   tooling/lint:
     devDependencies:
+      '@changesets/read':
+        specifier: 'catalog:'
+        version: 1.0.1
       '@elmeragroup/typescript-config':
         specifier: workspace:*
         version: link:../typescript
@@ -891,8 +907,8 @@ packages:
       tailwindcss:
         optional: true
 
-  '@elmeragroup/internal@0.2.0-canary.22':
-    resolution: {integrity: sha512-SMyba64yLKfl9m2Z35GKOyzJs2ndN5Hg7c962WjHOdQKXwTO7D//+B8v8goUSDiH4FBJG6rjbp6tuDsHLypxsw==}
+  '@elmeragroup/internal@0.2.0-canary.27':
+    resolution: {integrity: sha512-FwvzhkAUSf6hCjfyow7bQsPgbc73ktw2m0QvjmgLXTLkMq1BgV820W1abdnE/xqC8An0IgnhlZZhGwhOHYNRAw==}
     engines: {node: '>=24.13.0 <25'}
 
   '@emnapi/core@2.0.0-beta.2':
@@ -1799,6 +1815,10 @@ packages:
     resolution: {integrity: sha512-bKWQI1g9jn8bWUZsvhbOLfgva576Fbp1KwoTNSUCMdT9tlTAvQS2JkifX1UrhPPdyN4GHvM20HhvIMqqU1yotQ==}
     engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
 
+  '@oxlint/plugins@1.95.0':
+    resolution: {integrity: sha512-wb81nObfxWVASxtMQknyL4A387XDVuSIgpL1/wlhWzGpWLAGMzEvI+xWXJ242Bk8qqAmgDwG6ejetKnLISTGGw==}
+    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
+
   '@phosphor-icons/react@2.1.10':
     resolution: {integrity: sha512-vt8Tvq8GLjheAZZYa+YG/pW7HDbov8El/MANW8pOAz4eGxrwhnbfrQZq0Cp4q8zBEu8NIhHdnr+r8thnfRSNYA==}
     engines: {node: '>=10'}
@@ -2374,14 +2394,33 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@tsrs/darwin-arm64@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-wRLJq3IDZjdLrh+lsipipCfYPpFjNW/0zjeM9azNLjA33OWjOIxT2THiKExf7bjkbr6SGCrrjDR+ZZyXYz4Rjg==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [darwin]
+
   '@tsrs/darwin-x64@0.25.0-ts7.1.0-beta':
     resolution: {integrity: sha512-MnD5Bv48TdIcTpNavsg7PV6RUuwAKhozJ29CZDlKq6oZwGjGulcQLI3Sok6MvvCG7U6v4l9RONKO8BhNXCytvQ==}
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [darwin]
 
+  '@tsrs/darwin-x64@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-jTZgFXcnDbkDZwq121fhcZv8YaoJCzSWshJJYRnfc2QqagI31Fn9Vjbiz/GgfoAvw32vK8OZrNCDzN2Cu9UkDQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [darwin]
+
   '@tsrs/linux-arm64-gnu@0.25.0-ts7.1.0-beta':
     resolution: {integrity: sha512-Mc/YuFQa7APDuX39UMr8NMQHKkCOmEx8SfUXVnew7eljJHKnUkpLHpoQFQA0aKnzIqDAxnNudXhIWB0DjZEX2A==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@tsrs/linux-arm64-gnu@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-o0ofV8Yw5IbaXR7wjIHaqBv9YddJ6Weot+IpYWfUNqG3YpAe4N5G0dU9vsCLX7eNNYx1mMyIZK0eyMV1r6qg2g==}
     engines: {node: '>=16.20.0'}
     cpu: [arm64]
     os: [linux]
@@ -2394,8 +2433,22 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@tsrs/linux-arm64-musl@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-Nki4kxNnp8qO+/8MtZeO0cAt8ifGHPbC9R0BepVlLuDdvR2cqfzym+l75zXtvnwW1nekmKwbNpHqsuHXoITYGQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
   '@tsrs/linux-x64-gnu@0.25.0-ts7.1.0-beta':
     resolution: {integrity: sha512-dGRvubxWQXNP3aow+RLgFAbW3pR4oQ+UPfwrSgdggKCKKL9sAPr8nFGYM50JWAiqGQYSwRJl48AzIC7bHuQ2cQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@tsrs/linux-x64-gnu@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-hyg70btCCaMT3RvFYU0KEibFyQjFUUfrqk4zTl7rf/7G3HPO3X6sEs8J/AHYUvJB0cA+dXgU/adkiZf1XJI/XA==}
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [linux]
@@ -2408,14 +2461,33 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@tsrs/linux-x64-musl@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-5RI2Ziy8eSkvUi/oeQbrCSzJC/AP7DCtn9IEOWS74BhuQK7WUr1op5ozQMsn4kA6DfuCAuYSQZygTk2Zv3Ib+g==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
   '@tsrs/win32-arm64@0.25.0-ts7.1.0-beta':
     resolution: {integrity: sha512-fVqAnHvFD2vxIHxVJEeQq9W63QZUW6WLy1+qFVuMUdM5ViURhjzcuLgOx8EIGqp6qOqFDpuAlNPQmjUpTXYg2g==}
     engines: {node: '>=16.20.0'}
     cpu: [arm64]
     os: [win32]
 
+  '@tsrs/win32-arm64@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-RqvW3yaksYl8h8m+aHGfWT9He6AwgvhJ38+8rcuE+Mz12DxVLeRVvWco5k1DZ3nMT056Erohyuwuv4F3A5Tnww==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [win32]
+
   '@tsrs/win32-x64@0.25.0-ts7.1.0-beta':
     resolution: {integrity: sha512-BfRCSI5E0LQ3kim43dBqX3Dq3dmRUI2aMWLGcgUxbTEkyvsESX01tM7u31flzRRajw3zVZwVB95kh5xvUeIOkA==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [win32]
+
+  '@tsrs/win32-x64@7.1.0-beta.tsrs5':
+    resolution: {integrity: sha512-ZTEC3ITNsWH54a/0CtlRhNNfstVFHeg40sUjuQMYIlLiLxRFOXOPjFL/eyjZAS/1fNM+DGtz+6RY6AAMdqyoXw==}
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
@@ -2930,6 +3002,9 @@ packages:
 
   effect@4.1.3:
     resolution: {integrity: sha512-QWNEu35groH/78Ejq01lZGt8U0sF1P4nrhbcAZz5WffcS27bUUK9C/db+xWWUwNYUvFD5SrSLE0mFGtwyP0PCQ==}
+
+  effect@4.1.7:
+    resolution: {integrity: sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==}
 
   electron-to-chromium@1.5.488:
     resolution: {integrity: sha512-Uox8y5IeRGB/uXNMNSPfWaiI5/8d/2XG125oc+f2C5JniHcoMxsbCXcVFRZnIsdrgPwZQ6/k5SbSxhBirqQPuA==}
@@ -4177,6 +4252,11 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
+  tsrs@7.1.0-beta.tsrs5:
+    resolution: {integrity: sha512-z+hNizBykB1mv/XxMnMYMSGuwnYEk6S708LGEEaTmdLu6eaH4NOtVemySycbEiW/SCjMeYMk+SZfVdRJwEmYXA==}
+    engines: {node: '>=16.20.0'}
+    hasBin: true
+
   turbo@2.11.10:
     resolution: {integrity: sha512-3GJYwig8ygEI89oaOZdduJX8/aw6O9eRPYHoIt6T3FZl9hkKjiyIspufJoVgqXihPoJu8M5CSV0DlZvzfohBCw==}
     hasBin: true
@@ -4206,8 +4286,8 @@ packages:
     resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
     engines: {node: '>=20.18.1'}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.0:
+    resolution: {integrity: sha512-MqM6wqORYo0jb1WFUwFKZTFWFz6VeBMPj9op5Hq+RvlrQjISQCyLEfx5+/iqOLWC/LL1HliJ5t0NP1BgYpXeVQ==}
     engines: {node: '>=22.19.0'}
 
   unenv@2.0.0-rc.25:
@@ -4870,12 +4950,12 @@ snapshots:
       - '@types/react'
       - date-fns
 
-  '@elmeragroup/internal@0.2.0-canary.22':
+  '@elmeragroup/internal@0.2.0-canary.27':
     dependencies:
-      '@oxlint/plugins': 1.93.0
-      effect: 4.1.3
-      tsrs: 0.25.0-ts7.1.0-beta
-      undici: 8.12.4
+      '@oxlint/plugins': 1.95.0
+      effect: 4.1.7
+      tsrs: 7.1.0-beta.tsrs5
+      undici: 8.14.0
 
   '@emnapi/core@2.0.0-beta.2':
     dependencies:
@@ -5457,6 +5537,8 @@ snapshots:
 
   '@oxlint/plugins@1.93.0': {}
 
+  '@oxlint/plugins@1.95.0': {}
+
   '@phosphor-icons/react@2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       react: 19.3.1
@@ -5931,25 +6013,49 @@ snapshots:
   '@tsrs/darwin-arm64@0.25.0-ts7.1.0-beta':
     optional: true
 
+  '@tsrs/darwin-arm64@7.1.0-beta.tsrs5':
+    optional: true
+
   '@tsrs/darwin-x64@0.25.0-ts7.1.0-beta':
+    optional: true
+
+  '@tsrs/darwin-x64@7.1.0-beta.tsrs5':
     optional: true
 
   '@tsrs/linux-arm64-gnu@0.25.0-ts7.1.0-beta':
     optional: true
 
+  '@tsrs/linux-arm64-gnu@7.1.0-beta.tsrs5':
+    optional: true
+
   '@tsrs/linux-arm64-musl@0.25.0-ts7.1.0-beta':
+    optional: true
+
+  '@tsrs/linux-arm64-musl@7.1.0-beta.tsrs5':
     optional: true
 
   '@tsrs/linux-x64-gnu@0.25.0-ts7.1.0-beta':
     optional: true
 
+  '@tsrs/linux-x64-gnu@7.1.0-beta.tsrs5':
+    optional: true
+
   '@tsrs/linux-x64-musl@0.25.0-ts7.1.0-beta':
+    optional: true
+
+  '@tsrs/linux-x64-musl@7.1.0-beta.tsrs5':
     optional: true
 
   '@tsrs/win32-arm64@0.25.0-ts7.1.0-beta':
     optional: true
 
+  '@tsrs/win32-arm64@7.1.0-beta.tsrs5':
+    optional: true
+
   '@tsrs/win32-x64@0.25.0-ts7.1.0-beta':
+    optional: true
+
+  '@tsrs/win32-x64@7.1.0-beta.tsrs5':
     optional: true
 
   '@turbo/darwin-64@2.11.10':
@@ -6331,6 +6437,8 @@ snapshots:
   dts-resolver@3.0.0: {}
 
   effect@4.1.3: {}
+
+  effect@4.1.7: {}
 
   electron-to-chromium@1.5.488: {}
 
@@ -7727,6 +7835,17 @@ snapshots:
       '@tsrs/win32-arm64': 0.25.0-ts7.1.0-beta
       '@tsrs/win32-x64': 0.25.0-ts7.1.0-beta
 
+  tsrs@7.1.0-beta.tsrs5:
+    optionalDependencies:
+      '@tsrs/darwin-arm64': 7.1.0-beta.tsrs5
+      '@tsrs/darwin-x64': 7.1.0-beta.tsrs5
+      '@tsrs/linux-arm64-gnu': 7.1.0-beta.tsrs5
+      '@tsrs/linux-arm64-musl': 7.1.0-beta.tsrs5
+      '@tsrs/linux-x64-gnu': 7.1.0-beta.tsrs5
+      '@tsrs/linux-x64-musl': 7.1.0-beta.tsrs5
+      '@tsrs/win32-arm64': 7.1.0-beta.tsrs5
+      '@tsrs/win32-x64': 7.1.0-beta.tsrs5
+
   turbo@2.11.10:
     optionalDependencies:
       '@turbo/darwin-64': 2.11.10
@@ -7776,7 +7895,7 @@ snapshots:
 
   undici@7.30.2: {}
 
-  undici@8.12.4: {}
+  undici@8.14.0: {}
 
   unenv@2.0.0-rc.25:
     dependencies:

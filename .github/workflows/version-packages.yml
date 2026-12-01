@@ -1,7 +1,7 @@
 name: Version Packages
 
-# Called by merge.yml after the checks and e2e jobs pass on a push to main. Opens or updates the
-# changeset-release/main PR that turns the pending changesets into the next stable version.
+# Called by merge.yml for a push to main once the release job succeeds, a successful skip included.
+# Opens or updates the changeset-release/main PR that turns the pending changesets into the next stable version.
 on:
   workflow_call:
 
@@ -57,11 +57,18 @@ jobs:
             echo "Skipping: $SOURCE_COMMIT is not main's head ($MAIN_COMMIT)"
           fi
 
-      # Writes bump=true when the changesets bump the fixed group (major, minor or patch).
+      # Writes bump=true when the pending changesets bump @elmeragroup/intl (major, minor or patch), read as the release
+      # engine plans a canary's base: `changeset status` against the configured origin/main, no --since (which would
+      # drop changesets added before that ref), and only entries for the package whose type is not `none`.
       - name: Plan
         id: plan
         if: steps.current.outputs.current == 'true'
-        run: node scripts/release.ts plan "$GITHUB_OUTPUT"
+        shell: bash
+        run: |
+          PLAN="$RUNNER_TEMP/changeset-plan.json"
+          pnpm exec changeset status --output "$PLAN"
+          BUMP=$(jq '[.releases[] | select(.name == "@elmeragroup/intl" and .type != "none")] | length > 0' "$PLAN")
+          echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
 
       # With no bump left (the last pending change was reverted), the action exits without touching an
       # open release PR (src/index.ts at the pinned SHA returns early when there are no changesets), and

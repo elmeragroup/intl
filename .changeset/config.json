@@ -14,9 +14,5 @@
     "@elmeragroup/start-example"
   ],
   "privatePackages": false,
-  "format": "oxfmt",
-  "snapshot": {
-    "useCalculatedVersion": true,
-    "prereleaseTemplate": "{tag}.{datetime}"
-  }
+  "format": "oxfmt"
 }

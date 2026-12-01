@@ -21,7 +21,9 @@
     "test:e2e": "turbo run e2e",
     "type-check": "turbo run type-check",
     "type-check:scripts": "tsrs --noEmit -p scripts/tsconfig.json",
-    "release:version": "changeset version && pnpm install --lockfile-only"
+    "release:version": "changeset version && pnpm install --lockfile-only",
+    "release": "node scripts/release.ts",
+    "test:scripts": "vitest run --config scripts/vitest.config.ts"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:",
@@ -30,11 +32,13 @@
     "@elmeragroup/typescript-config": "workspace:*",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
+    "effect": "catalog:release",
     "eslint-plugin-turbo": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "tsrs": "catalog:",
-    "turbo": "catalog:"
+    "turbo": "catalog:",
+    "vitest": "catalog:"
   },
   "engines": {
     "node": ">=26.13.0 <27"

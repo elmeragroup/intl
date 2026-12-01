@@ -11,9 +11,12 @@ packages:
 catalog:
   # Workspace tooling.
   "@changesets/cli": 3.0.3
-  # First-party lint plugins (`@elmeragroup/internal/oxlint*`); bump with the exclude entry below.
-  "@elmeragroup/internal": 0.2.0-canary.22
-  # The version @elmeragroup/internal brings, so one copy installs.
+  # The reader @changesets/cli plans from, at the version it installs: the manifest test asks it which files are changesets.
+  "@changesets/read": 1.0.1
+  # First-party lint plugins (`@elmeragroup/internal/oxlint*`) and the release engine (`/release`); bump with the exclude
+  # entry below, and the `release` catalog's effect with it.
+  "@elmeragroup/internal": 0.2.0-canary.27
+  # The oxlint release the workspace lints with. @elmeragroup/internal brings its own, newer copy for its plugins.
   "@oxlint/plugins": 1.93.0
   "@types/node": 26.6.5
   # The manifest test's parsers for the JSONC and YAML configs it checks.
@@ -44,9 +47,9 @@ catalog:
   intl-messageformat: 12.1.5
   oxc-parser: 0.158.0
   oxc-transform: 0.158.0
-  # Bundled into @elmeragroup/intl's tools (their PO codec) and the optional peer of `@elmeragroup/intl/effect`; the
-  # version @elmeragroup/internal pins, so one copy installs. It is also the peer range's floor: the version we promise
-  # is the version we test.
+  # Bundled into @elmeragroup/intl's tools (their PO codec) and the optional peer of `@elmeragroup/intl/effect`. It is
+  # also the peer range's floor: the version we promise is the version we test. The release scripts take the `release`
+  # catalog's effect instead.
   effect: 4.1.3
   # effect's Node platform services (the CLI's Stdio): released with effect and pinned to the same version. Never
   # @effect/platform-node, whose required redis peer auto-installs 15 MB and which adds undici.
@@ -90,6 +93,12 @@ catalog:
   srvx: 1.0.8
 
 catalogs:
+  # The release scripts' effect (scripts/release.ts): the exact version @elmeragroup/internal depends on, since the CLI
+  # runs the release engine's Effect values and types them against its errors, so the two must resolve to one copy.
+  # The packages keep the default catalog's effect, which the tools bundle; scripts/peer-floors.ts swaps no floor
+  # into this catalog. Bump with @elmeragroup/internal.
+  release:
+    effect: 4.1.7
   react19:
     "@types/react": 19.3.0
     "@types/react-dom": 19.3.0
@@ -132,4 +141,4 @@ minimumReleaseAge: 4320
 
 minimumReleaseAgeExclude:
   # Canary line of the in-house tooling package; bump this exact entry with the catalog pin.
-  - "@elmeragroup/internal@0.2.0-canary.22"
+  - "@elmeragroup/internal@0.2.0-canary.27"

@@ -11,7 +11,8 @@
  *    place (locally, run it in a scratch worktree; `git checkout -- pnpm-workspace.yaml pnpm-lock.yaml` then
  *    `pnpm install --frozen-lockfile` undoes it, putting `node_modules` back on the catalog);
  * 2. reads the catalogs as pnpm parses them, puts each floors version in place of the same entry in the one other
- *    catalog that has it (so every package that takes that entry takes the floor), writes them back with
+ *    catalog that has it, the release scripts' own catalog aside (so every package that takes that entry takes the
+ *    floor), writes them back with
  *    `pnpm config set --location=project --json`, so pnpm alone reads and writes the YAML, then parses the file again
  *    and refuses to install unless exactly those entries changed (pnpm keeps the file's comments today; one it drops in
  *    CI's throwaway checkout would not matter);
@@ -37,6 +38,11 @@ const WORKSPACE_FILE = "pnpm-workspace.yaml";
 const FLOORS = "floors";
 /** The name `pnpm config get catalogs` gives the top-level `catalog`. */
 const DEFAULT = "default";
+/**
+ * The release scripts' catalog: its effect is the release engine's own, which no peer range promises, so no floor
+ * replaces it, and the workspace root's dependency on it is no consumer of the floor (any other package's is).
+ */
+const RELEASE = "release";
 
 /** A command exited non-zero or could not start. */
 class CommandFailed extends Error {
@@ -179,7 +185,9 @@ function planSwaps(catalogs: CatalogsJson): Result<ReadonlyArray<Swap>> {
     const targets = Object.entries(catalogs).flatMap(([catalog, entries]) => {
       const from = entries[name];
 
-      return catalog === FLOORS || from === undefined ? [] : [{ name, floor, catalog, from }];
+      return catalog === FLOORS || catalog === RELEASE || from === undefined
+        ? []
+        : [{ name, floor, catalog, from }];
     });
     const [target] = targets;
 
@@ -282,13 +290,21 @@ function workspaceDirectories(): Result<ReadonlyArray<string>> {
   return paths.length === 0 ? err(new UnexpectedFile("pnpm ls", "no workspace packages")) : ok(paths);
 }
 
+/**
+ * Whether a workspace package's direct dependency must resolve the floor: every one does, whatever its specifier, but
+ * the release scripts' own (the workspace root's `catalog:release`), which is the release engine's and no consumer's.
+ */
+function takesFloor(directory: string, spec: string | undefined): boolean {
+  return spec !== undefined && !(directory === ROOT && spec === `catalog:${RELEASE}`);
+}
+
 /** Each floors entry against every workspace package that takes it: the resolved lines, or every miss. */
 function checkResolved(
   swaps: ReadonlyArray<Swap>,
   directories: ReadonlyArray<string>
 ): Result<ReadonlyArray<string>> {
   // A workspace package's own manifest that cannot be read would drop its floors from the check, so it fails the run.
-  const takers: Array<{ readonly directory: string; readonly names: ReadonlySet<string> }> = [];
+  const takers: Array<{ readonly directory: string; readonly specs: ReadonlyMap<string, string> }> = [];
 
   for (const directory of directories) {
     const manifest = readManifest(join(directory, "package.json"));
@@ -300,7 +316,7 @@ function checkResolved(
     const { dependencies, devDependencies, optionalDependencies } = manifest.value;
     takers.push({
       directory,
-      names: new Set(Object.keys({ ...dependencies, ...devDependencies, ...optionalDependencies })),
+      specs: new Map(Object.entries({ ...dependencies, ...devDependencies, ...optionalDependencies })),
     });
   }
 
@@ -308,7 +324,9 @@ function checkResolved(
   const resolved: Array<string> = [];
 
   for (const { name, floor } of swaps) {
-    const consumers = takers.filter(({ names }) => names.has(name)).map(({ directory }) => directory);
+    const consumers = takers
+      .filter(({ directory, specs }) => takesFloor(directory, specs.get(name)))
+      .map(({ directory }) => directory);
 
     if (consumers.length === 0) {
       misses.push(`${name}: no workspace package takes it`);

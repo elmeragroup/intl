@@ -14,6 +14,7 @@
     "type-check": "tsrs --noEmit"
   },
   "devDependencies": {
+    "@changesets/read": "catalog:",
     "@elmeragroup/typescript-config": "workspace:*",
     "@oxlint/plugins": "catalog:",
     "@types/node": "catalog:",

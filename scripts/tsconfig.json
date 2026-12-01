@@ -1,5 +1,6 @@
 {
-  "extends": "@elmeragroup/typescript-config/base.json",
+  // The release CLI runs the release engine's Effect values, which the Effect language service checks.
+  "extends": ["@elmeragroup/typescript-config/base.json", "@elmeragroup/typescript-config/effect.json"],
   "compilerOptions": {
     // `node` runs these scripts by stripping types, which cannot run enums or parameter properties.
     "erasableSyntaxOnly": true,
