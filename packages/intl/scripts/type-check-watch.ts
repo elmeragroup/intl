@@ -18,21 +18,28 @@ function stopAll(): void {
   }
 }
 
+// A watcher exited: on its own, with its status; after a stop on purpose, with success.
+function onExit(code: number | null): void {
+  process.exitCode ??= stoppedOnPurpose ? 0 : (code ?? 1);
+  stopAll();
+}
+
+function onError(error: Error): void {
+  console.error(`tcw: could not run tsrs: ${error.message}`);
+  process.exitCode = 1;
+  stopAll();
+}
+
+function onStop(): void {
+  stoppedOnPurpose = true;
+  stopAll();
+}
+
 for (const watcher of watchers) {
-  watcher.on("error", (error) => {
-    console.error(`tcw: could not run tsrs: ${error.message}`);
-    process.exitCode = 1;
-    stopAll();
-  });
-  watcher.on("exit", (code) => {
-    process.exitCode ??= stoppedOnPurpose ? 0 : (code ?? 1);
-    stopAll();
-  });
+  watcher.on("error", onError);
+  watcher.on("exit", onExit);
 }
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    stoppedOnPurpose = true;
-    stopAll();
-  });
+  process.on(signal, onStop);
 }
