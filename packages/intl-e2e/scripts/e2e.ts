@@ -134,26 +134,29 @@ function tempDir(prefix: string): string {
 // the workspace does not read: each consumer's install keeps it, so it resolves no release younger than the workspace
 // would.
 function minimumReleaseAge(): string {
-  const age = /^minimumReleaseAge: (\d+)$/mu.exec(
-    readFileSync(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8")
-  )?.[1];
+  const age = execFileSync("pnpm", ["config", "get", "minimumReleaseAge"], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+  }).trim();
 
-  if (age === undefined) {
-    process.stderr.write("pnpm-workspace.yaml sets no minimumReleaseAge\n");
+  if (!/^\d+$/u.test(age)) {
+    process.stderr.write(`pnpm reads no minimumReleaseAge in the workspace (got ${JSON.stringify(age)})\n`);
     process.exit(1);
   }
 
   return age;
 }
 
-// The `effect` version the catalog pins, which the consumer installs beside the package as an app on `/effect` does.
+// The `effect` version the default catalog pins, as pnpm parses the catalog, which the consumer installs beside the
+// package as an app on `/effect` does.
 function catalogEffect(): string {
-  const version = /^ {2}effect: (\S+)$/mu.exec(
-    readFileSync(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8")
-  )?.[1];
+  const version = execFileSync("pnpm", ["config", "get", "catalog.effect"], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+  }).trim();
 
-  if (version === undefined) {
-    process.stderr.write("pnpm-workspace.yaml's catalog pins no effect\n");
+  if (!/^\d+\.\d+\.\d+$/u.test(version)) {
+    process.stderr.write(`the workspace's catalog pins no exact effect (got ${JSON.stringify(version)})\n`);
     process.exit(1);
   }
 
