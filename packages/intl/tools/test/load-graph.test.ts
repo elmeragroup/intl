@@ -307,6 +307,9 @@ it(
 
     expect(vitest.result.outcome).toMatch(/^elmera-intl check found problems in /u);
     expect(vitest.inspected).toBeGreaterThan(0);
+    // Effect is bundled into the tools' build: no module loads from an installed effect or @effect/* package, which an
+    // app without the optional peer does not have (the workspace has one, so loading it would pass here otherwise).
+    expect(vitest.loaded.filter((url) => /\/node_modules\/(?:effect|@effect\/[^/]+)\//u.test(url))).toEqual([]);
     expect(platform(heldModules(vitest.loaded.slice(0, vitest.result.imported)))).toEqual([]);
     expect(
       vitest.modules.filter(
