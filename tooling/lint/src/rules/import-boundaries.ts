@@ -79,6 +79,8 @@ export const importBoundaries: Rule = {
         "`{{specifier}}` is the `/effect` entry, whose declarations import the optional peer `effect`: another @elmeragroup/intl module that reaches it, types included, requires the peer. Keep the Effect code in src/effect.ts.",
       toolsEffectEntry:
         "`{{specifier}}` is the runtime's `/effect` entry, which imports the optional peer `effect` from the app's install: the tools run where no `effect` may be installed. Import `effect` itself, which the tools' build bundles, and keep the runtime's Effect service out of tools/src.",
+      toolsBundled:
+        "`{{specifier}}` is bundled into the tools' build, and only there: the runtime's source never imports it, types included (its declarations would need it installed). Keep the code that uses it in tools/src.",
       undeclared:
         "`{{specifier}}` is not a dependency or peer dependency of {{package}}: a consumer's install would not have it. Declare it, or import it with `import type` when only types are needed.",
     },
@@ -194,7 +196,11 @@ export const importBoundaries: Rule = {
         !(typeOnly && pkg.development.has(name) && !(inRuntimeSource && TOOLS_BUNDLED.has(name))) &&
         !(inToolsSource && TOOLS_BUNDLED.has(name) && pkg.development.has(name))
       ) {
-        context.report({ node: source, messageId: "undeclared", data });
+        context.report({
+          node: source,
+          messageId: inRuntimeSource && TOOLS_BUNDLED.has(name) ? "toolsBundled" : "undeclared",
+          data,
+        });
       }
     }
 

@@ -141,7 +141,7 @@ createTester().run("import-boundaries", importBoundaries, {
       filename: fixture("runtime/src/core.ts"),
       errors: [
         {
-          messageId: "undeclared",
+          messageId: "toolsBundled",
           data: { specifier: "@effect/platform-node-shared", package: "@elmeragroup/intl" },
         },
       ],
@@ -150,7 +150,7 @@ createTester().run("import-boundaries", importBoundaries, {
     {
       code: `import { NodeFileSystem } from "@effect/platform-node-shared";`,
       filename: fixture("runtime/src/a.ts"),
-      errors: [{ messageId: "undeclared" }],
+      errors: [{ messageId: "toolsBundled" }],
     },
     // Nor may another runtime module reach the /effect entry, whose declarations import effect: relatively, by the
     // package's own specifier, or for its types alone.
