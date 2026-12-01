@@ -66,7 +66,7 @@ jobs:
       # in the job that holds the OIDC token, for nothing it publishes.
       - name: Build
         if: ${{ steps.prepare.outputs.channel == 'stable' }}
-        run: pnpm turbo run build --filter=@elmeragroup/intl --filter=@elmeragroup/intl-tools
+        run: pnpm turbo run build --filter=@elmeragroup/intl
 
       # pnpm publish and npm dist-tag exchange the job's OIDC token for a short-lived token (trusted
       # publishing); no npm token is stored. PNPM_CONFIG_PROVENANCE makes pnpm sign provenance or fail,

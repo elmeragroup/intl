@@ -1,5 +1,5 @@
 /**
- * Releases `@elmeragroup/intl` and `@elmeragroup/intl-tools` from a checked commit on `main`, run by
+ * Releases `@elmeragroup/intl` from a checked commit on `main`, run by
  * `.github/workflows/publish-release.yml` in two steps around the build:
  *
  *   node scripts/release.ts prepare [output]   # picks the channel; for canary, writes snapshot versions
@@ -36,7 +36,6 @@ import process from "node:process";
 const ROOT = resolve(import.meta.dirname, "..");
 const PACKAGES = [
   { name: "@elmeragroup/intl", directory: "packages/intl" },
-  { name: "@elmeragroup/intl-tools", directory: "packages/intl-tools" },
 ] as const;
 const STATUS_FILE = ".artifacts/release/status.json";
 /** The dist-tag both packages publish under before either channel tag moves. */
