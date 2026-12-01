@@ -112,12 +112,12 @@ const OPTIONAL_PEERS = ["effect", "react", "vite", "vitest"] as const;
 const BUNDLED = ["effect", "@effect/platform-node-shared"] as const;
 
 function assertOptionalPeers(packed: PackedManifest): void {
-  const installed = BUNDLED.filter(
+  const listed = BUNDLED.filter(
     (name) => packed.dependencies?.[name] !== undefined || packed.optionalDependencies?.[name] !== undefined
   );
 
-  if (installed.length > 0) {
-    process.stderr.write(`packed package: it installs what the tools bundle: ${installed.join(", ")}\n`);
+  if (listed.length > 0) {
+    process.stderr.write(`packed package: it installs what the tools bundle: ${listed.join(", ")}\n`);
     process.exit(1);
   }
 
