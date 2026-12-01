@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 During `vite dev`, the in-process `extract --watch` follows the polling option of Vite's watcher

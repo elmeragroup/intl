@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 `elmera-intl extract --watch --poll` (and `vite dev` when it polls) starts in about one walk of the watched files plus

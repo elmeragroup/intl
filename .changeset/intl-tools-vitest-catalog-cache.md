@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 `intlCatalogs()` (and `intl()`, which includes it) keeps compiled catalogs out of Vitest 5's file-system module cache,

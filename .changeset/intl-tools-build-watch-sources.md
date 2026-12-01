@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 `vite build --watch` with `intl()` rebuilds when a source the check read changes, so repairing the source that failed

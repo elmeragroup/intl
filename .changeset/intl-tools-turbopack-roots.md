@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 On Next, a catalog import whose `elmera-intl.json`, or formats module, lies outside Turbopack's root and its

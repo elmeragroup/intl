@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 A watch that fails to start closes the watches it had already started: `elmera-intl extract --watch` exits 2 after

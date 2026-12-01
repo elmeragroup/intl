@@ -1,5 +1,5 @@
 ---
-"@elmeragroup/intl-tools": patch
+"@elmeragroup/intl": patch
 ---
 
 During `vite dev`, an edit to `elmera-intl.json` restarts the in-process `extract --watch` on the edited config (a new
