@@ -719,7 +719,7 @@ function promote(version: string, tag: ChannelTag, order: PromotionOrder): Resul
         return err(splitRefusal(version, tag, states, newestOn(tag, first, rest)));
       }
 
-      process.stdout.write(`keeping ${tag} at ${first} for both: ${version} is not newer\n`);
+      process.stdout.write(`keeping ${tag} at ${first}: ${version} is not newer\n`);
 
       return ok(undefined);
     }

@@ -268,7 +268,7 @@ token), and `PNPM_CONFIG_PROVENANCE=true` makes every upload carry provenance or
      `node scripts/release.ts promote <version> <canary|latest>`. It refuses while a Merge run on
      `main` has not completed, checks that the package has `<version>` on npm, and reads the tags
      before writing. A tag moves only forward (`canary` by snapshot
-     datetime, `latest` by semver), and a tag already at `<version>` stays. If a tag is ahead of `<version>`, it refuses. npm may prompt for a one-time password.
+     datetime, `latest` by semver), and a tag already at `<version>` stays. If the tag is ahead of `<version>`, it leaves the tag where it is and succeeds without a change. npm may prompt for a one-time password.
   4. `gh workflow enable merge.yml --repo elmeragroup/intl`. Never merge, or bypass branch
      protection, while it is disabled: the required checks cannot report, so PRs cannot merge
      ([step 3](#repository-setup)). A push that landed anyway gets no run, and dispatching
