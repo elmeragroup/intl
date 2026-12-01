@@ -272,7 +272,7 @@ export class CatalogFiles
         guard: WriteGuard
       ) => Effect.Effect<WriteOutcome, ProjectIoFailed>;
     }
-  >()("elmera-intl-tools/CatalogFiles")
+  >()("elmera-intl/CatalogFiles")
 {
   /**
    * The catalogs read through `FileSystem`, and written by one synchronous call of `fs`.

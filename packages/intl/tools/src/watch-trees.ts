@@ -41,7 +41,7 @@ export class FileEvents
        */
       readonly watch: (dir: string, listener: TreeListener) => Effect.Effect<void, never, Scope.Scope>;
     }
-  >()("elmera-intl-tools/FileEvents")
+  >()("elmera-intl/FileEvents")
 {
   /**
    * Node's recursive `fs.watch`, node_modules ignored.
@@ -136,7 +136,7 @@ const loopTurn: Effect.Effect<void> = /* @__PURE__ */ Effect.callback<void>((res
  * before it moves on, can wait on a turn of Effect's own scheduler instead.
  */
 export const BetweenWalks = /* @__PURE__ */ Context.Reference<Effect.Effect<void>>(
-  "elmera-intl-tools/BetweenWalks",
+  "elmera-intl/BetweenWalks",
   {
     defaultValue: () => loopTurn,
   }

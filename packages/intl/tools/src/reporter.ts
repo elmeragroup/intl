@@ -29,7 +29,7 @@ export class Reporter
       /** Writes text, newlines included, to the problem stream. */
       readonly stderr: (text: string) => Effect.Effect<void>;
     }
-  >()("elmera-intl-tools/Reporter")
+  >()("elmera-intl/Reporter")
 {
   /**
    * A reporter writing through the host's own functions.

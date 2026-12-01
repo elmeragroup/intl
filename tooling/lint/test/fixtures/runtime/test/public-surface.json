@@ -1,4 +1,6 @@
 {
   "./core": ["createIntl", "msg"],
-  "./react": ["T", "useT"]
+  "./react": ["T", "useT"],
+  "./compile": ["compileCatalog"],
+  "./po": []
 }

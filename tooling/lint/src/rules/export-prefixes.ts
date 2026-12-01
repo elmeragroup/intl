@@ -19,7 +19,7 @@ import { basename } from "node:path";
 import { containsInFunction, unwrap } from "../ast.ts";
 import type { ExportedName } from "../exports.ts";
 import { moduleExports } from "../exports.ts";
-import { isPublishedSource, packageOf, TOOLS } from "../workspace.ts";
+import { isPublishedSource, packageOf, sourceTreeOf } from "../workspace.ts";
 
 const SERVER_MODULE = /^(.+-)?server\.tsx?$/u;
 const HOOK_CALL = /^use([A-Z0-9]|$)/u;
@@ -131,7 +131,7 @@ export const exportPrefixes: Rule = {
       renamed:
         "`{{name}}` re-exports `{{source}}` under another prefix: a name's prefix is its promise (use* hook, get* async server-only), so keep the source's prefix or export a function that keeps the new one's.",
       compiler:
-        "`{{name}}` is a `compile*` export: compilers run at build time and live in @elmeragroup/intl-tools; the runtime only decodes their output.",
+        "`{{name}}` is a `compile*` export: compilers run at build time and live in the tools (tools/src); the runtime only decodes their output.",
     },
     schema: [],
   },
@@ -143,7 +143,7 @@ export const exportPrefixes: Rule = {
     }
 
     const serverModule = SERVER_MODULE.test(basename(context.filename));
-    const tools = pkg.name === TOOLS;
+    const tools = sourceTreeOf(pkg, context.filename)?.tree === "tools";
 
     // What the name's declaration must be: a hook, or a function returning a Promise. A foreign name is checked where
     // it is declared, so here it only keeps its prefix.

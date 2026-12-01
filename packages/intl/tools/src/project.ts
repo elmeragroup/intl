@@ -42,7 +42,7 @@ export class SourceCaches
        */
       readonly of: (root: string) => ParseCache;
     }
-  >()("elmera-intl-tools/SourceCaches")
+  >()("elmera-intl/SourceCaches")
 {
   /** Empty caches, for one runtime. */
   static readonly layer: Layer.Layer<SourceCaches> = /* @__PURE__ */ Layer.sync(SourceCaches, () => {
@@ -81,7 +81,7 @@ export class SourceDiscovery
         exclude: ReadonlyArray<string>
       ) => Effect.Effect<ReadonlyArray<string>, ProjectIoFailed>;
     }
-  >()("elmera-intl-tools/SourceDiscovery")
+  >()("elmera-intl/SourceDiscovery")
 {
   /**
    * Node's `globSync` on the host's disk: the walk the CLI has always taken. `FileSystem.glob` documents its own

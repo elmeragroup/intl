@@ -1,9 +1,11 @@
 import { importBoundaries } from "../src/rules/import-boundaries.ts";
 import { createTester, fixture } from "./rule-tester.ts";
 
-// Unit under test: elmera-workspace/import-boundaries. Oracle: the dependency direction intl-e2e → intl-tools → intl,
-// the rule that nothing outside an example app (fixtures/apps/example) imports it, and the fixture manifests (runtime: intl-messageformat, peers react and effect, dev @types/react; tools:
-// @elmeragroup/intl, oxc-parser, dev @oxlint/plugins), per case.
+// Unit under test: elmera-workspace/import-boundaries. Oracle: the dependency direction intl-e2e → intl, and inside intl
+// tools (tools/src) → runtime (src), the rule that nothing outside an example app (fixtures/apps/example) imports it, and
+// the fixture manifest (fixtures/runtime: its runtime subpaths in src, its tools subpath `./compile` in tools/src and the
+// types-only `./po`; dependencies intl-messageformat and oxc-parser, peers react and effect, dev @types/react,
+// @oxlint/plugins and @effect/platform-node-shared, which the tools' build bundles), per case.
 createTester().run("import-boundaries", importBoundaries, {
   valid: [
     {
@@ -14,14 +16,16 @@ createTester().run("import-boundaries", importBoundaries, {
       code: `import type { ReactNode } from "@types/react";\nexport type { Plugin } from "./plugin";`,
       filename: fixture("runtime/src/types.ts"),
     },
-    // The runtime reaches its own subpaths by name.
+    // The runtime reaches its own subpaths by name, one whose source is types-only (the built formatter) included.
     {
       code: `import { IntlMessageFormat } from "@elmeragroup/intl/internal/formatter";`,
       filename: fixture("runtime/src/icu.ts"),
     },
+    // The tools reach the runtime by the package's own specifiers, and use Node, their dependencies, and what their
+    // build bundles: effect (also the runtime's optional peer) and its Node platform services.
     {
-      code: `import { keyOf } from "@elmeragroup/intl/internal/message";\nimport { parseSync } from "oxc-parser";\nimport type { Rule } from "@oxlint/plugins";\nimport { readFileSync } from "node:fs";`,
-      filename: fixture("tools/src/extract.ts"),
+      code: `import { keyOf } from "@elmeragroup/intl/internal/message";\nimport { parseSync } from "oxc-parser";\nimport type { Rule } from "@oxlint/plugins";\nimport { readFileSync } from "node:fs";\nimport * as Effect from "effect/Effect";\nimport { NodeFileSystem } from "@effect/platform-node-shared";\nimport { x } from "./project";`,
+      filename: fixture("runtime/tools/src/extract.ts"),
     },
     // The /effect entry imports the optional peer, by its root and its modules; the runtime's tests may too.
     {
@@ -34,13 +38,17 @@ createTester().run("import-boundaries", importBoundaries, {
     },
     // A module named like the entry elsewhere in src is not it.
     { code: `import { x } from "./effect";`, filename: fixture("runtime/src/start/index.ts") },
-    // Tests may use what their package's test config provides.
+    // The runtime's tests compile their catalogs with the tools' source; the tools' tests read the runtime's corpus.
     {
-      code: `import { compileCatalog } from "#compile";\nimport { describe } from "vitest";\nimport { join } from "node:path";`,
+      code: `import { compileCatalog } from "../tools/src/compile.ts";\nimport { describe } from "vitest";\nimport { join } from "node:path";`,
       filename: fixture("runtime/test/runtime.test.ts"),
     },
     {
-      code: `import { T } from "@elmeragroup/intl/react";\nimport { withIntl } from "@elmeragroup/intl-tools/next";`,
+      code: `import { fixtures } from "../../test/fixtures.tsx";\nimport { compileCatalog } from "@elmeragroup/intl/compile";`,
+      filename: fixture("runtime/tools/test/extract.test.ts"),
+    },
+    {
+      code: `import { T } from "@elmeragroup/intl/react";\nimport { withIntl } from "@elmeragroup/intl/next/plugin";`,
       filename: fixture("app/src/page.tsx"),
     },
     // An example app imports its own files, at any depth.
@@ -62,8 +70,8 @@ createTester().run("import-boundaries", importBoundaries, {
       ],
     },
     {
-      code: `export type { Locale } from "../../../apps/example/intl/locale.ts";`,
-      filename: fixture("tools/test/vite/plugin.test.ts"),
+      code: `export type { Locale } from "../../../../apps/example/intl/locale.ts";`,
+      filename: fixture("runtime/tools/test/vite/plugin.test.ts"),
       errors: [{ messageId: "app" }],
     },
     {
@@ -71,9 +79,15 @@ createTester().run("import-boundaries", importBoundaries, {
       filename: fixture("app/src/page.tsx"),
       errors: [{ messageId: "e2e" }],
     },
+    // The runtime's source never reaches the tools: by a tools subpath, the types-only one included, or relatively.
     {
-      code: `import { compileCatalog } from "@elmeragroup/intl-tools/compile";`,
-      filename: fixture("runtime/test/a.test.ts"),
+      code: `import { compileCatalog } from "@elmeragroup/intl/compile";`,
+      filename: fixture("runtime/src/a.ts"),
+      errors: [{ messageId: "tools", data: { specifier: "@elmeragroup/intl/compile" } }],
+    },
+    {
+      code: `import type {} from "@elmeragroup/intl/po";`,
+      filename: fixture("runtime/src/a.ts"),
       errors: [{ messageId: "tools" }],
     },
     {
@@ -98,8 +112,20 @@ createTester().run("import-boundaries", importBoundaries, {
     },
     {
       code: `import { corpus } from "#corpus";`,
-      filename: fixture("tools/src/a.ts"),
+      filename: fixture("runtime/tools/src/a.ts"),
       errors: [{ messageId: "outside" }],
+    },
+    // The tools reach the runtime only by the package's own specifiers: a relative path would bundle a second copy.
+    {
+      code: `import { keyOf } from "../../src/message.ts";`,
+      filename: fixture("runtime/tools/src/extract.ts"),
+      errors: [{ messageId: "outside", data: { specifier: "../../src/message.ts", tree: "tools/src" } }],
+    },
+    // A bundled devDependency is the tools' only: the runtime's source would leave it out of a consumer's install.
+    {
+      code: `import { NodeFileSystem } from "@effect/platform-node-shared";`,
+      filename: fixture("runtime/src/a.ts"),
+      errors: [{ messageId: "undeclared" }],
     },
     // Nor may another runtime module reach the /effect entry, whose declarations import effect: relatively, by the
     // package's own specifier, or for its types alone.
@@ -139,12 +165,12 @@ createTester().run("import-boundaries", importBoundaries, {
     // A devDependency serves types only: a value import would be missing from a consumer's install.
     {
       code: `import { definePlugin } from "@oxlint/plugins";`,
-      filename: fixture("tools/src/oxlint.ts"),
+      filename: fixture("runtime/tools/src/oxlint.ts"),
       errors: [{ messageId: "undeclared" }],
     },
     {
       code: `export async function f() { return import("vite"); }`,
-      filename: fixture("tools/src/vite.ts"),
+      filename: fixture("runtime/tools/src/vite.ts"),
       errors: [{ messageId: "undeclared" }],
     },
   ],

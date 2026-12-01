@@ -11,7 +11,10 @@ export const SOURCE_CONDITION = "elmera-source";
 export type ExportEntry = {
   /** The subpath, such as `./core`. */
   readonly subpath: string;
-  /** Absolute paths of the source files its `elmera-source` conditions name, the react-server one included. */
+  /**
+   * Absolute paths of the source files its `elmera-source` conditions name, the react-server one included, and a
+   * types-only source's declarations.
+   */
   readonly sources: ReadonlyArray<string>;
 };
 
@@ -31,10 +34,8 @@ export type WorkspacePackage = {
   readonly exports: ReadonlyArray<ExportEntry>;
 };
 
-/** The runtime package. */
+/** The published package: the runtime (`src/`) and its build-time tools (`tools/src/`). */
 export const RUNTIME = "@elmeragroup/intl";
-/** The build-time tools package. */
-export const TOOLS = "@elmeragroup/intl-tools";
 /** The private e2e harness package. */
 export const E2E = "@elmeragroup/intl-e2e";
 /** The workspace directory that holds the apps (`apps/<name>`), as pnpm-workspace.yaml globs it. */
@@ -50,19 +51,25 @@ function keysOf(value: unknown): ReadonlyArray<string> {
   return isRecord(value) ? Object.keys(value) : [];
 }
 
-// Every `elmera-source` target in one subpath's condition tree, nested conditions (react-server) included.
+// Every string target in a condition tree.
+function stringTargets(root: string, target: unknown): ReadonlyArray<string> {
+  if (typeof target === "string") {
+    return [resolve(root, target)];
+  }
+
+  return isRecord(target) ? Object.values(target).flatMap((value) => stringTargets(root, value)) : [];
+}
+
+// Every `elmera-source` target in one subpath's condition tree, nested conditions (react-server) included, and the
+// targets of a source condition that is itself conditional (a types-only source: `{ "types": "./src/formatter.ts" }`).
 function sourceTargets(root: string, target: unknown): ReadonlyArray<string> {
   if (!isRecord(target)) {
     return [];
   }
 
-  return Object.entries(target).flatMap(([condition, value]) => {
-    if (condition === SOURCE_CONDITION) {
-      return typeof value === "string" ? [resolve(root, value)] : sourceTargets(root, value);
-    }
-
-    return sourceTargets(root, value);
-  });
+  return Object.entries(target).flatMap(([condition, value]) =>
+    condition === SOURCE_CONDITION ? stringTargets(root, value) : sourceTargets(root, value)
+  );
 }
 
 function parseManifest(root: string, text: string): WorkspacePackage {
@@ -132,14 +139,39 @@ export function pathInPackage(pkg: WorkspacePackage, filename: string): string {
 }
 
 /**
- * Whether the file is part of a published package's shipped source (`src/`).
+ * The source trees a package ships, each built into its `dist` on its own: the runtime's `src/`, which reaches browsers,
+ * and the tools' `tools/src/`, which runs at build time in Node. Listed with the tools' first, as the longer prefix.
+ */
+export const SOURCE_TREES = [
+  { tree: "tools", directory: "tools/src" },
+  { tree: "runtime", directory: "src" },
+] as const;
+
+/** One shipped source tree of a package. */
+export type SourceTree = (typeof SOURCE_TREES)[number];
+
+/**
+ * The shipped source tree a file belongs to.
  *
  * @param pkg - The file's package.
  * @param filename - Absolute path of the file.
- * @returns `true` for a file under a published package's `src/`.
+ * @returns The tree, or `undefined` for a file outside both (tests, benches, configs).
+ */
+export function sourceTreeOf(pkg: WorkspacePackage, filename: string): SourceTree | undefined {
+  const path = pathInPackage(pkg, filename);
+
+  return SOURCE_TREES.find(({ directory }) => path.startsWith(`${directory}/`));
+}
+
+/**
+ * Whether the file is part of a published package's shipped source: its `src/` or its `tools/src/`.
+ *
+ * @param pkg - The file's package.
+ * @param filename - Absolute path of the file.
+ * @returns `true` for a file under one of a published package's source trees.
  */
 export function isPublishedSource(pkg: WorkspacePackage, filename: string): boolean {
-  return pkg.published && pathInPackage(pkg, filename).startsWith("src/");
+  return pkg.published && sourceTreeOf(pkg, filename) !== undefined;
 }
 
 /** Where a published package commits its public surface, relative to its root. */

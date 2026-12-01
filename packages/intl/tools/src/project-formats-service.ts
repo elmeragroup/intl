@@ -29,7 +29,7 @@ export class ProjectFormats
        */
       readonly load: (config: ProjectConfig) => Effect.Effect<FormatsLoaded, ProjectIoFailed>;
     }
-  >()("elmera-intl-tools/ProjectFormats")
+  >()("elmera-intl/ProjectFormats")
 {
   /** Formats read through the host's file system and evaluated by `spawnSync`, with a memo for the runtime. */
   static readonly layer: Layer.Layer<ProjectFormats, never, FileSystem.FileSystem> =

@@ -1,30 +1,40 @@
 import type { ESTree, Rule } from "@oxlint/plugins";
-// The workspace's dependency direction: intl-e2e → intl-tools → intl, and nothing back.
+// The workspace's dependency direction: intl-e2e → intl, and nothing back; inside @elmeragroup/intl, its tools
+// (tools/src) → its runtime (src), and nothing back.
 //
 // - Nothing imports @elmeragroup/intl-e2e: it is a test harness.
 // - Nothing outside an app (`apps/<name>`: an example or the docs site) imports a file inside it: an app is a leaf, and
 //   its code is copy for readers, not a module to share. A package cannot import one by name either: none may declare it (the manifest
 //   test), so the name does not resolve.
-// - @elmeragroup/intl never imports @elmeragroup/intl-tools: the runtime ships to browsers, the tools to build steps.
-// - @elmeragroup/intl/internal/* is for intl-tools (and the runtime itself): it carries no semver promise.
+// - The runtime's source never imports the tools: not relatively, not by a tools subpath (`@elmeragroup/intl/vite`, any
+//   subpath whose source is not in src/). The runtime ships to browsers, the tools to build steps.
+// - The tools' source reaches the runtime only by the package's own specifiers (`@elmeragroup/intl/internal/*`), which
+//   their build keeps as imports, so the tools and the runtime share one copy of each runtime module and one `Catalog`.
+// - @elmeragroup/intl/internal/* is for the package itself (its runtime, its tools, their tests): it carries no semver
+//   promise.
 // - The runtime's source imports no Node builtin: every runtime module is platform-neutral, and the client ones reach
 //   browsers.
 // - In the runtime's source only src/effect.ts, the `/effect` entry, imports `effect` (or an `effect/*` module): it is an
 //   optional peer, so every other entry must load without it. No other runtime module reaches that entry either (its
 //   declarations import effect): not relatively, not by `@elmeragroup/intl/effect`, not for types alone.
-// - A published package's source stays inside its own `src` (a relative import out of it would be bundled into, or
-//   break, its dist), and imports a bare package only when its manifest declares it as a dependency or peer, so a
-//   consumer's install has it. A type-only import may also come from a devDependency: declarations are inlined.
+// - A published package's shipped source stays inside its own tree, `src` or `tools/src` (a relative import out of it
+//   would be bundled into, or break, that tree's dist), and imports a bare package only when its manifest declares it
+//   as a dependency or peer, so a consumer's install has it. A type-only import may also come from a devDependency:
+//   declarations are inlined. The tools' source may also import what their build bundles (tsdown.config.ts's tools
+//   config, `alwaysBundle`), which consumers never install.
 import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
 import { stringLiteral } from "../ast.ts";
-import { E2E, isApp, isPublishedSource, packageOf, pathInPackage, RUNTIME, TOOLS } from "../workspace.ts";
+import { E2E, isApp, isPublishedSource, packageOf, pathInPackage, RUNTIME, sourceTreeOf } from "../workspace.ts";
 
 // The optional peer, and the one runtime module that may import it.
 const EFFECT = "effect";
 const EFFECT_ENTRY = "src/effect.ts";
 const EFFECT_SUBPATH = `${RUNTIME}/effect`;
+// The devDependencies the tools' build bundles into dist/tools (tsdown.config.ts, the tools config's `alwaysBundle`):
+// effect and its Node platform services, which an app that never imports `/effect` does not install.
+const TOOLS_BUNDLED: ReadonlySet<string> = new Set(["effect", "@effect/platform-node-shared"]);
 
 // `@scope/name/sub` → `@scope/name`; `name/sub` → `name`.
 function packageName(specifier: string): string {
@@ -37,18 +47,18 @@ function packageName(specifier: string): string {
 export const importBoundaries: Rule = {
   meta: {
     type: "problem",
-    docs: { description: "Imports follow the dependency direction intl-e2e → intl-tools → intl." },
+    docs: { description: "Imports follow the dependency direction intl-e2e → intl, and tools → runtime inside intl." },
     messages: {
       e2e: "Nothing imports @elmeragroup/intl-e2e: it is the private test harness, and nothing depends on it.",
-      app: "`{{specifier}}` reaches into the app {{app}}: nothing outside an app imports it. Copy the code, or move what is shared into @elmeragroup/intl or @elmeragroup/intl-tools.",
+      app: "`{{specifier}}` reaches into the app {{app}}: nothing outside an app imports it. Copy the code, or move what is shared into @elmeragroup/intl.",
       tools:
-        "@elmeragroup/intl never imports @elmeragroup/intl-tools: the runtime ships to browsers, the tools run at build time (the dependency points from intl-tools to intl).",
+        "`{{specifier}}` is @elmeragroup/intl's build-time tools: the runtime's source never imports them. The runtime ships to browsers, the tools run at build time (tools/src imports the runtime, never the reverse).",
       internal:
-        "`{{specifier}}` is an /internal/ subpath: it exists for @elmeragroup/intl-tools and carries no semver promise. Import a public subpath.",
+        "`{{specifier}}` is an /internal/ subpath: it exists for @elmeragroup/intl itself (its tools reach the runtime through it) and carries no semver promise. Import a public subpath.",
       builtin:
-        "`{{specifier}}` is a Node builtin: @elmeragroup/intl's modules are platform-neutral and reach browsers. Keep Node code in @elmeragroup/intl-tools.",
+        "`{{specifier}}` is a Node builtin: @elmeragroup/intl's runtime modules are platform-neutral and reach browsers. Keep Node code in the tools (tools/src).",
       outside:
-        "`{{specifier}}` leaves this package's src: a published package's source imports only its own src and its dependencies (a path outside would be bundled into its dist).",
+        "`{{specifier}}` leaves this file's source tree ({{tree}}): shipped source imports only its own tree and its dependencies (a path outside would be bundled into its dist). The tools reach the runtime by `@elmeragroup/intl/internal/*`.",
       effect:
         "`{{specifier}}` is the optional peer `effect`: in @elmeragroup/intl's source only src/effect.ts (the `/effect` entry) imports it, so every other entry loads without it. Move the Effect code there.",
       effectEntry:
@@ -68,14 +78,23 @@ export const importBoundaries: Rule = {
     const pkg = found;
 
     const inRuntime = pkg.name === RUNTIME;
-    const mayUseInternal = inRuntime || pkg.name === TOOLS;
     const shipped = isPublishedSource(pkg, context.filename);
-    const srcRoot = resolve(pkg.root, "src");
+    const tree = sourceTreeOf(pkg, context.filename);
+    const treeRoot = resolve(pkg.root, tree?.directory ?? "src");
     const path = pathInPackage(pkg, context.filename);
-    const inRuntimeSource = inRuntime && path.startsWith("src/");
+    const inRuntimeSource = inRuntime && tree?.tree === "runtime";
+    const inToolsSource = shipped && tree?.tree === "tools";
     // Every runtime module but the `/effect` entry stays off `effect` and off that entry.
     const barredFromEffect = inRuntimeSource && path !== EFFECT_ENTRY;
     const effectEntryPath = resolve(pkg.root, EFFECT_ENTRY.replace(/\.ts$/u, ""));
+    // The package's own subpaths that are not the runtime's: no source in src/ (the tools' entries in tools/src, and
+    // `/po`, the `*.po` declarations).
+    const runtimeRoot = `${resolve(pkg.root, "src")}/`;
+    const toolsSubpaths = new Set(
+      pkg.exports
+        .filter(({ sources }) => !sources.some((source) => source.startsWith(runtimeRoot)))
+        .map(({ subpath }) => `${pkg.name ?? ""}${subpath.slice(1)}`)
+    );
 
     function check(source: ESTree.StringLiteral, typeOnly: boolean): void {
       const specifier = source.value;
@@ -97,17 +116,17 @@ export const importBoundaries: Rule = {
           context.report({ node: source, messageId: "effectEntry", data });
         }
 
-        if (shipped && !`${target}/`.startsWith(`${srcRoot}/`)) {
-          context.report({ node: source, messageId: "outside", data });
+        if (shipped && !`${target}/`.startsWith(`${treeRoot}/`)) {
+          context.report({ node: source, messageId: "outside", data: { ...data, tree: tree?.directory ?? "" } });
         }
 
         return;
       }
 
-      // Aliases a test config maps (`#compile`, `#corpus`): only tests use them, and shipped code may not.
+      // An alias a config maps (`#name`): shipped code may not use one, since its dist would not resolve it.
       if (specifier.startsWith("#")) {
         if (shipped) {
-          context.report({ node: source, messageId: "outside", data });
+          context.report({ node: source, messageId: "outside", data: { ...data, tree: tree?.directory ?? "" } });
         }
 
         return;
@@ -117,9 +136,9 @@ export const importBoundaries: Rule = {
 
       if (name === E2E) {
         context.report({ node: source, messageId: "e2e", data });
-      } else if (name === TOOLS && inRuntime) {
+      } else if (inRuntimeSource && toolsSubpaths.has(specifier)) {
         context.report({ node: source, messageId: "tools", data });
-      } else if (name === RUNTIME && specifier.startsWith(`${RUNTIME}/internal/`) && !mayUseInternal) {
+      } else if (name === RUNTIME && specifier.startsWith(`${RUNTIME}/internal/`) && !inRuntime) {
         context.report({ node: source, messageId: "internal", data });
       }
 
@@ -143,7 +162,8 @@ export const importBoundaries: Rule = {
         shipped &&
         name !== pkg.name &&
         !pkg.installed.has(name) &&
-        !(typeOnly && pkg.development.has(name))
+        !(typeOnly && pkg.development.has(name)) &&
+        !(inToolsSource && TOOLS_BUNDLED.has(name) && pkg.development.has(name))
       ) {
         context.report({ node: source, messageId: "undeclared", data });
       }

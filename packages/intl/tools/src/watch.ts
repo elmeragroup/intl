@@ -125,7 +125,7 @@ export class CatalogSync
       /** Sync the project's messages into its catalogs, as `syncCatalogs` does. */
       readonly extract: (config: ProjectConfig) => Effect.Effect<CatalogSyncResult, SyncFailed>;
     }
-  >()("elmera-intl-tools/CatalogSync")
+  >()("elmera-intl/CatalogSync")
 {
   /**
    * `syncCatalogs`, its failure a `SyncFailed`: I/O it does not classify, and, as when the extract was one
