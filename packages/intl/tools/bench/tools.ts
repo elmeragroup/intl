@@ -20,7 +20,6 @@ import type { Catalog } from "@elmeragroup/intl/core";
 import { createIntl } from "@elmeragroup/intl/core";
 
 import type * as PoLoader from "../src/po-loader";
-import type * as Vite from "../src/vite";
 
 const PROCESS_RUNS = 9;
 const COMPILES = 50;
@@ -29,7 +28,9 @@ const LOCALES = ["nb", "sv"] as const;
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = join(PACKAGE, "tools/bin/elmera-intl.js");
-const distUrl = (file: string): string => new URL(`../../dist/tools/${file}`, import.meta.url).href;
+// The built entries as an app reaches them: each public specifier resolved through the export map, and the loader
+// withIntl names beside the built `/next/plugin` entry, as the plugin itself finds it.
+const LOADER_URL = new URL("./po-loader.js", import.meta.resolve("@elmeragroup/intl/next/plugin")).href;
 
 // The host's own module caches stay out of the samples: every process loads every module cold.
 // oxlint-disable-next-line turbo/no-undeclared-env-vars -- removed, never read: their values reach no bench result, and the uncached bench task has no hash for them to key
@@ -247,8 +248,8 @@ async function timeCompiles(
 }
 
 async function loaderCompile(root: string): Promise<CompileTimes> {
-  // SAFETY: the module at that path is the build of src/po-loader.ts.
-  const { default: poLoader } = (await import(distUrl("po-loader.js"))) as typeof PoLoader;
+  // SAFETY: the module beside the built `/next/plugin` entry is the build of src/po-loader.ts, as withIntl's rule names it.
+  const { default: poLoader } = (await import(LOADER_URL)) as typeof PoLoader;
 
   return timeCompiles("the po-loader", root, async (po) => {
     const done = Promise.withResolvers<string | undefined>();
@@ -273,8 +274,7 @@ async function loaderCompile(root: string): Promise<CompileTimes> {
 }
 
 async function viteCompile(root: string): Promise<CompileTimes> {
-  // SAFETY: the module at that path is the build of src/vite.ts.
-  const { intlCatalogs } = (await import(distUrl("vite.js"))) as typeof Vite;
+  const { intlCatalogs } = await import("@elmeragroup/intl/vite");
   const plugin = intlCatalogs();
   // Either form Vite accepts: the hook itself, or an object holding it as `handler`.
   const { load: hook } = plugin;
@@ -323,12 +323,12 @@ function coldImport(url: string): number {
 }
 
 const ENTRIES = [
-  ["./vite", "vite.js"],
-  ["./next/plugin", "next.js"],
-  ["./vitest", "vitest.js"],
-  ["./oxlint", "oxlint.js"],
-  ["./compile", "compile.js"],
-  ["po-loader (Turbopack/webpack loader)", "po-loader.js"],
+  ["./vite", import.meta.resolve("@elmeragroup/intl/vite")],
+  ["./next/plugin", import.meta.resolve("@elmeragroup/intl/next/plugin")],
+  ["./vitest", import.meta.resolve("@elmeragroup/intl/vitest")],
+  ["./oxlint", import.meta.resolve("@elmeragroup/intl/oxlint")],
+  ["./compile", import.meta.resolve("@elmeragroup/intl/compile")],
+  ["po-loader (Turbopack/webpack loader)", LOADER_URL],
 ] as const;
 
 function main(): void {
@@ -340,7 +340,7 @@ function main(): void {
     const check = cliColdStart(root, ["check"], 0);
     const loader = compileTimes("loader", root);
     const vite = compileTimes("vite", root);
-    const imports = ENTRIES.map(([entry, file]) => [entry, coldImport(distUrl(file))] as const);
+    const imports = ENTRIES.map(([entry, url]) => [entry, coldImport(url)] as const);
     // The bin's whole startup with no command: imports, then the usage error (exit 2).
     const usage = cliColdStart(root, [], 2);
 
