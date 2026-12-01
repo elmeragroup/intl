@@ -169,6 +169,13 @@ describe("smokeCheckArchive", () => {
       check: "exports",
     },
     {
+      // Node reads a target as a URL, so it loads `dist/with space.js`, which the archive does not ship.
+      broken: "an escaped target shipped only under its literal name (./dist/with%20space.js)",
+      exports: { "./start": { import: "./dist/with%20space.js" } },
+      files: { "dist/with%20space.js": "export {};\n" },
+      check: "exports",
+    },
+    {
       broken: "a subpath whose only target is the source condition's",
       exports: { "./react": { "elmera-source": "./src/react.tsx" } },
       files: {},

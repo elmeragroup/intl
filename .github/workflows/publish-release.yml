@@ -4,8 +4,8 @@ name: Publish Release
 # checked commit to the shared release engine (@elmeragroup/internal/release), which plans it: the merged Version
 # Packages commit publishes its stable version under `latest`, any other eligible commit a canary
 # (`x.y.z-canary.<n>`, x.y.z the planned or the next patch version) under `canary`, and a superseded commit nothing
-# (CONTRIBUTING.md#releases). The engine succeeds only once npm shows the version. Recovery is re-running this job,
-# which finishes from the engine's release record.
+# (CONTRIBUTING.md#releases). When the engine publishes, it waits until npm shows the version. Recovery is
+# re-running this job, which finishes from the engine's release record.
 on:
   workflow_call:
     inputs:

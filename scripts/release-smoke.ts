@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** The package the archive must install as. */
 const PACKAGE_NAME = "@elmeragroup/intl";
@@ -172,12 +173,22 @@ function decodedSegment(segment: string): string {
     .toLowerCase();
 }
 
+/** An escaped `/` or `\`, which Node refuses in a resolved target (`ERR_INVALID_MODULE_SPECIFIER`). */
+const ENCODED_SEPARATOR = /%2f|%5c/iu;
+
 /**
- * Node loads a target only as a `./` path to a file inside the package, read as written: a bare path, or one with an
- * empty, `.`, `..` or `node_modules` segment, fails the import (`ERR_INVALID_PACKAGE_TARGET`), and so does a trailing
- * `/` or a directory (`ERR_UNSUPPORTED_DIR_IMPORT`). The raw string is checked before `resolve` normalizes it.
+ * How the installed package's loader reads a target: Node resolves an `exports` target as a URL relative to the
+ * package, so `%20` loads a space; npm links a `bin` target as a filesystem path, read as written.
  */
-function loadable(installed: string, target: string): boolean {
+type TargetKind = "export" | "bin";
+
+/**
+ * The file a target names, or `undefined` when Node refuses the target before it reaches the filesystem. The raw
+ * string is checked before it is resolved: a bare path, or one with an empty, `.`, `..` or `node_modules` segment,
+ * fails the import (`ERR_INVALID_PACKAGE_TARGET`), and so does an `exports` target with an escaped separator or a
+ * malformed escape.
+ */
+function targetFile(installed: string, target: string, kind: TargetKind): string | undefined {
   if (
     !target.startsWith("./") ||
     target
@@ -185,13 +196,36 @@ function loadable(installed: string, target: string): boolean {
       .split(/[\\/]/u)
       .some((segment) => INVALID_SEGMENTS.has(decodedSegment(segment)))
   ) {
-    return false;
+    return undefined;
   }
 
-  const file = resolve(installed, target);
+  if (kind === "bin") {
+    return resolve(installed, target);
+  }
+
+  if (ENCODED_SEPARATOR.test(target)) {
+    return undefined;
+  }
+
+  try {
+    return fileURLToPath(new URL(target, pathToFileURL(`${installed}/`)));
+  } catch {
+    // A malformed escape (`%zz`, a lone `%e9`) decodes to no path, so Node cannot load it either.
+    return undefined;
+  }
+}
+
+/**
+ * Node loads a target only as a `./` path to a file inside the package (`targetFile`): a trailing `/` or a directory
+ * fails the import too (`ERR_UNSUPPORTED_DIR_IMPORT`).
+ */
+function loadable(installed: string, target: string, kind: TargetKind): boolean {
+  const file = targetFile(installed, target, kind);
 
   return (
-    file.startsWith(`${installed}${sep}`) && statSync(file, { throwIfNoEntry: false })?.isFile() === true
+    file !== undefined &&
+    file.startsWith(`${installed}${sep}`) &&
+    statSync(file, { throwIfNoEntry: false })?.isFile() === true
   );
 }
 
@@ -221,13 +255,18 @@ function checkTargets(installed: string): void {
     );
   }
 
-  const targets = [...subpaths.flatMap((entry) => entry.targets), ...Object.values(manifest.bin)];
+  const targets = [
+    ...subpaths.flatMap((entry) => entry.targets.map((target) => ({ target, kind: "export" as const }))),
+    ...Object.values(manifest.bin).map((target) => ({ target, kind: "bin" as const })),
+  ];
 
   if (targets.length === 0) {
     throw new SmokeCheckFailed("exports", "the installed manifest names no export or bin target");
   }
 
-  const unloadable = targets.filter((target) => !loadable(installed, target));
+  const unloadable = targets
+    .filter(({ target, kind }) => !loadable(installed, target, kind))
+    .map(({ target }) => target);
 
   if (unloadable.length > 0) {
     throw new SmokeCheckFailed(
