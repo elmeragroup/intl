@@ -9,7 +9,9 @@ import { formatPo } from "../src/po";
 import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 
-const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
+// The package root: the built files live in its dist (the tools' in dist/tools), and the probes resolve the package by
+// name from here.
+const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 
 // Each probe runs in a fresh Node that records every module it loads (import or require, at startup or on first
 // use) until the probe stops recording, then prints the recording and what the probe observed.
@@ -21,13 +23,13 @@ registerHooks({ load(url, context, nextLoad) { if (recording) loaded.push(url); 
 const stop = () => { recording = false; };
 `;
 
-// next.config's view: `@elmeragroup/intl-tools/next` resolved through the package's export map, as an app resolves
+// next.config's view: `@elmeragroup/intl/next/plugin` resolved through the package's export map, as an app resolves
 // it; one withIntl call on a valid config, one on a malformed one. Prints the rule keys, the loader the `*.po` rule
 // names (its non-source rule), and the malformed config's diagnostic. argv: project root.
 const NEXT_PROBE = `${RECORDER}
 import { join } from "node:path";
 const [root] = process.argv.slice(1);
-const { withIntl } = await import("@elmeragroup/intl-tools/next");
+const { withIntl } = await import("@elmeragroup/intl/next/plugin");
 const config = withIntl({ turbopack: { root } }, { dir: root })("phase-production-build");
 let invalid = "accepted";
 try {
@@ -77,12 +79,13 @@ if (compiled.code !== undefined) {
 process.stdout.write(JSON.stringify({ loaded, result: { hello, invalid: (invalid.error ?? "compiled").split(": not JSON: ")[0] } }));
 `;
 
-// The Vitest global setup's view: `@elmeragroup/intl-tools/vitest` resolved through the package's export map, as an
-// app's vitest config names it, run once on the project. Prints how it ended. argv: project root.
+// The Vitest global setup's view: `@elmeragroup/intl/vitest` resolved through the package's export map, as an app's
+// vitest config names it, run once on the project. Prints how it ended, and how many of the loaded modules the import
+// alone loaded. argv: project root.
 const VITEST_PROBE = `${RECORDER}
 const [root] = process.argv.slice(1);
-const { default: checkIntlCatalogs } = await import("@elmeragroup/intl-tools/vitest");
-const imported = loaded.filter((url) => url.includes("platform-node-shared"));
+const { default: checkIntlCatalogs } = await import("@elmeragroup/intl/vitest");
+const imported = loaded.length;
 process.stderr.write = () => true;
 let outcome = "passed";
 try {
@@ -100,6 +103,8 @@ process.stdout.write(JSON.stringify({ loaded, result: { outcome, imported } }));
  * @template T - The shape of what the probe observed.
  */
 type ProbeRun<T> = {
+  /** Every module the probe loaded, by URL, in load order. */
+  readonly loaded: ReadonlyArray<string>;
   /**
    * Each loaded module as what it holds: a built file of this package by the sources its declared source map names
    * (its own modules and any third-party code bundled into it), every other module by its URL.
@@ -203,6 +208,17 @@ function isBuiltFile(url: string): boolean {
   return !path.startsWith("..") && !path.split(sep).includes("node_modules");
 }
 
+// Each loaded module as what it holds: a built file of this package by the sources its source map names, every other
+// module by its URL.
+function heldModules(loaded: ReadonlyArray<string>): ReadonlyArray<string> {
+  return [
+    ...new Set([
+      ...loaded.filter((url) => isBuiltFile(url)).flatMap((url) => builtSources(url)),
+      ...loaded.filter((url) => !isBuiltFile(url)),
+    ]),
+  ];
+}
+
 function probe<T>(project: Project, script: string, args: ReadonlyArray<string>): ProbeRun<T> {
   const output = execFileSync(process.execPath, ["--input-type=module", "--eval", script, ...args], {
     cwd: PACKAGE,
@@ -215,16 +231,10 @@ function probe<T>(project: Project, script: string, args: ReadonlyArray<string>)
     readonly loaded: ReadonlyArray<string>;
     readonly result: T;
   };
-  const built = loaded.filter((url) => isBuiltFile(url));
-
   return {
-    modules: [
-      ...new Set([
-        ...built.flatMap((url) => builtSources(url)),
-        ...loaded.filter((url) => !isBuiltFile(url)),
-      ]),
-    ],
-    inspected: built.length,
+    loaded,
+    modules: heldModules(loaded),
+    inspected: loaded.filter((url) => isBuiltFile(url)).length,
     result,
   };
 }
@@ -234,8 +244,9 @@ function probe<T>(project: Project, script: string, args: ReadonlyArray<string>)
 // extractor, oxc native binding or Effect, on a valid config or a malformed one; the loader runs in every Turbopack
 // and webpack worker, so it loads no CLI, commands (nor their catalog planning, sync, checks or files), watcher, extractor
 // or oxc, compiling or reporting. The fixture's "Hello" is "Hei"
-// in nb, and a malformed config is a ConfigInvalid problem. The rule names the built loader beside the built `./next`
-// entry, dist/po-loader.js, which the export map resolves to.
+// in nb, and a malformed config is a ConfigInvalid problem. The rule names the built loader beside the built
+// `./next/plugin` entry, dist/tools/po-loader.js, which the export map resolves to. Effect is bundled into the tools'
+// build, so it is seen through the built files' source maps, as every bundled module is.
 it(
   "keeps the extractor, oxc and Effect out of withIntl, and the CLI and the extractor out of the loader its rule names",
   PROBES,
@@ -245,7 +256,7 @@ it(
       readonly invalid: string;
       readonly loader: string;
     }>(project, NEXT_PROBE, [project.root]);
-    const builtLoader = join(PACKAGE, "dist/po-loader.js");
+    const builtLoader = join(PACKAGE, "dist/tools/po-loader.js");
 
     expect(next.result).toEqual({
       keys: ["*.po"],
@@ -286,15 +297,17 @@ it(
   "keeps effect/cli, the platform until check runs, and the watcher out of the Vitest setup",
   PROBES,
   ({ project }) => {
-    const vitest = probe<{ readonly outcome: string; readonly imported: ReadonlyArray<string> }>(
-      project,
-      VITEST_PROBE,
-      [project.root]
-    );
+    const vitest = probe<{ readonly outcome: string; readonly imported: number }>(project, VITEST_PROBE, [
+      project.root,
+    ]);
+    // What the import alone loaded, as what each module holds: the platform is bundled into the tools' build, so it is
+    // found through the built files' source maps, never by a node_modules URL.
+    const platform = (modules: ReadonlyArray<string>) =>
+      modules.filter((module) => module.includes("/@effect/platform-node-shared/"));
 
     expect(vitest.result.outcome).toMatch(/^elmera-intl check found problems in /u);
     expect(vitest.inspected).toBeGreaterThan(0);
-    expect(vitest.result.imported).toEqual([]);
+    expect(platform(heldModules(vitest.loaded.slice(0, vitest.result.imported)))).toEqual([]);
     expect(
       vitest.modules.filter(
         (module) =>
@@ -304,9 +317,10 @@ it(
           )
       )
     ).toEqual([]);
-    // Check did run on the platform, imported as it ran.
-    expect(
-      vitest.modules.some((module) => module.endsWith("/platform-node-shared/dist/NodeFileSystem.js"))
-    ).toBe(true);
+    // Check did run on the platform, imported as it ran, and the same source maps show it: the control for the import's
+    // empty list above.
+    expect(platform(vitest.modules)).toContainEqual(
+      expect.stringMatching(/\/platform-node-shared\/dist\/NodeFileSystem\.js$/u)
+    );
   }
 );
