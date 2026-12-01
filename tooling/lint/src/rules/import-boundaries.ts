@@ -14,6 +14,8 @@ import type { ESTree, Rule } from "@oxlint/plugins";
 //   promise.
 // - The runtime's source imports no Node builtin: every runtime module is platform-neutral, and the client ones reach
 //   browsers.
+// - The tools' source never imports the runtime's `/effect` entry, for types either: it imports the optional peer
+//   `effect` from the app's install, and the tools run where none may be installed. Their own `effect` is bundled.
 // - In the runtime's source only src/effect.ts, the `/effect` entry, imports `effect` (or an `effect/*` module): it is an
 //   optional peer, so every other entry must load without it. No other runtime module reaches that entry either (its
 //   declarations import effect): not relatively, not by `@elmeragroup/intl/effect`, not for types alone.
@@ -74,6 +76,8 @@ export const importBoundaries: Rule = {
         "`{{specifier}}` is the optional peer `effect`: in @elmeragroup/intl's source only src/effect.ts (the `/effect` entry) imports it, so every other entry loads without it. Move the Effect code there.",
       effectEntry:
         "`{{specifier}}` is the `/effect` entry, whose declarations import the optional peer `effect`: another @elmeragroup/intl module that reaches it, types included, requires the peer. Keep the Effect code in src/effect.ts.",
+      toolsEffectEntry:
+        "`{{specifier}}` is the runtime's `/effect` entry, which imports the optional peer `effect` from the app's install: the tools run where no `effect` may be installed. Import `effect` itself, which the tools' build bundles, and keep the runtime's Effect service out of tools/src.",
       undeclared:
         "`{{specifier}}` is not a dependency or peer dependency of {{package}}: a consumer's install would not have it. Declare it, or import it with `import type` when only types are needed.",
     },
@@ -167,6 +171,10 @@ export const importBoundaries: Rule = {
 
       if (specifier === EFFECT_SUBPATH && barredFromEffect) {
         context.report({ node: source, messageId: "effectEntry", data });
+      }
+
+      if (specifier === EFFECT_SUBPATH && inToolsSource) {
+        context.report({ node: source, messageId: "toolsEffectEntry", data });
       }
 
       if (isBuiltin(specifier)) {

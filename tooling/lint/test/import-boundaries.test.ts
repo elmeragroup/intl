@@ -105,10 +105,12 @@ createTester().run("import-boundaries", importBoundaries, {
       filename: fixture("runtime/src/env.ts"),
       errors: [{ messageId: "builtin" }],
     },
+    // The runtime's source never reaches into the package's own tools tree relatively either: it is inside the package,
+    // but outside the runtime's tree.
     {
-      code: `import { compileCatalog } from "../../tools/src/compile";`,
+      code: `import { compileCatalog } from "../tools/src/compile";`,
       filename: fixture("runtime/src/a.ts"),
-      errors: [{ messageId: "outside" }],
+      errors: [{ messageId: "outside", data: { specifier: "../tools/src/compile", tree: "src" } }],
     },
     {
       code: `import { corpus } from "#corpus";`,
@@ -120,6 +122,18 @@ createTester().run("import-boundaries", importBoundaries, {
       code: `import { keyOf } from "../../src/message.ts";`,
       filename: fixture("runtime/tools/src/extract.ts"),
       errors: [{ messageId: "outside", data: { specifier: "../../src/message.ts", tree: "tools/src" } }],
+    },
+    // The tools never reach the runtime's `/effect` entry, whose `effect` is the app's optional peer, not the tools'
+    // bundled copy: by value or for types alone.
+    {
+      code: `import { CurrentIntl } from "@elmeragroup/intl/effect";`,
+      filename: fixture("runtime/tools/src/vitest.ts"),
+      errors: [{ messageId: "toolsEffectEntry", data: { specifier: "@elmeragroup/intl/effect" } }],
+    },
+    {
+      code: `import type { CurrentIntl } from "@elmeragroup/intl/effect";`,
+      filename: fixture("runtime/tools/src/vitest.ts"),
+      errors: [{ messageId: "toolsEffectEntry" }],
     },
     // A bundled devDependency is the tools' only: the runtime's source would leave it out of a consumer's install.
     {
