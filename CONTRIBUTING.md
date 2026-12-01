@@ -343,8 +343,11 @@ Done once by an owner. No npm token is stored anywhere.
    expires; delete it and create a new one, so add the entry shortly before the merge that publishes.
 6. Set the package's publishing access to "Require two-factor authentication and disallow bypass
    2fa tokens", which stops every npm token from publishing and leaves trusted publishing working.
-7. Set the repository variable `RELEASE_ENABLED` to `true` (Settings, Secrets and variables, Actions,
-   Variables), then merge the first changeset. Its canary is the first OIDC publish.
+7. Once canary releases are switched on in `publish-release.yml`
+   ([#4](https://github.com/elmeragroup/intl/issues/4); until then a canary run stops after Prepare
+   and publishes nothing), set the repository variable `RELEASE_ENABLED` to `true` (Settings, Secrets
+   and variables, Actions, Variables), then merge the first changeset. Its canary is the first OIDC
+   publish.
 8. Reject the staged `0.0.0` version (`npm stage reject <stage-id>`, with 2FA; `npm stage list`
    shows the ids). The package now holds real versions, so the reject cannot remove it.
 
