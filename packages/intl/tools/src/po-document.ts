@@ -8,7 +8,7 @@ export const PoReference = /* @__PURE__ */ Schema.Struct({
   // Any number parseInt returns for the line but NaN, which the reader leaves out: integers past the safe range and
   // ±Infinity included, as the ported reader keeps them, so a catalog it read still reads.
   line: /* @__PURE__ */ Schema.optionalKey(
-    // @effect-diagnostics-next-line schemaNumber:off - every number but NaN is a reference line here, and no Schema number type admits ±Infinity without NaN
+    // @effect-diagnostics-next-line schemaNumber:off -- every number but NaN is a reference line here, and no Schema number type admits ±Infinity without NaN
     /* @__PURE__ */ Schema.Number.check(
       /* @__PURE__ */ Schema.makeFilter((line: number) => !Number.isNaN(line))
     )
