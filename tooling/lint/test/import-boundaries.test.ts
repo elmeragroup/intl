@@ -135,6 +135,17 @@ createTester().run("import-boundaries", importBoundaries, {
       filename: fixture("runtime/tools/src/vitest.ts"),
       errors: [{ messageId: "toolsEffectEntry" }],
     },
+    // Nor for types alone: the runtime's declarations would import it, and an app without it fails to type-check.
+    {
+      code: `import type { NodeFileSystem } from "@effect/platform-node-shared";`,
+      filename: fixture("runtime/src/core.ts"),
+      errors: [
+        {
+          messageId: "undeclared",
+          data: { specifier: "@effect/platform-node-shared", package: "@elmeragroup/intl" },
+        },
+      ],
+    },
     // A bundled devDependency is the tools' only: the runtime's source would leave it out of a consumer's install.
     {
       code: `import { NodeFileSystem } from "@effect/platform-node-shared";`,

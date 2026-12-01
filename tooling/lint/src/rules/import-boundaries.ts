@@ -22,7 +22,8 @@ import type { ESTree, Rule } from "@oxlint/plugins";
 // - A published package's shipped source stays inside its own tree, `src` or `tools/src` (a relative import out of it
 //   would be bundled into, or break, that tree's dist), and imports a bare package only when its manifest declares it
 //   as a dependency or peer, so a consumer's install has it. A type-only import may also come from a devDependency:
-//   declarations are inlined. The tools' source may also import what their build bundles (tsdown.config.ts's tools
+//   declarations are inlined, except a dependency the tools bundle, which the runtime's declarations would leave
+//   unresolved in an app without it. The tools' source may also import what their build bundles (tsdown.config.ts's tools
 //   config, `alwaysBundle`), which consumers never install.
 import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -189,7 +190,8 @@ export const importBoundaries: Rule = {
         shipped &&
         name !== pkg.name &&
         !pkg.installed.has(name) &&
-        !(typeOnly && pkg.development.has(name)) &&
+        // The tools' bundled dependencies are theirs alone: a runtime declaration naming one would need it installed.
+        !(typeOnly && pkg.development.has(name) && !(inRuntimeSource && TOOLS_BUNDLED.has(name))) &&
         !(inToolsSource && TOOLS_BUNDLED.has(name) && pkg.development.has(name))
       ) {
         context.report({ node: source, messageId: "undeclared", data });
