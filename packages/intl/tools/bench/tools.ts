@@ -324,7 +324,7 @@ function coldImport(url: string): number {
 
 const ENTRIES = [
   ["./vite", "vite.js"],
-  ["./next", "next.js"],
+  ["./next/plugin", "next.js"],
   ["./vitest", "vitest.js"],
   ["./oxlint", "oxlint.js"],
   ["./compile", "compile.js"],
