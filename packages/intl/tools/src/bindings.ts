@@ -33,8 +33,21 @@ export const VALUE_TRANSPARENT: ReadonlySet<string> = new Set(["ParenthesizedExp
 export const AWAIT_TRANSPARENT: ReadonlySet<string> = new Set([...VALUE_TRANSPARENT, "AwaitExpression"]);
 
 const PACKAGE_SPECIFIER = /^@elmeragroup\/intl(\/.*)?$/u;
-// The build-time tools: a package of ours, never an app module, though its scope is the workspace's.
-const TOOLS_SPECIFIER = /^@elmeragroup\/intl-tools(\/.*)?$/u;
+
+/**
+ * The package's build-time subpaths, the tools part of its export map: none exports a translator or an IntlInstance, so
+ * an import of one never makes a file a user of the runtime, and is never an app module either. Matched exactly, after
+ * a registry scheme is taken off; every other `@elmeragroup/intl` subpath is the runtime (`internal/react-client`,
+ * which `useT` comes from, included).
+ */
+export const TOOLS_SUBPATHS: ReadonlySet<string> = new Set([
+  "@elmeragroup/intl/vite",
+  "@elmeragroup/intl/next/plugin",
+  "@elmeragroup/intl/compile",
+  "@elmeragroup/intl/po",
+  "@elmeragroup/intl/oxlint",
+  "@elmeragroup/intl/vitest",
+]);
 // A package a registry scheme (in any case, as a URL's) names, with or without a version: its name, then its subpath.
 const REGISTRY_SPECIFIER = /^(?:npm|jsr):((?:@[^/@]+\/)?[^/@]+)(?:@[^/]*)?(\/.*)?$/iu;
 // An npm package, or a module a runtime or registry scheme names (`node:`, `bun:`, `deno:`, `npm:`, `jsr:`). Relative,
@@ -62,18 +75,25 @@ const SERVICE = { imported: "CurrentIntl", source: "@elmeragroup/intl/effect" } 
 const MAX_ALIAS_DEPTH = 16;
 
 /**
- * Whether a specifier names the package or one of its subpaths.
+ * Whether a specifier names the package's runtime: the package or one of its subpaths, but its build-time ones.
  *
  * @param specifier - An import specifier.
- * @returns `true` for `@elmeragroup/intl` and `@elmeragroup/intl/*`, also when a registry scheme names them
- *   (`npm:@elmeragroup/intl@1.2.3/react`, `jsr:@elmeragroup/intl/react`).
+ * @returns `true` for `@elmeragroup/intl` and `@elmeragroup/intl/*` outside `TOOLS_SUBPATHS`, also when a registry
+ *   scheme names them (`npm:@elmeragroup/intl@1.2.3/react`, `jsr:@elmeragroup/intl/react`).
  */
 export function isPackageSpecifier(specifier: string): boolean {
-  return PACKAGE_SPECIFIER.test(unqualified(specifier));
+  const name = unqualified(specifier);
+
+  return PACKAGE_SPECIFIER.test(name) && !TOOLS_SUBPATHS.has(name);
 }
 
-// The package a registry scheme names, without the scheme or a version: Deno imports the intl packages as
-// `npm:@elmeragroup/intl@1.2.3/react` or `jsr:@elmeragroup/intl/react`, which are the packages themselves.
+// Whether a specifier names one of the package's build-time subpaths.
+function isToolsSpecifier(specifier: string): boolean {
+  return TOOLS_SUBPATHS.has(unqualified(specifier));
+}
+
+// The package a registry scheme names, without the scheme or a version: Deno imports the intl package as
+// `npm:@elmeragroup/intl@1.2.3/react` or `jsr:@elmeragroup/intl/react`, which is the package itself.
 function unqualified(specifier: string): string {
   const qualified = REGISTRY_SPECIFIER.exec(specifier);
 
@@ -81,18 +101,19 @@ function unqualified(specifier: string): string {
 }
 
 // An npm package or a module a runtime or registry scheme names, outside the workspace's scope and other than the intl
-// packages.
+// package.
 function isForeignSpecifier(specifier: string): boolean {
   return (
     FOREIGN_SPECIFIER.test(specifier) &&
     !specifier.startsWith(WORKSPACE_SCOPE) &&
-    !isPackageSpecifier(specifier)
+    !isPackageSpecifier(specifier) &&
+    !isToolsSpecifier(specifier)
   );
 }
 
-// A module of the app: relative, aliased (`@/`, `~/`, `#`) or in the workspace's scope, other than the intl packages.
+// A module of the app: relative, aliased (`@/`, `~/`, `#`) or in the workspace's scope, other than the intl package.
 function isAppSpecifier(specifier: string): boolean {
-  return !isForeignSpecifier(specifier) && !isPackageSpecifier(specifier) && !TOOLS_SPECIFIER.test(specifier);
+  return !isForeignSpecifier(specifier) && !isPackageSpecifier(specifier) && !isToolsSpecifier(specifier);
 }
 
 // Whether a `var` of this name written in this scope sits inside a catch clause whose parameter has the name. Only a
@@ -225,7 +246,7 @@ export class Bindings {
 
   /**
    * The first app import a value is rooted in: one the classifier does not call foreign (a relative, `@/`, `~/`, `#` or
-   * `@elmeragroup/*` module other than the intl packages), reached through `await`, `yield*`, the initializer of any
+   * `@elmeragroup/*` module other than the intl package), reached through `await`, `yield*`, the initializer of any
    * `const`, `let` or `var` declaration of a name (destructured or not), a plain assignment's right-hand side, a member's
    * object, and a call's or `new`'s callee, never its arguments: `useContext(LocalCtx)` is rooted in `react`. A translator rooted there may be the
    * package's, returned by a wrapper the extractor never reads, so a bare `t(…)` on it fails in every file (#30).

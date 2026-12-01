@@ -3,6 +3,8 @@ import { IntlMessageFormat } from "intl-messageformat";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import manifest from "../../package.json" with { type: "json" };
+import { TOOLS_SUBPATHS } from "../src/bindings";
 import { extractMessages } from "../src/extract";
 import {
   APP_T,
@@ -13,6 +15,30 @@ import {
   UNTRACED_INTL,
   UNTRACED_T,
 } from "./extract-expectations";
+
+// The tools part of the package's export map: each subpath whose `types` target is a build of tools/src (dist/tools) or
+// the `*.po` declarations. Every other subpath is the runtime's.
+const TOOLS_EXPORTS = Object.entries(manifest.exports)
+  .filter(([, target]) => target.types.startsWith("./dist/tools/") || target.types === "./po.d.ts")
+  .map(([subpath]) => subpath);
+
+// Unit under test: the extractor's list of build-time subpaths. Oracle: the tools part of the committed export map, so a
+// tools subpath added there without the extractor knowing it fails here.
+describe("the package's build-time subpaths", () => {
+  it("are the tools part of the export map", () => {
+    expect(TOOLS_EXPORTS).toHaveLength(6);
+    expect([...TOOLS_SUBPATHS].toSorted()).toEqual(
+      TOOLS_EXPORTS.map((subpath) => `${PKG}${subpath.slice(1)}`).toSorted()
+    );
+  });
+
+  // Control: the runtime subpath the client `useT` is imported from by a host's own modules is still the package.
+  it("leave internal/react-client the runtime's", () => {
+    expect(
+      keys(`import { useT } from "${PKG}/internal/react-client";\nexport function A() { const t = useT(); return t("Client"); }`)
+    ).toEqual(["Client"]);
+  });
+});
 
 function keys(code: string, file = "x.tsx"): Array<string> {
   const outcome = extractMessages(file, code);
@@ -779,7 +805,16 @@ describe("a bare t from an app import", () => {
       "a plain yield, whose value comes from the caller",
       `import { getAppT } from "./wrap";\nexport function* f() { const t = yield getAppT(); return t("k"); }`,
     ],
-    ["the tools package", `import { t } from "@elmeragroup/intl-tools/compile";\nexport const x = t("k");`],
+    // The package's build-time subpaths, by the manifest: none is the runtime, with or without a registry scheme.
+    ...TOOLS_EXPORTS.flatMap((subpath) =>
+      [`${PKG}${subpath.slice(1)}`, `npm:${PKG}@1.2.3${subpath.slice(1)}`].map(
+        (specifier) =>
+          [
+            `the tools subpath ${specifier}`,
+            `import { t, useT } from "${specifier}";\nexport const x = [t("k"), useT()("k")];`,
+          ] as const
+      )
+    ),
     ...["node:test", "bun:test", "deno:test", "npm:vitest", "jsr:@std/testing"].map(
       (specifier) =>
         [
