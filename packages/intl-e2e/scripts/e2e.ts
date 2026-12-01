@@ -271,7 +271,7 @@ function assertEffectConsumer(dir: string): void {
 
 // The tools' declarations as a consumer without `effect` reads them: the packed package as a real copy with its
 // dependencies linked, and `vite`, the one peer whose types `/vite` names, linked from the workspace. Each of `/vite`,
-// `/next/plugin` and `/compile` is used typed, and `skipLibCheck: false` checks every declaration they reach, so a
+// `/next/plugin` and `/compile` is used typed, `/po` is referenced and both `*.po` import forms typed as `Catalog`, and `skipLibCheck: false` checks every declaration they reach, so a
 // declaration that named `effect` (the tools bundle it, and the consumer has none), `next` or `vitest` fails here.
 function assertToolsDeclarations(tarball: string): void {
   const dir = tempDir("intl-declarations-");
@@ -294,8 +294,13 @@ function assertToolsDeclarations(tarball: string): void {
   writeFileSync(
     join(dir, "config.ts"),
     [
+      // The `*.po` module types, referenced as the README tells an app to: without po.d.ts in the archive the
+      // reference fails (TS2688), and each import form must give a `Catalog`, never `any`.
+      '/// <reference types="@elmeragroup/intl/po" />',
       'import type { Catalog } from "@elmeragroup/intl/core";',
       'import { compileCatalog, loadCatalog } from "@elmeragroup/intl/compile";',
+      'import nb from "./nb.po";',
+      'import en from "./nb.po?source";',
       'import { withIntl } from "@elmeragroup/intl/next/plugin";',
       'import { intl, intlCatalogs } from "@elmeragroup/intl/vite";',
       'import type { Plugin } from "vite";',
@@ -305,11 +310,18 @@ function assertToolsDeclarations(tarball: string): void {
       'export const compiled = compileCatalog("", "nb")._tag;',
       "export const plugins: ReadonlyArray<Plugin> = [...intl(), intlCatalogs()];",
       "export const nextConfig = withIntl({}, { dir: import.meta.dirname });",
+      "export const catalogs: { readonly nb: Catalog; readonly en: Catalog } = { nb, en };",
+      "// @ts-expect-error a compiled catalog is a Catalog, not any",
+      "export const notAny: number = nb;",
+      "// @ts-expect-error the source catalog too",
+      "export const sourceNotAny: number = en;",
       "",
     ].join("\n")
   );
   run(bin("tsrs"), ["--noEmit", "-p", dir, "--customConditions", "null"], root, {});
-  process.stdout.write("tools declarations: /vite, /next/plugin and /compile type-check without effect\n");
+  process.stdout.write(
+    "tools declarations: /vite, /next/plugin, /compile and /po type-check without effect\n"
+  );
 }
 
 // A plain build behaves the same on either install, so the pass proves which copy it built against: the package's
