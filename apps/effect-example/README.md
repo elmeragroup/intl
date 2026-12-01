@@ -8,7 +8,7 @@ Finnish. The API serves a power retailer's February invoices, the same domain an
 Node runs the source as written (`node src/main.ts`, types stripped), so every relative import names
 its `.ts` file and the source holds only syntax Node can erase (`erasableSyntaxOnly`).
 
-From the repository root, through turbo, which builds the packages the app links first (a fresh
+From the repository root, through turbo, which builds the package the app links first (a fresh
 checkout has no `dist`):
 
 ```sh
@@ -98,8 +98,8 @@ matches gets the router's bare 404 instead.
   beside Bokmål, Swedish and Finnish from `nb.po`, `sv.po` and `fi.po`. A catalog that does not
   compile fails the start with `elmera-intl check`'s report, naming its locale, before the port opens
   (the catalog test holds it), and no request waits on a compile.
-- **`@elmeragroup/intl-tools` is a dependency here,** not a devDependency as in the host examples:
-  without a bundler, the server itself compiles the POs with its `loadCatalog`.
+- **The server compiles its own catalogs:** without a bundler, it calls `loadCatalog` from
+  `@elmeragroup/intl/compile` on the POs, where the host examples import a `*.po` through a build plugin.
 - **The contract imports nothing it does not declare.** [src/api.ts](src/api.ts) holds the
   endpoints, their schemas, the errors and the middleware's declaration. It and the one module of its
   own it imports, [the invoice number](src/invoice-number.ts), take only effect's schema and HTTP API
@@ -134,12 +134,12 @@ matches gets the router's bare 404 instead.
 
   ```json
   {
-    "jsPlugins": [{ "name": "elmera-intl", "specifier": "@elmeragroup/intl-tools/oxlint" }],
+    "jsPlugins": [{ "name": "elmera-intl", "specifier": "@elmeragroup/intl/oxlint" }],
     "rules": { "elmera-intl/extractable": "error" }
   }
   ```
 
-- **Type-check** reads the packages' built declarations (`tsrs --noEmit --customConditions null`)
+- **Type-check** reads the package's built declarations (`tsrs --noEmit --customConditions null`)
   under Node's own resolution (`--module NodeNext --moduleResolution NodeNext`), as an app installing
   them from npm and running unbundled does. The tsconfig keeps the workspace's Bundler resolution for
-  the editor and lint, which read the packages' source.
+  the editor and lint, which read the package's source.

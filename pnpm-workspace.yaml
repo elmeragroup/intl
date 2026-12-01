@@ -37,14 +37,14 @@ catalog:
   # .oxlintrc.effect.json with it.
   "@effect/tsgo": 0.70.0
 
-  # Runtime dependencies of @elmeragroup/intl and @elmeragroup/intl-tools. oxc-parser and
-  # oxc-transform ship together; bump in lockstep.
+  # Runtime dependencies of @elmeragroup/intl (its runtime's, and its tools'). oxc-parser and oxc-transform ship
+  # together; bump in lockstep.
   "@jridgewell/trace-mapping": 0.3.31
   "@schummar/icu-type-parser": 1.27.2
   intl-messageformat: 12.1.5
   oxc-parser: 0.158.0
   oxc-transform: 0.158.0
-  # A dependency of @elmeragroup/intl-tools (its PO codec) and the optional peer of `@elmeragroup/intl/effect`; the
+  # Bundled into @elmeragroup/intl's tools (their PO codec) and the optional peer of `@elmeragroup/intl/effect`; the
   # version @elmeragroup/internal pins, so one copy installs. It is also the peer range's floor: the version we promise
   # is the version we test.
   effect: 4.1.3

@@ -2,7 +2,7 @@
   "name": "@elmeragroup/docs",
   "version": "0.0.0",
   "private": true,
-  "description": "The documentation site for @elmeragroup/intl and @elmeragroup/intl-tools: a Next.js App Router app on Elmera's Fuse design system, its docs pages in MDX, deployed per pull request as a preview.",
+  "description": "The documentation site for @elmeragroup/intl: a Next.js App Router app on Elmera's Fuse design system, its docs pages in MDX, deployed per pull request as a preview.",
   "type": "module",
   "scripts": {
     "build": "next build && cp -R .next/static .next/standalone/apps/docs/.next/",

@@ -267,7 +267,7 @@ function assertEffectConsumer(dir: string): void {
 // `/next/plugin` and `/compile` is used typed, and `skipLibCheck: false` checks every declaration they reach, so a
 // declaration that named `effect` (the tools bundle it, and the consumer has none), `next` or `vitest` fails here.
 function assertToolsDeclarations(tarball: string): void {
-  const dir = tempDir("intl-tools-types-");
+  const dir = tempDir("intl-declarations-");
   unpack(tarball, join(dir, "node_modules", manifest.name));
   symlinkSync(realpathSync(join(packageSource, "node_modules", "vite")), join(dir, "node_modules", "vite"));
 
