@@ -1,5 +1,5 @@
 // `*.po` imports, as `withIntl` (Next) and `intl()` (Vite) compile them. Reference it once from the app:
-// `/// <reference types="@elmeragroup/intl-tools/po" />`.
+// `/// <reference types="@elmeragroup/intl/po" />`.
 declare module "*.po" {
   import type { Catalog } from "@elmeragroup/intl/core";
 

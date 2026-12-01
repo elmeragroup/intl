@@ -15,10 +15,9 @@
     // The committed bin shim is plain JS (it must run before a build); type-check it like the source.
     "allowJs": true,
     "checkJs": true,
-    // The message corpus lives with the runtime's tests (vitest.config.ts aliases it the same way).
-    "paths": {
-      "#corpus": ["../intl/test/fixtures.tsx"]
-    },
+    // Vitest's `configureVitest` plugin hook (intlCatalogs registers one), which `vitest/config` adds to Vite's Plugin
+    // type. The declarations name only Vite's Plugin, so a consumer without Vitest reads them unchanged.
+    "types": ["node", "vitest/config"],
     "plugins": [
       {
         "name": "@effect/language-service",
@@ -47,6 +46,9 @@
       }
     ]
   },
-  "include": ["bench", "bin", "src", "test", "vitest.config.ts", "tsdown.config.ts"],
+  // The tests import the runtime's message corpus (../test/fixtures.tsx), its one home, so this program type-checks that
+  // fixture and the runtime source it imports too, under these options. The package root's tsconfig.json checks the
+  // runtime itself, and its configs (vitest.config.ts, tsdown.config.ts).
+  "include": ["bench", "bin", "src", "test"],
   "exclude": ["dist", "node_modules"]
 }

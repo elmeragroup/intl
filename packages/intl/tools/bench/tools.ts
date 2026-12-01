@@ -27,9 +27,9 @@ const COMPILES = 50;
 const SOURCE_FILES = 12;
 const LOCALES = ["nb", "sv"] as const;
 
-const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
-const BIN = join(PACKAGE, "bin/elmera-intl.js");
-const distUrl = (file: string): string => new URL(`../dist/${file}`, import.meta.url).href;
+const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
+const BIN = join(PACKAGE, "tools/bin/elmera-intl.js");
+const distUrl = (file: string): string => new URL(`../../dist/tools/${file}`, import.meta.url).href;
 
 // The host's own module caches stay out of the samples: every process loads every module cold.
 // oxlint-disable-next-line turbo/no-undeclared-env-vars -- removed, never read: their values reach no bench result, and the uncached bench task has no hash for them to key

@@ -1,7 +1,7 @@
-// Catalogs for the tests, from intl-tools' compileCatalog (the compiler every loader runs), shipped through JSON as a
+// Catalogs for the tests, from the tools' compileCatalog (the compiler every loader runs), shipped through JSON as a
 // browser receives them. A test lists each message by its English source, with its translation or "" for none.
 
-import { compileCatalog } from "#compile";
+import { compileCatalog } from "../tools/src/compile.ts";
 
 import type { Catalog, Formats } from "@elmeragroup/intl/core";
 import { keyOf } from "@elmeragroup/intl/internal/message";

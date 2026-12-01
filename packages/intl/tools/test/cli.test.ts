@@ -1209,7 +1209,7 @@ describe("bin", BIN_TEST, () => {
   // written. Oracle: 963d3e4's exit 2, stdout and the files written, and its stderr's first line, Node's own message
   // (its sentence after "restricted." varies by Node version).
   const DENIED = "elmera-intl failed: Error: Access to this API has been restricted.";
-  const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url));
+  const REPOSITORY = fileURLToPath(new URL("../../../..", import.meta.url));
   const permitted = (
     project: Project,
     grants: { readonly read: ReadonlyArray<string>; readonly write: ReadonlyArray<string> },
@@ -1356,8 +1356,8 @@ describe("bin", BIN_TEST, () => {
 
 // The built oxlint executable and the plugin as a consumer's `.oxlintrc.json` loads it: lint's file overrides are applied
 // by oxlint itself, which RuleTester does not run.
-const OXLINT = fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.url));
-const OXLINT_PLUGIN = fileURLToPath(new URL("../dist/oxlint.js", import.meta.url));
+const OXLINT = fileURLToPath(new URL("../../node_modules/.bin/oxlint", import.meta.url));
+const OXLINT_PLUGIN = fileURLToPath(new URL("../../dist/tools/oxlint.js", import.meta.url));
 // A Next.js dynamic segment: both tools read `[lng]` as a glob class matching one letter, so the configs escape its `[`.
 const LEGACY = "src/app/[lng]/page.tsx";
 const LEGACY_GLOB = "src/app/[[]lng]/page.tsx";

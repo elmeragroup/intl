@@ -24,7 +24,7 @@ const it = test.extend("project", ({ task }, { onCleanup }) => {
   return project;
 });
 
-// The test process runs in packages/intl-tools, so a setup that checked process.cwd() would not see this project.
+// The test process runs in packages/intl, so a setup that checked process.cwd() would not see this project.
 it("checks the vitest project root, not the process cwd", async ({ project }) => {
   const { root } = project;
   const extract = () =>

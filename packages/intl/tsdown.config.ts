@@ -12,6 +12,10 @@ const shared: UserConfig = {
   outExtensions: () => ({ js: ".js", dts: ".d.ts" }),
 };
 
+// The package's own subpaths stay imports: react-server reaches the "use client" provider through one, and the tools
+// reach the runtime through `/internal/*`, so their declarations share the runtime's `Catalog` brand.
+const SELF = /^@elmeragroup\/intl\//u;
+
 // intl-messageformat's own parser dependency (pnpm keeps it out of this package's reach), swapped for its
 // parser-free build: formatting a compiled AST needs only the parser package's type guards.
 const noParser = createRequire(createRequire(import.meta.url).resolve("intl-messageformat")).resolve(
@@ -38,9 +42,7 @@ export default defineConfig([
     },
     dts: { sourcemap: true },
     clean: true,
-    // Self-specifiers stay imports: react-server reaches the "use client" provider through one, so the provider stays
-    // in react.js behind its directive.
-    deps: { neverBundle: [/^@elmeragroup\/intl\//u] },
+    deps: { neverBundle: [SELF] },
   },
   {
     ...shared,
@@ -50,5 +52,31 @@ export default defineConfig([
     clean: false,
     deps: { alwaysBundle: ["intl-messageformat", /^@formatjs\//u] },
     alias: { "@formatjs/icu-messageformat-parser": noParser },
+  },
+  {
+    // The build-time tools, for Node only. Effect and its Node platform services are bundled, so an app that never
+    // imports `/effect` installs no `effect`, and `/effect`'s optional peer stays the app's own copy. The JS source maps
+    // stay: tools/test/load-graph.test.ts reads them to see what each built file holds.
+    entry: {
+      oxlint: "tools/src/oxlint.ts",
+      cli: "tools/src/cli.ts",
+      vitest: "tools/src/vitest.ts",
+      vite: "tools/src/vite.ts",
+      next: "tools/src/next.ts",
+      compile: "tools/src/compile.ts",
+      "po-loader": "tools/src/po-loader.ts",
+    },
+    outDir: "dist/tools",
+    format: ["esm"],
+    tsconfig: "tsconfig.tools.json",
+    dts: { sourcemap: true },
+    clean: false,
+    sourcemap: true,
+    treeshake: true,
+    platform: "node",
+    // The tools' Node floor: RegExp.escape and Promise.try are Node 24 built-ins.
+    target: "node24.14.0",
+    outExtensions: () => ({ js: ".js", dts: ".d.ts" }),
+    deps: { neverBundle: [SELF], alwaysBundle: ["effect", /^effect\//u, /^@effect\//u] },
   },
 ]);

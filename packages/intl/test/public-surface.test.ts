@@ -16,6 +16,8 @@ import PUBLIC_SURFACE from "./public-surface.json" with { type: "json" };
 // (elmera-workspace/public-surface). Nothing is published yet, so every export added, renamed or dropped there is a
 // semver decision to make on purpose.
 const REACT = PUBLIC_SURFACE["./react"];
+// `./po` ships only declarations (the `*.po` module types), so it has no runtime module to import.
+const RUNTIME_SURFACE = Object.entries(PUBLIC_SURFACE).filter(([subpath]) => subpath !== "./po");
 
 // The installed tsrs CLI: a JavaScript launcher at the path its manifest's `bin` names, resolved from this package's
 // own dependency rather than looked up on PATH.
@@ -57,8 +59,16 @@ it("exports the public subpaths and internal ones only", () => {
   );
 });
 
-it.each(Object.entries(PUBLIC_SURFACE))("%s exports its public runtime names", async (subpath, names) => {
+it.each(RUNTIME_SURFACE)("%s exports its public runtime names", async (subpath, names) => {
   expect(await exportNames(resolveExport(subpath))).toEqual([...names].toSorted());
+});
+
+// The plugin name is the rule-id prefix apps write in .oxlintrc.json, a global namespace: `elmera-intl/extractable`.
+it("names the oxlint plugin in the elmera- namespace", async () => {
+  const plugin: unknown = await import(resolveExport("./oxlint"));
+
+  expect(plugin).toHaveProperty("default.meta.name", "elmera-intl");
+  expect(plugin).toHaveProperty("default.rules.extractable");
 });
 
 it("/react exports the same names under the react-server condition", async () => {

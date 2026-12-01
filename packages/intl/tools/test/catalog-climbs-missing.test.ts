@@ -78,7 +78,7 @@ const climbs = (missing: string) =>
 
 // The built executable, and the workspace it loads its code from, for a run under Node's permission model.
 const BIN = fileURLToPath(new URL("../bin/elmera-intl.js", import.meta.url));
-const WORKSPACE = fileURLToPath(new URL("../../..", import.meta.url));
+const WORKSPACE = fileURLToPath(new URL("../../../..", import.meta.url));
 
 // nb's catalog with both messages, the hand-written translation kept.
 const KEPT = /msgid "Hello"\nmsgstr "Hei"\n[\s\S]*msgid "Ready"\nmsgstr ""/u;

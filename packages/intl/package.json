@@ -1,7 +1,7 @@
 {
   "name": "@elmeragroup/intl",
   "version": "0.0.0",
-  "description": "Source-keyed i18n for React: <T>, useT, msg() and the parser-free runtime that formats compiled catalogs. Extraction, catalog compiling and lint live in @elmeragroup/intl-tools.",
+  "description": "Source-keyed i18n for React: <T>, useT, msg() and the parser-free runtime that formats compiled catalogs, with the build-time tools: the deny-by-default extractor, the elmera-intl CLI, PO catalogs and their compiler, the Vite and Next build plugins, lint and the Vitest catalog check.",
   "keywords": [
     "i18n",
     "intl",
@@ -10,7 +10,12 @@
     "tanstack-start",
     "icu",
     "messageformat",
-    "translation"
+    "translation",
+    "extraction",
+    "po",
+    "gettext",
+    "vite-plugin",
+    "oxlint"
   ],
   "homepage": "https://github.com/elmeragroup/intl/tree/main/packages/intl#readme",
   "bugs": {
@@ -26,10 +31,15 @@
   "sideEffects": false,
   "files": [
     "dist",
+    "tools/bin",
+    "po.d.ts",
     "LICENSE",
     "NOTICE",
     "README.md"
   ],
+  "bin": {
+    "elmera-intl": "./tools/bin/elmera-intl.js"
+  },
   "exports": {
     "./core": {
       "elmera-source": "./src/core.ts",
@@ -70,6 +80,37 @@
       "elmera-source": "./src/effect.ts",
       "types": "./dist/effect.d.ts",
       "import": "./dist/effect.js"
+    },
+    "./vite": {
+      "elmera-source": "./tools/src/vite.ts",
+      "types": "./dist/tools/vite.d.ts",
+      "import": "./dist/tools/vite.js"
+    },
+    "./next/plugin": {
+      "elmera-source": "./tools/src/next.ts",
+      "types": "./dist/tools/next.d.ts",
+      "default": "./dist/tools/next.js"
+    },
+    "./compile": {
+      "elmera-source": "./tools/src/compile.ts",
+      "types": "./dist/tools/compile.d.ts",
+      "import": "./dist/tools/compile.js"
+    },
+    "./po": {
+      "elmera-source": {
+        "types": "./po.d.ts"
+      },
+      "types": "./po.d.ts"
+    },
+    "./oxlint": {
+      "elmera-source": "./tools/src/oxlint.ts",
+      "types": "./dist/tools/oxlint.d.ts",
+      "import": "./dist/tools/oxlint.js"
+    },
+    "./vitest": {
+      "elmera-source": "./tools/src/vitest.ts",
+      "types": "./dist/tools/vitest.d.ts",
+      "import": "./dist/tools/vitest.js"
     },
     "./internal/formatter": {
       "elmera-source": {
@@ -115,7 +156,7 @@
     }
   },
   "scripts": {
-    "bench": "node bench/runtime.ts",
+    "bench": "node bench/runtime.ts && node tools/bench/tools.ts",
     "build": "tsdown",
     "clean": "git clean -xdf .cache .turbo dist node_modules",
     "dev": "tsdown --watch --no-clean",
@@ -126,14 +167,19 @@
     "type-check": "node scripts/type-check.ts"
   },
   "dependencies": {
+    "@jridgewell/trace-mapping": "catalog:",
     "@schummar/icu-type-parser": "catalog:",
-    "intl-messageformat": "catalog:"
+    "intl-messageformat": "catalog:",
+    "oxc-parser": "catalog:",
+    "oxc-transform": "catalog:"
   },
   "peerDependencies": {
     "@tanstack/react-router": "^1.170.0",
     "effect": "^4.1.3",
     "next": "^16.4.0",
-    "react": "^19.0.0"
+    "react": "^19.0.0",
+    "vite": "^8.2.0",
+    "vitest": "^5.0.0"
   },
   "peerDependenciesMeta": {
     "@tanstack/react-router": {
@@ -147,10 +193,19 @@
     },
     "react": {
       "optional": true
+    },
+    "vite": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
     }
   },
   "devDependencies": {
+    "@effect/platform-node-shared": "catalog:",
+    "@effect/vitest": "catalog:",
     "@elmeragroup/typescript-config": "workspace:*",
+    "@oxlint/plugins": "catalog:",
     "@tanstack/react-router": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:react19",
@@ -158,12 +213,14 @@
     "effect": "catalog:",
     "jsdom": "catalog:",
     "next": "catalog:",
+    "oxlint": "catalog:",
     "react": "catalog:react19",
     "react-dom": "catalog:react19",
     "rolldown": "catalog:",
     "tsdown": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   },
   "publishConfig": {

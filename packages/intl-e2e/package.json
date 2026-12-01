@@ -13,7 +13,6 @@
   },
   "devDependencies": {
     "@elmeragroup/intl": "workspace:*",
-    "@elmeragroup/intl-tools": "workspace:*",
     "@elmeragroup/typescript-config": "workspace:*",
     "@mdx-js/loader": "catalog:",
     "@next/mdx": "catalog:",

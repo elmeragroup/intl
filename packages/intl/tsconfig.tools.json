@@ -1,6 +1,7 @@
 {
-  // Declarations come from src only: tsdown's tsgo pass writes a declaration beside any included file outside this
-  // package, and the tests reach the runtime's corpus (`#corpus`).
-  "extends": "./tsconfig.json",
-  "include": ["src"]
+  // The tools' declaration build (tsdown's third config). Here at the package root, so tsdown's declaration pass, which
+  // writes a declaration beside any included file outside its root, writes nothing into the runtime's src: the tools
+  // reach the runtime by its `@elmeragroup/intl/internal/*` specifiers, and the tests' corpus is outside tools/src.
+  "extends": "./tools/tsconfig.json",
+  "include": ["tools/src"]
 }

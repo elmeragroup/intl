@@ -2,7 +2,7 @@
   "name": "@elmeragroup/next-example",
   "version": "0.0.0",
   "private": true,
-  "description": "Example: @elmeragroup/intl and @elmeragroup/intl-tools in a Next.js App Router app on Elmera's Fuse design system, in English, Norwegian Bokm\u00e5l, Swedish and Finnish.",
+  "description": "Example: @elmeragroup/intl in a Next.js App Router app on Elmera's Fuse design system, in English, Norwegian Bokm\u00e5l, Swedish and Finnish.",
   "type": "module",
   "scripts": {
     "build": "elmera-intl check && next build",
@@ -30,7 +30,6 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@elmeragroup/intl-tools": "workspace:*",
     "@elmeragroup/typescript-config": "workspace:*",
     "@playwright/test": "catalog:",
     "@tailwindcss/postcss": "catalog:",

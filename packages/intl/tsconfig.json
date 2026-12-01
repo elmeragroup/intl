@@ -12,12 +12,10 @@
     "noImplicitOverride": true,
     // The elmera-intl lint plugin loads src/message.ts from source by Node's type stripping (the `elmera-source`
     // condition), so the runtime's source is erasable.
-    "erasableSyntaxOnly": true,
-    "paths": {
-      // The tests' catalogs come from intl-tools' compiler (vitest.config.ts aliases it the same way).
-      "#compile": ["../intl-tools/src/compile.ts"]
-    }
+    "erasableSyntaxOnly": true
   },
+  // The tools (tools/) have their own program, tools/tsconfig.json; the runtime's tests and bench import the tools'
+  // compiler from its source, so this program reads that too.
   "include": ["src", "test", "bench", "scripts", "vitest.config.ts", "tsdown.config.ts"],
   "exclude": ["dist", "node_modules"]
 }

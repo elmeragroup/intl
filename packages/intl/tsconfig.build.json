@@ -1,6 +1,7 @@
 {
-  // Declarations come from src only: tsdown's tsgo pass writes a declaration beside any included file outside this
-  // package, and the tests reach intl-tools' compiler (`#compile`).
+  // The runtime's declarations come from src only: tsdown's declaration pass writes a declaration beside any included
+  // file outside it, and the tests reach the tools' compiler (tools/src/compile.ts). The tools' declarations build from
+  // tsconfig.tools.json.
   "extends": "./tsconfig.json",
   "include": ["src"]
 }

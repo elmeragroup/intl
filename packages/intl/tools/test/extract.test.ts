@@ -1,4 +1,4 @@
-import { fixtures } from "#corpus";
+import { fixtures } from "../../test/fixtures.tsx";
 import { IntlMessageFormat } from "intl-messageformat";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -32,7 +32,7 @@ function failure(code: string): string {
 
 describe("fixtures", () => {
   // oxlint-disable-next-line tests/no-source-reading-tests -- the extractor's input is source text: reading the fixture file is the contract under test, cross-checked against the runtime keys in runtime.test.tsx.
-  const source = readFileSync(new URL("../../intl/test/fixtures.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../test/fixtures.tsx", import.meta.url), "utf8");
   const extracted = extractMessages("test/fixtures.tsx", source);
 
   // Unit under test: the extractor on compiled JSX. Oracle: the same hand-written keys the runtime must produce.

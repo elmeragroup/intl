@@ -3,9 +3,9 @@
 // install. This file always exists; the CLI itself runs from the build.
 import { existsSync } from "node:fs";
 
-const cli = new URL("../dist/cli.js", import.meta.url);
+const cli = new URL("../../dist/tools/cli.js", import.meta.url);
 if (!existsSync(cli)) {
-  process.stderr.write("elmera-intl is not built: run `pnpm --filter @elmeragroup/intl-tools build`\n");
+  process.stderr.write("elmera-intl is not built: run `pnpm --filter @elmeragroup/intl build`\n");
   process.exit(2);
 }
 

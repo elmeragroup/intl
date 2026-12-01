@@ -483,7 +483,7 @@ describe("intl() vite plugin", { timeout: 15_000 }, () => {
       import { writeFileSync } from "node:fs";
       import { join } from "node:path";
       import { createLogger, createServer } from "vite";
-      import { intl } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL("../dist/vite.js", import.meta.url))).href)};
+      import { intl } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL("../../dist/tools/vite.js", import.meta.url))).href)};
       const [root, source] = process.argv.slice(1);
       let armed = false;
       const gone = () => {
@@ -505,7 +505,7 @@ describe("intl() vite plugin", { timeout: 15_000 }, () => {
       execPath,
       ["--input-type=module", "--eval", script, project.root, component("New")],
       {
-        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        cwd: fileURLToPath(new URL("../..", import.meta.url)),
         encoding: "utf8",
         ...project.spawnGuard(),
       }
