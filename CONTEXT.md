@@ -5,6 +5,15 @@ and compiles the messages, and a parser-free runtime formats them per locale.
 
 ## Language
 
+**Runtime**:
+The part of `@elmeragroup/intl` that reaches apps' bundles and browsers (`src/`, built to `dist`): `<T>`, `useT`,
+the formatter and the host adapters. It has no ICU parser.
+
+**Tools**:
+The build-time part of the same package (`tools/src/`, built to `dist/tools`): the extractor, the `elmera-intl` CLI,
+the compiler, the build plugins, lint and the Vitest check. They run in Node and never reach a browser.
+_Avoid_: intl-tools (the package they were before they were folded in)
+
 **Source**:
 The English text of a message as written in code, after whitespace collapses and elements become
 positional tags (`<x0>`). With an optional context, it is the message's identity.
@@ -62,19 +71,19 @@ The Effect service `@elmeragroup/intl/effect` exports: its value is the request'
 _Avoid_: Intl (it shadows the global), translator service
 
 **Fixture app**:
-A minimal app per host in `packages/intl-e2e`, built and driven by Playwright to prove the packages
-work as a consumer gets them.
+A minimal app per host in `packages/intl-e2e`, built and driven by Playwright to prove the package
+works as a consumer gets it.
 
 **Example app**:
-An app in `apps/` that shows the recommended setup of both packages, for readers to copy: one per
+An app in `apps/` that shows the recommended setup of the package, for readers to copy: one per
 host, and one for `CurrentIntl` in an Effect HTTP API with no host. Its specs prove it works as it
 runs (Playwright on a host's production build, HTTP requests to the Effect example's process); the
-fixture apps, not the examples, are the packages' test corpus.
+fixture apps, not the examples, are the package's test corpus.
 _Avoid_: demo, sample, playground
 
 **Linked pass / packed pass**:
-The two ways a fixture app consumes the packages: through workspace links, or from `pnpm pack`
-archives installed as real copies, as npm users get them.
+The two ways a fixture app consumes the package: through a workspace link, or from its `pnpm pack`
+archive installed as a real copy, as npm users get it.
 
 **Oracle**:
 The independently defined expectation a test reproduces, such as next-intl's expected output or

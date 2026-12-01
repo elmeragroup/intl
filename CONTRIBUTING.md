@@ -1,7 +1,7 @@
 # Contributing
 
-This workspace holds `@elmeragroup/intl`, Elmera Group's source-keyed i18n for React, and
-`@elmeragroup/intl-tools`, its build-time tools. Before opening a PR, establish where the change
+This workspace holds `@elmeragroup/intl`, Elmera Group's source-keyed i18n for React, with its
+build-time tools. Before opening a PR, establish where the change
 belongs and complete the review and verification below.
 
 These rules apply to every PR, including drafts. A PR into `main` needs no formal approval, but only
@@ -90,18 +90,18 @@ and each row is filled in one of three ways:
 A row is never deleted or left blank. CI runs G1, G2 and G4–G8 on every PR; the PR still records
 them, because the row says what the result means for this change, which CI cannot.
 
-| Gate                        | Required when the change touches                                                                                                         | What it proves                                                                                                                                                                                                                                                                                               |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **G0 Reproduced**           | any behavior fix                                                                                                                         | The problem exists: a failing test or command on the pre-change code, quoted.                                                                                                                                                                                                                                |
-| **G1 Static**               | any code                                                                                                                                 | Format, lint (with `--deny-warnings`) and type-check pass. Type-level contracts are `@ts-expect-error` lines in `test/types.tsx`, so a type check that stops failing fails the gate.                                                                                                                         |
-| **G2 Behavior vs. oracle**  | any code                                                                                                                                 | Every test asserts against an independent oracle (see [AGENTS.md](AGENTS.md#tests)). Each added or changed test names its unit under test and its oracle.                                                                                                                                                    |
-| **G3 Red before green**     | any added or changed test                                                                                                                | The test fails on the pre-change code, or under a deliberate mutation of the owner, for the reason it claims, and passes after. Record the mutation, then restore the source byte for byte.                                                                                                                  |
-| **G4 Conformance ledger**   | message formatting, the formatter, `<T>`, `useT`, `useFormat`                                                                            | next-intl's own tests, ported with their expected output verbatim, still pass. In `packages/intl/test/conformance/README.md`, every source case is counted once, and ported + deliberate difference + excluded equals the case count. A new deliberate difference names next-intl's output and ours.         |
-| **G5 Extraction ↔ runtime** | the extractor, serializer, catalog compiler, PO handling, lint rule                                                                      | The differential corpus extracts and renders the same source, so the extracted key and the key the runtime looks up cannot drift apart. The serializer fuzz formats every short ICU-syntax text back to itself through `IntlMessageFormat`. RuleTester cases cover the lint rule.                            |
-| **G6 Public surface**       | an export, a subpath, `package.json` `exports` or `files`                                                                                | Each package's source (lint, `elmera-workspace/public-surface`) and its built package, resolved by Node through its export map (the public-surface test), expose exactly the surface in its `test/public-surface.json`. A change to either changes both, and the Release section states the semver decision. |
-| **G7 Client bundle**        | any runtime module, or a new import in one                                                                                               | The client entry, bundled for the browser, pulls in no tools module (parser, PO, filesystem) through any chain of imports.                                                                                                                                                                                   |
-| **G8 Fixture apps (e2e)**   | runtime, tools, a host adapter, a build plugin, packaging                                                                                | The Next.js and TanStack Start fixture apps build and pass their Playwright gates twice: on the workspace-linked packages, and on the packed archives installed as real copies, as npm users get them. The linked pass also runs the dev servers and proves a missing PO file fails each build.              |
-| **G9 Cost**                 | the runtime's formatting path, the client formatter, catalog shape, the tools' CLI startup, PO loader compilation and host-entry imports | Per-request translation cost and the client formatter's gzipped size; the tools' CLI cold start, per-file `*.po` compile and entry cold imports. Before and after; explain any regression.                                                                                                                   |
+| Gate                        | Required when the change touches                                                                                                         | What it proves                                                                                                                                                                                                                                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **G0 Reproduced**           | any behavior fix                                                                                                                         | The problem exists: a failing test or command on the pre-change code, quoted.                                                                                                                                                                                                                               |
+| **G1 Static**               | any code                                                                                                                                 | Format, lint (with `--deny-warnings`) and type-check pass. Type-level contracts are `@ts-expect-error` lines in `test/types.tsx`, so a type check that stops failing fails the gate.                                                                                                                        |
+| **G2 Behavior vs. oracle**  | any code                                                                                                                                 | Every test asserts against an independent oracle (see [AGENTS.md](AGENTS.md#tests)). Each added or changed test names its unit under test and its oracle.                                                                                                                                                   |
+| **G3 Red before green**     | any added or changed test                                                                                                                | The test fails on the pre-change code, or under a deliberate mutation of the owner, for the reason it claims, and passes after. Record the mutation, then restore the source byte for byte.                                                                                                                 |
+| **G4 Conformance ledger**   | message formatting, the formatter, `<T>`, `useT`, `useFormat`                                                                            | next-intl's own tests, ported with their expected output verbatim, still pass. In `packages/intl/test/conformance/README.md`, every source case is counted once, and ported + deliberate difference + excluded equals the case count. A new deliberate difference names next-intl's output and ours.        |
+| **G5 Extraction ↔ runtime** | the extractor, serializer, catalog compiler, PO handling, lint rule                                                                      | The differential corpus extracts and renders the same source, so the extracted key and the key the runtime looks up cannot drift apart. The serializer fuzz formats every short ICU-syntax text back to itself through `IntlMessageFormat`. RuleTester cases cover the lint rule.                           |
+| **G6 Public surface**       | an export, a subpath, `package.json` `exports` or `files`                                                                                | The package's source (lint, `elmera-workspace/public-surface`) and its built package, resolved by Node through its export map (the public-surface test), expose exactly the surface in its `test/public-surface.json`. A change to either changes both, and the Release section states the semver decision. |
+| **G7 Client bundle**        | any runtime module, or a new import in one                                                                                               | The client entry, bundled for the browser, pulls in no tools module (parser, PO, filesystem) through any chain of imports.                                                                                                                                                                                  |
+| **G8 Fixture apps (e2e)**   | runtime, tools, a host adapter, a build plugin, packaging                                                                                | The Next.js and TanStack Start fixture apps build and pass their Playwright gates twice: on the workspace-linked packages, and on the packed archives installed as real copies, as npm users get them. The linked pass also runs the dev servers and proves a missing PO file fails each build.             |
+| **G9 Cost**                 | the runtime's formatting path, the client formatter, catalog shape, the tools' CLI startup, PO loader compilation and host-entry imports | Per-request translation cost and the client formatter's gzipped size; the tools' CLI cold start, per-file `*.po` compile and entry cold imports. Before and after; explain any regression.                                                                                                                  |
 
 When a change touches the e2e fixtures themselves, G8 also shows the gate going red: break the
 behavior the new or changed spec guards, run the pass, and quote the failure.
@@ -118,8 +118,8 @@ behavior change without a new test names the gate's reason instead.
 
 ## Declare the release impact
 
-`@elmeragroup/intl` and `@elmeragroup/intl-tools` are the published packages, and they version
-together. Add a changeset with `pnpm changeset` for any change that ships in either. Otherwise apply
+`@elmeragroup/intl` is the published package, its runtime and its tools under one version. Add a
+changeset with `pnpm changeset` for any change that ships in it. Otherwise apply
 the `no-changeset` label and give the reason in the PR. CI's changeset-presence check honours the
 label.
 
@@ -148,10 +148,10 @@ hold that:
   move with one (`@next/mdx` with `next`, `@tanstack/react-start` with the router, `react-dom` with
   `react`, `@effect/platform-node-shared` and `@effect/vitest` with `effect`), with a line on why. No package takes it. **The `floors` job** in `merge.yml` runs
   `scripts/peer-floors.ts`, which puts each floors version in place of its catalog entry, installs,
-  and checks that every package resolved it. The job then runs both packages' unit tests, the effect
+  and checks that every package resolved it. The job then runs the package's unit tests, the effect
   example's unit tests, and the fixture gate, G8 (`pnpm turbo run e2e --filter=@elmeragroup/intl-e2e`:
   the linked and packed passes over the Next and Start fixture apps), on that install. The effect
-  example's suite is there because its Vitest config registers `@elmeragroup/intl-tools/vitest`, so
+  example's suite is there because its Vitest config registers `@elmeragroup/intl/vitest`, so
   Vitest itself loads and calls the public global setup on the floor (the setup's own tests call it
   with a hand-built `{ config: { root } }`). It does not run the example apps' specs (`pnpm test:e2e`
   would), which hold the recommended setup on the catalog's versions, not the floors. Locally, run the script in a scratch worktree: it refuses a checkout with changes, since
@@ -187,14 +187,15 @@ change for anyone on the old floor, so the changeset says so.
 
 ## Releases
 
-A push to `main` runs **Merge**. When its `checks`, `e2e` and `floors` jobs pass, it calls two workflows for
-the checked commit. Pull requests never publish.
+A push to `main` runs **Merge**. When its `checks`, `e2e` and `floors` jobs pass, and the repository
+variable `RELEASE_ENABLED` is `true`, it calls two workflows for the checked commit. Until that variable
+is set, a push publishes nothing and opens no Version Packages PR. Pull requests never publish.
 
 - **Publish Release** (`publish-release.yml`, in the `npm` environment) runs `scripts/release.ts`,
   which picks the channel from the checked commit, in this order:
-  - **stable**: the commit raised the packages' version over `HEAD^` (semver order). Only the merged
+  - **stable**: the commit raised the package's version over `HEAD^` (semver order). Only the merged
     Version Packages PR does that. The job publishes that version and creates the GitHub release
-    `v<version>` at the commit, with links to both packages' changelogs at that tag. It refuses, and
+    `v<version>` at the commit, with a link to the package's changelog at that tag. It refuses, and
     fails the job, in two cases:
     - **Changesets still plan a bump.** The release PR was merged while behind `main`, so its version
       can be too low, such as a patch that contains a breaking change. Nothing is published. The
@@ -208,14 +209,14 @@ the checked commit. Pull requests never publish.
       restored changesets) and add a changeset for the fix. The stable job refuses that commit as
       a stale release, and the Version Packages PR it regenerates releases the next version.
       Until then, merges publish canaries planned from the lowered version. This includes a
-      revert of the first version commit back to `0.0.0`: only the commit that adds the packages,
+      revert of the first version commit back to `0.0.0`: only the commit that adds the package,
       a root commit or one whose parent has neither manifest, skips the comparison.
-  - **canary**: off until the packages are ready
+  - **canary**: off until the package is ready
     ([#4](https://github.com/elmeragroup/intl/issues/4)): the job prepares the canary as below, then
     skips Build and Publish with a notice. When on, it runs when the pending changesets bump the
-    fixed group and the commit is still `main`'s head (`git ls-remote`).
+    package and the commit is still `main`'s head (`git ls-remote`).
     `changeset version --snapshot canary` writes `x.y.z-canary.<UTC datetime>` into the job's
-    checkout (`x.y.z` is the planned version; nothing is committed), and the script checks that both packages carry that one
+    checkout (`x.y.z` is the planned version; nothing is committed), and the script checks that the package carries that
     canary version. A run for a commit that is no longer the head skips with a log line, so a
     delayed run or a rerun cannot move `canary` back to older code; a failed lookup fails the job. A
     changeset of only `none` entries bumps nothing.
@@ -235,9 +236,8 @@ maintainer with write access selects "Approve workflows to run" on the PR after 
 required checks
 ([GitHub docs](https://docs.github.com/en/actions/concepts/security/github_token)).
 
-Both channels upload both packages under the staging dist-tag `pending` first (`@elmeragroup/intl`
-before `@elmeragroup/intl-tools`, which pins its exact version), then move `canary` or `latest` to
-both with `npm dist-tag add`. A channel tag therefore never points at half a pair. `latest` only
+Both channels upload the package under the staging dist-tag `pending` first, then move `canary` or
+`latest` to it with `npm dist-tag add`, so a channel tag never points at an upload that failed. `latest` only
 moves forward: a stable run whose version is not newer than npm's current `latest` leaves it, and a
 stable always displaces a prerelease. `canary` relies on the head check instead, because a canary's
 order is its datetime: after a changeset is reverted, the next canary can plan a lower version and
@@ -257,20 +257,18 @@ token), and `PNPM_CONFIG_PROVENANCE=true` makes every upload carry provenance or
   under a new datetime. Once `main` has moved, a canary rerun skips, so it cannot repair anything; the
   next merge with a pending bump publishes the next canary. A canary version left under `pending` by a
   failed run stays on npm, unused and untagged by any channel.
-- **The two packages' channel tags are split**, because a promotion failed after moving one of them.
+- **A channel tag is behind**, because a promotion failed after the upload.
   `npm dist-tag add` overwrites whatever CI wrote meanwhile, so make the repair exclusive with CI:
   1. `gh workflow disable merge.yml --repo elmeragroup/intl`. Disabling stops new runs but does not
      cancel runs already queued or in progress
      ([disable and enable workflows](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)).
   2. Wait until `gh run list --repo elmeragroup/intl --all --workflow merge.yml --branch main`
      shows no queued or in-progress run (`--all` includes the disabled workflow).
-  3. From a session logged in to npm and to `gh`, with publish rights on both packages, run
+  3. From a session logged in to npm and to `gh`, with publish rights on the package, run
      `node scripts/release.ts promote <version> <canary|latest>`. It refuses while a Merge run on
-     `main` has not completed, checks that both packages have `<version>` on npm, reads both tags
-     and decides for the pair before writing either. A tag moves only forward (`canary` by snapshot
-     datetime, `latest` by semver), and a tag already at `<version>` stays. If the tags differ and
-     one is ahead of `<version>`, it refuses and names the version that aligns both, when both
-     packages have it. npm may prompt for a one-time password.
+     `main` has not completed, checks that the package has `<version>` on npm, and reads the tags
+     before writing. A tag moves only forward (`canary` by snapshot
+     datetime, `latest` by semver), and a tag already at `<version>` stays. If a tag is ahead of `<version>`, it refuses. npm may prompt for a one-time password.
   4. `gh workflow enable merge.yml --repo elmeragroup/intl`. Never merge, or bypass branch
      protection, while it is disabled: the required checks cannot report, so PRs cannot merge
      ([step 3](#repository-setup)). A push that landed anyway gets no run, and dispatching
@@ -312,12 +310,12 @@ Done once by an owner. No npm token is stored anywhere.
    A Version Packages PR made stale by a new commit on `main` cannot merge until the Version Packages
    job regenerates it from `main` (the pinned `changesets/action` resets `changeset-release/main` to
    the pushed commit and reruns `pnpm release:version`). The stable job's refusal stays as the backstop.
-4. **Create both package names from a maintainer session.** npm can add a trusted publisher only to
+4. **Create the package name from a maintainer session.** npm can add a trusted publisher only to
    a package that exists ([`npm trust`](https://docs.npmjs.com/cli/v11/commands/npm-trust): "Package
    must exist"), and staged publishing can create a new package from a local session
    ([changelog](https://github.blog/changelog/2026-10-02-npm-staged-publishing-now-supports-creating-new-packages/)).
-   Logged in to npm (npm 11.15.0 or later), run `pnpm build`, then in `packages/intl` and in
-   `packages/intl-tools` run `pnpm pack` and `npm stage publish <tarball>` (`npm stage publish
+   Logged in to npm (npm 11.15.0 or later), run `pnpm build`, then in `packages/intl`
+   run `pnpm pack` and `npm stage publish <tarball>` (`npm stage publish
    [<package-spec>]` "has parity with `npm publish`", which takes a tarball; the manifest's
    `publishConfig.access` makes it public). npm creates the name with a public placeholder version
    `0.0.0-stage`; the staged `0.0.0` stays private until a maintainer approves it
@@ -325,29 +323,30 @@ Done once by an owner. No npm token is stored anywhere.
    docs say a reject "removes the selected staged versions without publishing them" but not whether
    the placeholder, and with it the package, survives.
 
-   Then run `npm view @elmeragroup/intl dist-tags` and the same for `@elmeragroup/intl-tools`. npm
+   Then run `npm view @elmeragroup/intl dist-tags`. npm
    gives `latest` to a package's first upload whatever its `--tag`, and `latest` cannot be deleted
    ([npm/cli#8490](https://github.com/npm/cli/issues/8490);
    [`npm dist-tag`](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag): "Publishing a package sets
    the latest tag to the published version unless the --tag option is used"). npm's docs do not say
-   whether the placeholder takes it. If both print `latest: 0.0.0-stage`, the names are seeded and
-   the first canary cannot take `latest`. If not, the first canary takes `latest` on its package's
+   whether the placeholder takes it. If it prints `latest: 0.0.0-stage`, the name is seeded and
+   the first canary cannot take `latest`. If not, the first canary takes `latest` on the package's
    first upload. The canary job then fails once with `canary-took-latest` after publishing and tagging
-   both packages; plain installs get that canary until the first stable release, which always
+   it; plain installs get that canary until the first stable release, which always
    displaces a prerelease `latest`. No action is needed beyond releasing the first stable.
 
-5. On npmjs.com, add a trusted publisher to `@elmeragroup/intl` and to `@elmeragroup/intl-tools`:
+5. On npmjs.com, add a trusted publisher to `@elmeragroup/intl`:
    repository `elmeragroup/intl`, workflow `merge.yml`, environment `npm`, with **Allow npm publish**
    and **Allow npm dist-tag** checked (dist-tag is off by default;
    [trusted publishers](https://docs.npmjs.com/trusted-publishers)). For a `workflow_call`, npm
    validates the calling workflow's filename, so the entry names `merge.yml`, not
    `publish-release.yml`. An entry that has not completed a publish within 2 days of its creation
-   expires; delete it and create a new one, so add each entry shortly before the merge that publishes.
-6. Set each package's publishing access to "Require two-factor authentication and disallow bypass
+   expires; delete it and create a new one, so add the entry shortly before the merge that publishes.
+6. Set the package's publishing access to "Require two-factor authentication and disallow bypass
    2fa tokens", which stops every npm token from publishing and leaves trusted publishing working.
-7. Merge the first changeset. Its canary is the first OIDC publish.
-8. Reject both staged `0.0.0` versions (`npm stage reject <stage-id>`, with 2FA; `npm stage list`
-   shows the ids). The packages now hold real versions, so the reject cannot remove them.
+7. Set the repository variable `RELEASE_ENABLED` to `true` (Settings, Secrets and variables, Actions,
+   Variables), then merge the first changeset. Its canary is the first OIDC publish.
+8. Reject the staged `0.0.0` version (`npm stage reject <stage-id>`, with 2FA; `npm stage list`
+   shows the ids). The package now holds real versions, so the reject cannot remove it.
 
 If npm refuses to create a name through staging, the fallback is a short-lived granular access token:
 store it as an `npm` **environment** secret (not a repository secret), give it "Bypass two-factor

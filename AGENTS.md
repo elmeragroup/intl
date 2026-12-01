@@ -1,24 +1,26 @@
 # Working in this repository
 
-This pnpm workspace holds `@elmeragroup/intl`, a source-keyed i18n runtime for React, and
-`@elmeragroup/intl-tools`, its build-time tools, with example apps in `apps/`: one per host, and one for
+This pnpm workspace holds `@elmeragroup/intl`, a source-keyed i18n runtime for React together with its
+build-time tools, with example apps in `apps/`: one per host, and one for
 `/effect` on its own, beside the docs site. Read the root [README](README.md),
 [CONTEXT.md](CONTEXT.md) for the domain language, and the affected package's README before changing
 behavior.
 
 ## Package responsibilities
 
-- `packages/intl` is the runtime: `<T>`, `useT`, `msg()`, `useFormat()` and the parser-free
-  formatter that reads compiled catalogs, with one subpath per host (`/core`, `/react`, `/server`,
-  `/next`, `/next/server`, `/start`) and `/effect`, the `CurrentIntl` service for Effect programs (its optional
-  peer `effect` reaches no other subpath). Public.
-- `packages/intl-tools` is everything that runs at build time: the deny-by-default extractor, the
-  `elmera-intl` CLI, PO catalogs and their compiler and loaders, the Vite and Next build plugins,
-  the `elmera-intl/extractable` lint rule and the Vitest catalog check. Public.
+- `packages/intl` is the one published package, in two source trees built apart. Public.
+  - `src` is the runtime: `<T>`, `useT`, `msg()`, `useFormat()` and the parser-free formatter that reads
+    compiled catalogs, with one subpath per host (`/core`, `/react`, `/server`, `/next`, `/next/server`,
+    `/start`) and `/effect`, the `CurrentIntl` service for Effect programs (its optional peer `effect` reaches
+    no other subpath). Built to `dist` for any ES2022 engine.
+  - `tools/src` is everything that runs at build time: the deny-by-default extractor, the `elmera-intl`
+    CLI, PO catalogs and their compiler and loaders, the Vite and Next build plugins, the
+    `elmera-intl/extractable` lint rule and the Vitest catalog check (`/vite`, `/next/plugin`, `/compile`,
+    `/po`, `/oxlint`, `/vitest` and the bin). Built to `dist/tools` for Node, with `effect` bundled.
 - `packages/intl-e2e` holds the Next.js and TanStack Start fixture apps and their Playwright gates.
   Private; nothing depends on it, so its framework dependencies stay out of consumers' installs.
 - `apps/next-example` (Next.js App Router) and `apps/start-example` (TanStack Start) are the example
-  apps: the recommended setup of both packages on each host, each with its own Playwright specs
+  apps: the recommended setup of the package on each host, each with its own Playwright specs
   against its production build and its own Vitest unit tests. Both are the same customer portal on
   Elmera's Fuse design system, in English, Norwegian Bokmål, Swedish and Finnish. Neither uses Effect.
 - `apps/effect-example` is the example app for `/effect` on its own: an Effect 4 HTTP API on Node, with
@@ -27,7 +29,7 @@ behavior.
 - `apps/docs` is the documentation site: Next.js App Router on Fuse, docs pages as MDX routes listed in
   `src/lib/pages.ts`, Open Graph images on `DOCS_ORIGIN`, served as a standalone container (its `Dockerfile`)
   and deployed per PR to Azure Container Apps by `.github/workflows/preview.yml`. English only; it uses
-  neither package yet. Private, with Playwright specs against its standalone build and Vitest unit tests.
+  the package not yet. Private, with Playwright specs against its standalone build and Vitest unit tests.
 - `tooling/typescript` contains the shared TypeScript configuration.
 - `tooling/lint` holds this workspace's own contracts as lint: the `elmera-workspace` oxlint plugin
   and the manifest test for what lives in JSON and YAML. Private.
@@ -36,12 +38,13 @@ behavior.
   `version-packages.yml`, and by maintainers for `promote`), and the peer floors install
   (`scripts/peer-floors.ts`, run by `merge.yml`'s `floors` job).
 
-Keep the dependency direction `intl-e2e` → `intl-tools` → `intl`
-(`elmera-workspace/import-boundaries`). The example apps consume `intl` and `intl-tools` from the
+Keep the dependency direction `intl-e2e` → `intl`, and inside `intl` the tools → the runtime: the runtime's
+`src` never imports `tools/` or a tools subpath, and `tools/src` reaches the runtime only by the package's own
+specifiers, never a relative path (`elmera-workspace/import-boundaries`). The example apps consume `intl` from the
 workspace as any app does, and they and the docs site are leaves: no package declares one (the manifest test), and no file
 outside an app imports one (`elmera-workspace/import-boundaries`). The tools reach the runtime's serializer, catalog codec and
 formatter through its `/internal/*` subpaths, and the Next build plugin aliases `/internal/request-module`, which
-`/server` reaches only through `/internal/request-config`'s `react-server` condition, to the app's request module. Both published packages are self-contained: they import
+`/server` reaches only through `/internal/request-config`'s `react-server` condition, to the app's request module. The published package is self-contained: it imports
 no other `@elmeragroup` package, so a consumer installs nothing else of ours.
 
 ## Setup and checks
@@ -68,7 +71,7 @@ Run commands from the repository root unless stated otherwise.
 ```sh
 pnpm install --frozen-lockfile
 pnpm ci:checks     # format, lint, type-check and every package's tests (CI's checks job)
-pnpm test:e2e      # fixture apps on linked, then packed, packages, the example apps and the docs (CI's e2e job)
+pnpm test:e2e      # fixture apps on the linked, then the packed, package, the example apps and the docs (CI's e2e job)
 ```
 
 While iterating:
@@ -131,15 +134,15 @@ Each kind of test lives with its owner:
 - Runtime behavior: `packages/intl/test/*.test.{ts,tsx}`.
 - next-intl conformance: `packages/intl/test/conformance/`, with its ledger in that directory's
   README. Port a case with its expected output verbatim; count every source case once.
-- Type-level contracts: `packages/intl/test/types.tsx` and `packages/intl-tools/test/types.ts`,
+- Type-level contracts: `packages/intl/test/types.tsx` and `packages/intl/tools/test/types.ts`,
   `@ts-expect-error` lines that the type-check runs and never executes.
 - Tools behavior, the extraction ↔ runtime differential corpus, the serializer fuzz and the lint
-  rule's RuleTester cases: `packages/intl-tools/test/`.
+  rule's RuleTester cases: `packages/intl/tools/test/`.
 - The workspace's own lint rules (RuleTester cases) and manifest checks: `tooling/lint/test/`.
-- Public surface and client bundle boundary: each package's `public-surface.test.ts` and
-  `packages/intl/test/bundle-boundary.test.ts`, against the built packages.
+- Public surface and client bundle boundary: `packages/intl/test/public-surface.test.ts` and
+  `packages/intl/test/bundle-boundary.test.ts`, against the built package.
 - Host integration as consumers get it: `packages/intl-e2e`, whose script builds each fixture app on
-  the linked packages, then on `pnpm pack` archives installed as real copies, and runs the
+  the linked package, then on its `pnpm pack` archive installed as a real copy, and runs the
   Playwright specs in `tests/` against each build. A new host adapter or build plugin adds a
   fixture app there.
 - The recommended setup on each host: `apps/<name>/tests`, Playwright specs against the example
@@ -150,27 +153,30 @@ Each kind of test lives with its owner:
 
 ## Public behavior and releases
 
-The two public packages version together, as one `fixed` group in `.changeset/config.json`, and
-publish to npm from `main` through trusted publishing: canaries of pending changesets (off until the packages are ready, #4), and stable
-versions through the Version Packages PR ([CONTRIBUTING.md](CONTRIBUTING.md#releases)). Each ships
+The public package publishes to npm from `main` through trusted publishing, once the `RELEASE_ENABLED`
+repository variable is `true`: canaries of pending changesets (off until the package is ready, #4), and stable
+versions through the Version Packages PR ([CONTRIBUTING.md](CONTRIBUTING.md#releases)). It ships
 its `LICENSE` and a `NOTICE` with the licenses of the third-party code in its `dist`, declarations
-included: the runtime's covers next-intl's relative-time rules and intl-messageformat and its
-`@formatjs` dependencies bundled into the formatter; the tools' covers the `@oxlint/plugins`,
-`type-fest` and `@types/json-schema` declarations inlined into `dist/oxlint.d.ts`, and po-parser, whose
-PO reader and writer its codec ports (`test/po-conformance/LICENSE-po-parser` beside the ported tests). Code copied or
+included: for the runtime, next-intl's relative-time rules and intl-messageformat and its
+`@formatjs` dependencies bundled into the formatter; for the tools, `effect` and `@effect/platform-node-shared`
+bundled into `dist/tools`, the `@oxlint/plugins`, `type-fest` and `@types/json-schema` declarations inlined into
+`dist/tools/oxlint.d.ts`, and po-parser, whose PO reader and writer its codec ports
+(`tools/test/po-conformance/LICENSE-po-parser` beside the ported tests). Code copied or
 bundled from another project gets an entry there (check the `//#region` paths in `dist` after a
 dependency or bundling change), or beside the files when only tests carry it
-(`test/conformance/LICENSE-next-intl`). Every runtime export is listed in its package's
-`test/public-surface.json`, which lint checks against `src` and the public-surface test against the
+(`test/conformance/LICENSE-next-intl`). Every runtime export, the tools' included, is listed in
+`test/public-surface.json`, which lint checks against `src` and `tools/src` and the public-surface test against the
 built package; change both together. `/internal/*` exists for the tools and the build plugins, and
 carries no semver promise.
 
-Bundle with tsdown and emit declarations from `src` only. Keep runtime dependencies pinned and few:
+Bundle with tsdown and emit each tree's declarations from that tree only (`tsconfig.build.json`, `tsconfig.tools.json`). Keep runtime dependencies pinned and few:
 the browser-facing runtime ships no ICU parser, and G7 proves it.
 
 ## Adding a package
 
-The workspace grows by package, not by folders inside one. A new workspace package:
+The workspace grows by package, not by folders inside one, with one exception: what ships to the same
+consumers in one install (the runtime and its build-time tools) is one published package, its parts in source trees
+of their own that lint holds apart (`src` and `tools/src`). A new workspace package:
 
 1. Lives in `packages/<name>` (a library or test harness), `tooling/<name>` (workspace tooling) or
    `apps/<name>` (a private app, an example or the docs site, which nothing depends on), with a kebab-case directory and
@@ -185,8 +191,8 @@ The workspace grows by package, not by folders inside one. A new workspace packa
    `minimumReleaseAge`.
 5. Maps every `exports` subpath to its source under the `elmera-source` condition, listed first.
 6. If published: has `"sideEffects": false`, `types` first after the source condition, a `files`
-   allowlist, a README, a `test/public-surface.json` and the test that reads it, a place in the
-   changeset `fixed` group, and coverage in the e2e packed pass. The manifest test checks these.
+   allowlist, a README, a `test/public-surface.json` and the test that reads it, and coverage in the e2e packed
+   pass. The manifest test checks these.
 7. Gets a line under [Package responsibilities](#package-responsibilities) and in the README.
 
 ## Task references
