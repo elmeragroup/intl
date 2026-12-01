@@ -59,6 +59,59 @@ it("partitions the export map into runtime, tools and type-only subpaths", () =>
   expect(partition.toSorted()).toEqual(Object.keys(manifest.exports).toSorted());
 });
 
+type ExportTarget = string | { readonly [condition: string]: ExportTarget };
+
+// Every target a subpath resolves to under a consumer's conditions, with its condition path (`react-server.import`),
+// nested conditions included; the workspace's `elmera-source` branch is skipped, since no consumer enables it.
+function consumerTargets(
+  target: ExportTarget,
+  path = ""
+): ReadonlyArray<{ condition: string; file: string }> {
+  if (typeof target === "string") {
+    return [{ condition: path, file: target }];
+  }
+
+  return Object.entries(target).flatMap(([condition, value]) =>
+    condition === "elmera-source"
+      ? []
+      : consumerTargets(value, path === "" ? condition : `${path}.${condition}`)
+  );
+}
+
+const EXPORTS: Readonly<Record<string, ExportTarget>> = manifest.exports;
+const targetsOf = (subpath: string) => consumerTargets(EXPORTS[subpath] ?? {});
+const inToolsDist = (file: string) => file.startsWith("./dist/tools/");
+const isDeclaration = (file: string) => file.endsWith(".d.ts");
+
+// Unit under test: the export map's targets, per part of the partition. Oracle: what each part is: the runtime's
+// subpaths resolve outside dist/tools, so no runtime specifier loads a tools build; the tools' resolve inside it; and
+// `./po` names declarations only, under `types` alone, so no condition makes it a module that runs.
+it("resolves each part of the partition to its own targets", () => {
+  expect({
+    runtimeInTools: RUNTIME_SUBPATHS.flatMap((subpath) =>
+      targetsOf(subpath)
+        .filter(({ file }) => inToolsDist(file))
+        .map(({ condition, file }) => `${subpath} ${condition} ${file}`)
+    ),
+    toolsOutside: TOOLS_SUBPATHS.flatMap((subpath) =>
+      targetsOf(subpath)
+        .filter(({ file }) => !inToolsDist(file))
+        .map(({ condition, file }) => `${subpath} ${condition} ${file}`)
+    ),
+    typeOnlyRunnable: TYPE_ONLY_SUBPATHS.flatMap((subpath) =>
+      targetsOf(subpath)
+        .filter(({ condition, file }) => condition !== "types" || !isDeclaration(file))
+        .map(({ condition, file }) => `${subpath} ${condition} ${file}`)
+    ),
+  }).toEqual({ runtimeInTools: [], toolsOutside: [], typeOnlyRunnable: [] });
+  // Every part has targets, so the empty lists above are not empty because nothing was read.
+  expect(
+    [...RUNTIME_SUBPATHS, ...TOOLS_SUBPATHS, ...TYPE_ONLY_SUBPATHS].filter(
+      (subpath) => targetsOf(subpath).length === 0
+    )
+  ).toEqual([]);
+});
+
 it("keeps parsers, PO and Node built-ins out of the browser bundle of /react", async () => {
   const bundle = await rolldown({
     input: fileURLToPath(new URL("../src/react.tsx", import.meta.url)),
@@ -159,6 +212,9 @@ async function reach(subpath: string, condition: Condition) {
     // up here.
     files: output.flatMap((file) => (file.type === "chunk" ? file.moduleIds : [])),
     external: new Set(externalImports(output)),
+    // The emitted code of every chunk, as an app's bundler would take it in: a parser inlined into a built module shows
+    // up here, where no import names it.
+    code: output.map((file) => (file.type === "chunk" ? file.code : "")).join("\n"),
     specifiers,
   };
 }
@@ -254,18 +310,26 @@ it("sees dist/tools and the tools' dependencies in the graph of /vite", async ()
   expect([...external].some((id) => TOOLS_DEPENDENCIES.some((pattern) => pattern.test(id)))).toBe(true);
 });
 
-// Unit under test: each runtime subpath's import graph under each consumer condition set, as above. Oracle: the tools
-// stay out of what reaches apps' bundles and browsers: no module of dist/tools, none of the tools' own dependencies (oxc,
-// the source map reader, Node's built-ins), and no ICU parser package, whose parser-free build the formatter bundles.
+// The subpath the contract lets hold intl-messageformat's code: the runtime's one formatter, built without the parser
+// (the bundling test above holds its build to no parser either).
+const FORMATTER_SUBPATH = "./internal/formatter";
+
+// Unit under test: each runtime subpath's import graph under each consumer condition set, as above, and the code it
+// emits. Oracle: the tools stay out of what reaches apps' bundles and browsers: no module of dist/tools, none of the
+// tools' own dependencies (oxc, the source map reader, Node's built-ins), no ICU parser package imported, whose
+// parser-free build the formatter bundles, and none of the parser's error codes in the emitted code, so a parser inlined
+// into a built module fails as an imported one does.
 it.each(SUBPATHS.flatMap((subpath) => CONDITION_KEYS.map((condition) => [subpath, condition] as const)))(
   "%s under %s reaches no tools build, tools dependency or ICU parser",
   (subpath, condition) => {
-    const { files, external } = reachOf(subpath, condition);
+    const { files, external, code } = reachOf(subpath, condition);
 
     expect({
       tools: files.filter((file) => file.startsWith(TOOLS_DIST)),
       dependencies: [...external].filter((id) => TOOLS_DEPENDENCIES.some((pattern) => pattern.test(id))),
       parser: [...external].filter((id) => ICU_PARSER.test(id)),
-    }).toEqual({ tools: [], dependencies: [], parser: [] });
+      parserCode:
+        subpath === FORMATTER_SUBPATH ? [] : PARSER_ERROR_CODES.filter((codeName) => code.includes(codeName)),
+    }).toEqual({ tools: [], dependencies: [], parser: [], parserCode: [] });
   }
 );
