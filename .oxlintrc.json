@@ -432,6 +432,14 @@
         ]
       }
     },
+    // The bundle-boundary test's JSON boundary: it walks the package's export map, whose targets are a string or a
+    // condition object at any depth, so typeof is how a target is told from a condition.
+    {
+      "files": ["packages/intl/test/bundle-boundary.test.ts"],
+      "rules": {
+        "anti-slop/no-runtime-typeof": "off"
+      }
+    },
     // The release script's JSON boundary: package.json and `changeset status` output are read here, with no schema
     // library in the workspace scripts, so typeof is how their fields are checked before use.
     {
