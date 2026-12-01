@@ -80,14 +80,23 @@ export function smokeCheckArchive(tarball: string, workspace: SmokeWorkspace): v
 
   try {
     install(tarball, consumer, workspace);
-    const installed = join(consumer, "node_modules", PACKAGE_NAME);
-    checkTargets(installed);
+    passed("install");
+    checkTargets(join(consumer, "node_modules", PACKAGE_NAME));
+    passed("exports");
     checkNextPlugin(consumer);
+    passed("next-plugin");
     checkBin(consumer);
+    passed("bin");
     checkPoTypes(consumer, workspace);
+    passed("po-types");
   } finally {
     rmSync(consumer, { recursive: true, force: true });
   }
+}
+
+/** A line in the publish log for each check that passed. */
+function passed(check: SmokeCheckFailed["check"]): void {
+  process.stderr.write(`release smoke check ${check}: passed\n`);
 }
 
 /** Runs a command, its output in the log; a non-zero exit is the given check's failure. */
@@ -98,7 +107,14 @@ function run(
   cwd: string
 ): string {
   try {
-    return execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+    const output = execFileSync(command, args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    process.stderr.write(output);
+
+    return output;
   } catch (cause) {
     throw new SmokeCheckFailed(check, `${[command, ...args].join(" ")} failed`, cause);
   }
