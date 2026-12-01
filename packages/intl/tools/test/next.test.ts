@@ -808,7 +808,7 @@ it.each([
     config: {
       turbopack: {
         resolveAlias: {
-          "@elmeragroup/intl-tools/*": "./vendor/tools/*",
+          "@elmeragroup/intl-legacy/*": "./vendor/tools/*",
           "@elmeragroup/intl/internal/request.*": "./x",
         },
       },
@@ -816,7 +816,7 @@ it.each([
     options: { request: "intl/request.ts" },
     modules: [],
     aliases: {
-      "@elmeragroup/intl-tools/*": "./vendor/tools/*",
+      "@elmeragroup/intl-legacy/*": "./vendor/tools/*",
       "@elmeragroup/intl/internal/request.*": "./x",
       [REQUEST_MODULE]: "./intl/request.ts",
     },

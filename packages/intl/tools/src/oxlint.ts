@@ -1,4 +1,4 @@
-// `@elmeragroup/intl-tools/oxlint`: editor feedback for the extraction contract. The rule runs the extractor itself, so
+// `@elmeragroup/intl/oxlint`: editor feedback for the extraction contract. The rule runs the extractor itself, so
 // lint and `elmera-intl extract` cannot disagree. This module's import graph uses `.ts` specifiers and erasable
 // syntax only, so oxlint can load it from source by Node's type stripping. Its `@elmeragroup/intl/internal/message` import
 // resolves to the runtime's dist, so `@elmeragroup/intl` is built first.
@@ -48,7 +48,7 @@ const extractable: Rule = {
 
 /**
  * The `elmera-intl` oxlint plugin. Load it from `.oxlintrc.json` (`jsPlugins: [{ "name": "elmera-intl", "specifier":
- * "@elmeragroup/intl-tools/oxlint" }]`) and enable `elmera-intl/extractable`.
+ * "@elmeragroup/intl/oxlint" }]`) and enable `elmera-intl/extractable`.
  */
 const plugin: Plugin = {
   meta: { name: "elmera-intl" },

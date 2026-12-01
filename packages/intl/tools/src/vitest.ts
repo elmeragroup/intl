@@ -1,8 +1,8 @@
-// Vitest global setup for apps: `globalSetup: ["@elmeragroup/intl-tools/vitest"]` fails the run when the app's catalogs have
+// Vitest global setup for apps: `globalSetup: ["@elmeragroup/intl/vitest"]` fails the run when the app's catalogs have
 // problems. It runs the built CLI's check in-process in the vitest project root (vitest passes the project to a global
 // setup), so `vitest --root apps/x` from anywhere checks that app; turbo builds this package (`^build`) before app
-// tests. Unbuilt, vitest stops before any test with "Failed to load url @elmeragroup/intl-tools/vitest": run
-// `pnpm --filter @elmeragroup/intl-tools build`.
+// tests. Unbuilt, vitest stops before any test with "Failed to load url @elmeragroup/intl/vitest": run
+// `pnpm --filter @elmeragroup/intl build`.
 import { resolve } from "node:path";
 import process from "node:process";
 

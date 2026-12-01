@@ -1,9 +1,9 @@
-import { fixtures } from "../../test/fixtures.tsx";
 import { IntlMessageFormat } from "intl-messageformat";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import manifest from "../../package.json" with { type: "json" };
+import { fixtures } from "../../test/fixtures.tsx";
 import { TOOLS_SUBPATHS } from "../src/bindings";
 import { extractMessages } from "../src/extract";
 import {
@@ -35,7 +35,9 @@ describe("the package's build-time subpaths", () => {
   // Control: the runtime subpath the client `useT` is imported from by a host's own modules is still the package.
   it("leave internal/react-client the runtime's", () => {
     expect(
-      keys(`import { useT } from "${PKG}/internal/react-client";\nexport function A() { const t = useT(); return t("Client"); }`)
+      keys(
+        `import { useT } from "${PKG}/internal/react-client";\nexport function A() { const t = useT(); return t("Client"); }`
+      )
     ).toEqual(["Client"]);
   });
 });

@@ -1,4 +1,4 @@
-// The compiled catalog: what `compileCatalog` (intl-tools) emits and the runtime reads with no ICU parser. Entries are
+// The compiled catalog: what `compileCatalog` (the tools' `/compile`) emits and the runtime reads with no ICU parser. Entries are
 // keyed by `hashKey(keyOf(source, context))`; each value is the parser's AST as compact tuples, literals as plain
 // strings. The IR exists only in generated output, never in a committed file, so `CATALOG_VERSION` can change freely.
 import type { MessageFormatElement } from "./icu";
@@ -52,7 +52,7 @@ export type IrNodes = string | ReadonlyArray<IrNode>;
 declare const COMPILED: unique symbol;
 
 /**
- * A locale's compiled catalog. Only `compileCatalog` from `@elmeragroup/intl-tools` makes one (through a `*.po` import,
+ * A locale's compiled catalog. Only `compileCatalog` from `@elmeragroup/intl/compile` makes one (through a `*.po` import,
  * `loadCatalog` or `compileCatalog` itself), so a raw PO or a JSON object of translations cannot be passed where a
  * catalog is expected. Plain JSON at runtime: the brand is type-only, so the catalog crosses Flight and loader data.
  */

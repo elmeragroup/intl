@@ -1,5 +1,5 @@
 // The runtime's ICU pipeline: prepare a compiled catalog's AST and format it. It never parses: the formatter it imports
-// is intl-messageformat built without its parser (tsdown.config.ts), and the only parser is intl-tools' compiler.
+// is intl-messageformat built without its parser (tsdown.config.ts), and the only parser is the tools' compiler.
 // Caches are process-wide: a message formatter per compiled message, locale, zone and formats, an `Intl` formatter per
 // locale and options.
 import type {

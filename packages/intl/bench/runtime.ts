@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { rolldown } from "rolldown";
 
-import type * as Compile from "../tools/src/compile.ts";
-
 import type { MessageValue } from "@elmeragroup/intl/core";
 import { createIntl, negotiateLocale } from "@elmeragroup/intl/core";
+
+import type * as Compile from "../tools/src/compile.ts";
 
 const MESSAGES = 200;
 const WARM_UP = 20;
