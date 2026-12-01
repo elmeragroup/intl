@@ -26,7 +26,15 @@ import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
 import { stringLiteral } from "../ast.ts";
-import { E2E, isApp, isPublishedSource, packageOf, pathInPackage, RUNTIME, sourceTreeOf } from "../workspace.ts";
+import {
+  E2E,
+  isApp,
+  isPublishedSource,
+  packageOf,
+  pathInPackage,
+  RUNTIME,
+  sourceTreeOf,
+} from "../workspace.ts";
 
 // The optional peer, and the one runtime module that may import it.
 const EFFECT = "effect";
@@ -47,7 +55,10 @@ function packageName(specifier: string): string {
 export const importBoundaries: Rule = {
   meta: {
     type: "problem",
-    docs: { description: "Imports follow the dependency direction intl-e2e → intl, and tools → runtime inside intl." },
+    docs: {
+      description:
+        "Imports follow the dependency direction intl-e2e → intl, and tools → runtime inside intl.",
+    },
     messages: {
       e2e: "Nothing imports @elmeragroup/intl-e2e: it is the private test harness, and nothing depends on it.",
       app: "`{{specifier}}` reaches into the app {{app}}: nothing outside an app imports it. Copy the code, or move what is shared into @elmeragroup/intl.",
@@ -117,7 +128,11 @@ export const importBoundaries: Rule = {
         }
 
         if (shipped && !`${target}/`.startsWith(`${treeRoot}/`)) {
-          context.report({ node: source, messageId: "outside", data: { ...data, tree: tree?.directory ?? "" } });
+          context.report({
+            node: source,
+            messageId: "outside",
+            data: { ...data, tree: tree?.directory ?? "" },
+          });
         }
 
         return;
@@ -126,7 +141,11 @@ export const importBoundaries: Rule = {
       // An alias a config maps (`#name`): shipped code may not use one, since its dist would not resolve it.
       if (specifier.startsWith("#")) {
         if (shipped) {
-          context.report({ node: source, messageId: "outside", data: { ...data, tree: tree?.directory ?? "" } });
+          context.report({
+            node: source,
+            messageId: "outside",
+            data: { ...data, tree: tree?.directory ?? "" },
+          });
         }
 
         return;

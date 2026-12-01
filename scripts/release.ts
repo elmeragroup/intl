@@ -34,9 +34,7 @@ import { dirname, resolve } from "node:path";
 import process from "node:process";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const PACKAGES = [
-  { name: "@elmeragroup/intl", directory: "packages/intl" },
-] as const;
+const PACKAGES = [{ name: "@elmeragroup/intl", directory: "packages/intl" }] as const;
 const STATUS_FILE = ".artifacts/release/status.json";
 /** The dist-tag both packages publish under before either channel tag moves. */
 const STAGING_TAG = "pending";

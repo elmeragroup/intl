@@ -31,7 +31,12 @@ createTester().run("public-surface", publicSurface, {
     {
       code: `export function compileCatalog() {}\nexport function loadCatalog() {}`,
       filename: fixture("runtime/tools/src/compile.ts"),
-      errors: [{ messageId: "extra", data: { name: "loadCatalog", subpath: "./compile", file: "test/public-surface.json" } }],
+      errors: [
+        {
+          messageId: "extra",
+          data: { name: "loadCatalog", subpath: "./compile", file: "test/public-surface.json" },
+        },
+      ],
     },
     {
       code: `export { createIntl, msg, keyOf } from "./intl";`,

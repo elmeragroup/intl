@@ -134,7 +134,9 @@ function tempDir(prefix: string): string {
 // the workspace does not read: each consumer's install keeps it, so it resolves no release younger than the workspace
 // would.
 function minimumReleaseAge(): string {
-  const age = /^minimumReleaseAge: (\d+)$/mu.exec(readFileSync(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8"))?.[1];
+  const age = /^minimumReleaseAge: (\d+)$/mu.exec(
+    readFileSync(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8")
+  )?.[1];
 
   if (age === undefined) {
     process.stderr.write("pnpm-workspace.yaml sets no minimumReleaseAge\n");
@@ -146,7 +148,9 @@ function minimumReleaseAge(): string {
 
 // The `effect` version the catalog pins, which the consumer installs beside the package as an app on `/effect` does.
 function catalogEffect(): string {
-  const version = /^ {2}effect: (\S+)$/mu.exec(readFileSync(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8"))?.[1];
+  const version = /^ {2}effect: (\S+)$/mu.exec(
+    readFileSync(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8")
+  )?.[1];
 
   if (version === undefined) {
     process.stderr.write("pnpm-workspace.yaml's catalog pins no effect\n");
@@ -185,7 +189,10 @@ function installEffectConsumer(tarball: string): string {
   copyFileSync(join(effectConsumer, "nb.po"), join(dir, "nb.po"));
   writeFileSync(join(dir, "package.json"), `${JSON.stringify({ private: true, type: "module" })}\n`);
   writeFileSync(join(dir, "pnpm-workspace.yaml"), `minimumReleaseAge: ${minimumReleaseAge()}\n`);
-  const age = execFileSync("pnpm", ["config", "get", "minimumReleaseAge"], { cwd: dir, encoding: "utf8" }).trim();
+  const age = execFileSync("pnpm", ["config", "get", "minimumReleaseAge"], {
+    cwd: dir,
+    encoding: "utf8",
+  }).trim();
 
   if (age !== minimumReleaseAge()) {
     process.stderr.write(`effect consumer: pnpm reads minimumReleaseAge ${age} in ${dir}\n`);
@@ -294,7 +301,7 @@ function assertToolsDeclarations(tarball: string): void {
       'import type { Plugin } from "vite";',
       "",
       'const loaded = loadCatalog("nb.po");',
-      "export const catalog: Catalog | undefined = loaded._tag === \"Compiled\" ? loaded.catalog : undefined;",
+      'export const catalog: Catalog | undefined = loaded._tag === "Compiled" ? loaded.catalog : undefined;',
       'export const compiled = compileCatalog("", "nb")._tag;',
       "export const plugins: ReadonlyArray<Plugin> = [...intl(), intlCatalogs()];",
       "export const nextConfig = withIntl({}, { dir: import.meta.dirname });",
