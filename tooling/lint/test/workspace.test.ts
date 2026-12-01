@@ -300,6 +300,10 @@ describe.each(PUBLISHED)("published $manifest.name", ({ path, manifest }) => {
 
     if (TYPE_ONLY_SUBPATHS.has(subpath)) {
       expect(targets.filter((file) => !file.endsWith(".d.ts"))).toEqual([]);
+      // No runnable condition at all: Node resolves `default`, `import` or `require` even to a declaration file.
+      expect(
+        conditionsOf(target).filter((condition) => condition !== "types" && condition !== "elmera-source")
+      ).toEqual([]);
     } else {
       const trees = [...new Set(targets.map((file) => treeOf(file)))];
 
