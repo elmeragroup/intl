@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import workspaceManifest from "../../../package.json" with { type: "json" };
 import manifest from "../../intl/package.json" with { type: "json" };
 
 const RUNTIMES = ["linked", "packed"] as const;
@@ -190,7 +191,11 @@ function installEffectConsumer(tarball: string): string {
   const dir = tempDir("intl-effect-");
   copyFileSync(join(effectConsumer, "server.ts"), join(dir, "server.ts"));
   copyFileSync(join(effectConsumer, "nb.po"), join(dir, "nb.po"));
-  writeFileSync(join(dir, "package.json"), `${JSON.stringify({ private: true, type: "module" })}\n`);
+  // The workspace's pnpm, not whichever one the machine falls back to outside the workspace.
+  writeFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify({ private: true, type: "module", packageManager: workspaceManifest.packageManager })}\n`
+  );
   writeFileSync(join(dir, "pnpm-workspace.yaml"), `minimumReleaseAge: ${minimumReleaseAge()}\n`);
   const age = execFileSync("pnpm", ["config", "get", "minimumReleaseAge"], {
     cwd: dir,
