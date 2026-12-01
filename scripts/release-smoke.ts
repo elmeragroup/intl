@@ -4,8 +4,9 @@
  * and fails closed; the full packed e2e (fixture apps, Playwright) stays in Merge CI.
  *
  * 1. pnpm installs the archive's whole tree from the registry, under the workspace's `minimumReleaseAge`.
- * 2. Every target the installed manifest's `exports` and `bin` name is a `./` path to a file in the package, under every
- *    condition a consumer resolves (`elmera-source` points at the workspace's source, which the archive does not ship).
+ * 2. Every target the installed manifest's `exports` and `bin` name is a `./` path to a file in the package, by Node's
+ *    package-target rules, under every condition a consumer resolves (`elmera-source` points at the workspace's source,
+ *    which the archive does not ship), and every `exports` subpath names at least one such target.
  * 3. `require("@elmeragroup/intl/next/plugin")` loads in CommonJS, as a `next.config.js` does, and gives `withIntl`.
  * 4. The installed `elmera-intl` bin runs `extract` on a one-file project and writes its catalog.
  * 5. A module importing that catalog through `/// <reference types="@elmeragroup/intl/po" />`, in both import forms,
@@ -158,20 +159,47 @@ function exportTargets(target: ExportTargets): ReadonlyArray<string> {
 }
 
 /**
- * Node loads a target only as a `./` path to a file inside the package: a bare path fails the import
- * (`ERR_INVALID_PACKAGE_TARGET`), and so does a directory (`ERR_UNSUPPORTED_DIR_IMPORT`).
+ * The segments Node refuses in a package target (`ERR_INVALID_PACKAGE_TARGET`), once percent-decoded and lowercased, as
+ * `invalidSegmentRegEx` in Node's `lib/internal/modules/esm/resolve.js` matches them (`%2E`, `%4Eode_modules`).
+ * Node only deprecates an empty segment; the check refuses it too.
+ */
+const INVALID_SEGMENTS: ReadonlySet<string> = new Set(["", ".", "..", "node_modules"]);
+
+/** A target segment as Node's segment check reads it: each `%xx` escape decoded, letters lowercased. */
+function decodedSegment(segment: string): string {
+  return segment
+    .replaceAll(/%([\da-f]{2})/giu, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .toLowerCase();
+}
+
+/**
+ * Node loads a target only as a `./` path to a file inside the package, read as written: a bare path, or one with an
+ * empty, `.`, `..` or `node_modules` segment, fails the import (`ERR_INVALID_PACKAGE_TARGET`), and so does a trailing
+ * `/` or a directory (`ERR_UNSUPPORTED_DIR_IMPORT`). The raw string is checked before `resolve` normalizes it.
  */
 function loadable(installed: string, target: string): boolean {
+  if (
+    !target.startsWith("./") ||
+    target
+      .slice(2)
+      .split(/[\\/]/u)
+      .some((segment) => INVALID_SEGMENTS.has(decodedSegment(segment)))
+  ) {
+    return false;
+  }
+
   const file = resolve(installed, target);
 
   return (
-    target.startsWith("./") &&
-    file.startsWith(`${installed}${sep}`) &&
-    statSync(file, { throwIfNoEntry: false })?.isFile() === true
+    file.startsWith(`${installed}${sep}`) && statSync(file, { throwIfNoEntry: false })?.isFile() === true
   );
 }
 
-/** Every `exports` and `bin` target of the installed manifest is loadable. An empty list fails too. */
+/**
+ * Every `exports` and `bin` target of the installed manifest is loadable, and every `exports` subpath names one outside
+ * the source condition (a `types` target counts, as `/po`'s only one): Node refuses a subpath that resolves to nothing
+ * (`ERR_PACKAGE_PATH_NOT_EXPORTED`). An empty list fails too.
+ */
 function checkTargets(installed: string): void {
   const manifestFile = join(installed, "package.json");
 
@@ -180,10 +208,20 @@ function checkTargets(installed: string): void {
   }
 
   const manifest = parseInstalledManifest(readFileSync(manifestFile, "utf8"));
-  const targets = [
-    ...Object.values(manifest.exports).flatMap((target) => exportTargets(target)),
-    ...Object.values(manifest.bin),
-  ];
+  const subpaths = Object.entries(manifest.exports).map(([subpath, target]) => ({
+    subpath,
+    targets: exportTargets(target),
+  }));
+  const untargeted = subpaths.filter(({ targets }) => targets.length === 0).map(({ subpath }) => subpath);
+
+  if (untargeted.length > 0) {
+    throw new SmokeCheckFailed(
+      "exports",
+      `no target outside ${SOURCE_CONDITION} for ${untargeted.join(", ")}`
+    );
+  }
+
+  const targets = [...subpaths.flatMap((entry) => entry.targets), ...Object.values(manifest.bin)];
 
   if (targets.length === 0) {
     throw new SmokeCheckFailed("exports", "the installed manifest names no export or bin target");
@@ -236,8 +274,8 @@ function checkBin(consumer: string): void {
   );
   run("bin", join(consumer, "node_modules/.bin/elmera-intl"), ["extract"], consumer);
 
-  if (!existsSync(join(consumer, "messages/nb.po"))) {
-    throw new SmokeCheckFailed("bin", "elmera-intl extract wrote no messages/nb.po");
+  if (statSync(join(consumer, "messages/nb.po"), { throwIfNoEntry: false })?.isFile() !== true) {
+    throw new SmokeCheckFailed("bin", "elmera-intl extract wrote no messages/nb.po file");
   }
 }
 

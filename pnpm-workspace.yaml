@@ -11,6 +11,8 @@ packages:
 catalog:
   # Workspace tooling.
   "@changesets/cli": 3.0.3
+  # The reader @changesets/cli plans from, at the version it installs: the manifest test asks it which files are changesets.
+  "@changesets/read": 1.0.1
   # First-party lint plugins (`@elmeragroup/internal/oxlint*`) and the release engine (`/release`); bump with the exclude
   # entry below, and the `release` catalog's effect with it.
   "@elmeragroup/internal": 0.2.0-canary.26

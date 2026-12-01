@@ -1,7 +1,7 @@
 name: Version Packages
 
-# Called by merge.yml after the release job publishes a push to main. Opens or updates the
-# changeset-release/main PR that turns the pending changesets into the next stable version.
+# Called by merge.yml for a push to main once the release job succeeds, a successful skip included.
+# Opens or updates the changeset-release/main PR that turns the pending changesets into the next stable version.
 on:
   workflow_call:
 

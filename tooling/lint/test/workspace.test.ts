@@ -1,5 +1,6 @@
 // The contracts that live in JSON and YAML, which oxlint does not read: package manifests, the dependency catalog, the
 // Node pin and the lint config itself. Fast and unbuilt, so it runs in the same feedback loop as lint.
+import { readChangesets } from "@changesets/read";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -172,12 +173,23 @@ describe("workspace packages", () => {
     expect(parseJsonc(read(".changeset/config.json"))).toMatchObject({ fixed: [], linked: [] });
   });
 
-  // The release engine's stable gate counts only top-level `.changeset/*.md` files as pending, while the Changesets CLI
-  // also plans the ones under `.changeset/pre/`: a Version Packages PR would pass `check-pr` with a bump left. Until the
-  // engine counts them (elmeragroup/internal#50), `.changeset/` holds only changesets, its config and its README.
-  it("keeps only top-level changesets in .changeset", () => {
-    const strays = readdirSync(join(ROOT, ".changeset"), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() || !(entry.name.endsWith(".md") || entry.name === "config.json"))
+  // The release engine's stable gate counts every top-level `.changeset/*.md` file but the README as pending, while the
+  // Changesets CLI plans the ones under `.changeset/pre/` too and ignores others (AGENTS.md, a dotfile). The first gap
+  // lets a Version Packages PR pass `check-pr` with a bump left; the second fails it on a file nothing can consume.
+  // Until the engine reads `.changeset/` as the CLI does (elmeragroup/internal#50), it holds only its
+  // config, its README and changesets, each one the CLI's own reader returns. Unit under test: the committed
+  // `.changeset/`; oracle: `@changesets/read`, the reader the pinned CLI plans from.
+  it("keeps only changesets the Changesets CLI reads in .changeset", async () => {
+    const entries = readdirSync(join(ROOT, ".changeset"), { withFileTypes: true });
+    const changesets = new Set((await readChangesets(ROOT)).map(({ id }) => `${id}.md`));
+    const strays = entries
+      .filter(
+        (entry) =>
+          !(
+            entry.isFile() &&
+            (entry.name === "config.json" || entry.name === "README.md" || changesets.has(entry.name))
+          )
+      )
       .map((entry) => entry.name);
 
     expect(strays).toEqual([]);

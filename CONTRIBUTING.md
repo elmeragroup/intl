@@ -218,7 +218,8 @@ requests never publish.
   `elmeraRelease: { commit, channel }` into `packages/intl/package.json`, builds, runs `pnpm pack`
   once and smoke-checks those exact bytes in a consumer outside the workspace
   ([`scripts/release-smoke.ts`](scripts/release-smoke.ts)): a full install of the archive, every
-  export and bin target a `./` path to a file in the package, `require("@elmeragroup/intl/next/plugin")`,
+  export and bin target a `./` path to a file in the package as Node reads it, every export subpath with such a
+  target, `require("@elmeragroup/intl/next/plugin")`,
   the installed `elmera-intl` bin, and both `/po` import forms through a type-check. A failed check publishes nothing. The adapter
   puts the manifest back byte for byte, and runs with the GitHub token and the OIDC request
   variables removed from its environment. The full packed e2e stays in Merge's `e2e` job.

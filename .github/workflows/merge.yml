@@ -190,8 +190,8 @@ jobs:
     with:
       source_commit: ${{ github.sha }}
 
-  # After the publication: the engine succeeds only once npm shows the version, so the release PR is
-  # opened or refreshed only from a commit whose release went out.
+  # After the release job: it runs only once that job succeeds, a successful skip (nothing to publish)
+  # included, so the release PR is opened or refreshed only from a commit the release job passed.
   version:
     needs: [release]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_ENABLED == 'true' }}

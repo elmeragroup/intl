@@ -12,25 +12,30 @@ import { SmokeCheckFailed, smokeCheckArchive } from "../release-smoke.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
+// `/po`'s declarations of both import forms, each a `Catalog` unless the case widens that one form to `any` (an
+// untyped shorthand declaration), the other left intact so only the widened form can fail the check.
+function poDeclarations(widened: { readonly compiled?: "any"; readonly source?: "any" }): string {
+  const declare = (pattern: string, form: "any" | undefined): ReadonlyArray<string> =>
+    form === "any"
+      ? [`declare module "${pattern}";`]
+      : [
+          `declare module "${pattern}" {`,
+          '  import type { Catalog } from "@elmeragroup/intl/core";',
+          "  const catalog: Catalog;",
+          "  export default catalog;",
+          "}",
+        ];
+
+  return [...declare("*.po", widened.compiled), ...declare("*.po?source", widened.source), ""].join("\n");
+}
+
 // A loadable Next plugin, a bin that runs `extract` and writes the catalog, a `/core` with its Catalog type and the
 // `/po` declarations of *.po imports: an archive of these passes every check, and each case replaces one with a broken
 // file or drops it.
 const WORKING_FILES = {
   "dist/core.js": "export {};\n",
   "dist/core.d.ts": "export type Catalog = { readonly [key: string]: string };\n",
-  "po.d.ts": [
-    'declare module "*.po" {',
-    '  import type { Catalog } from "@elmeragroup/intl/core";',
-    "  const catalog: Catalog;",
-    "  export default catalog;",
-    "}",
-    'declare module "*.po?source" {',
-    '  import type { Catalog } from "@elmeragroup/intl/core";',
-    "  const catalog: Catalog;",
-    "  export default catalog;",
-    "}",
-    "",
-  ].join("\n"),
+  "po.d.ts": poDeclarations({}),
   "dist/react.js": "export {};\n",
   "dist/react-server.js": "export {};\n",
   "dist/tools/next.js": "export function withIntl(config) { return config; }\n",
@@ -62,11 +67,14 @@ const MANIFEST = {
   },
 };
 
+// An `exports` value: a target, or conditions each naming one.
+type ExportTargets = string | { readonly [condition: string]: ExportTargets };
+
 // A tarball as `pnpm pack` lays one out (everything under `package/`), from the working files with `files` applied and
-// the manifest with `exports` added.
+// the manifest with `exports` added or replaced.
 function archive(
   files: Readonly<Record<string, string | undefined>>,
-  exports: Readonly<Record<string, { readonly import: string }>> = {}
+  exports: Readonly<Record<string, ExportTargets>> = {}
 ): string {
   const scratch = mkdtempSync(join(tmpdir(), "intl-release-smoke-test-"));
   onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
@@ -111,7 +119,12 @@ describe("smokeCheckArchive", () => {
     expect(outcome(archive({}))).toBe("accepted");
   });
 
-  it.each([
+  it.each<{
+    readonly broken: string;
+    readonly files: Readonly<Record<string, string | undefined>>;
+    readonly exports?: Readonly<Record<string, ExportTargets>>;
+    readonly check: SmokeCheckFailed["check"];
+  }>([
     { broken: "a missing import target", files: { "dist/core.js": undefined }, check: "exports" },
     {
       broken: "a missing target under a nested condition (react-server)",
@@ -128,6 +141,36 @@ describe("smokeCheckArchive", () => {
     {
       broken: "a directory as an import target",
       exports: { "./start": { import: "./dist/tools" } },
+      files: {},
+      check: "exports",
+    },
+    {
+      broken: "a target Node normalizes to a file (./dist/./react.js)",
+      exports: { "./start": { import: "./dist/./react.js" } },
+      files: {},
+      check: "exports",
+    },
+    {
+      broken: "a target with a trailing slash (./dist/react.js/)",
+      exports: { "./start": { import: "./dist/react.js/" } },
+      files: {},
+      check: "exports",
+    },
+    {
+      broken: "a target through a .. segment (./dist/../dist/react.js)",
+      exports: { "./start": { import: "./dist/../dist/react.js" } },
+      files: {},
+      check: "exports",
+    },
+    {
+      broken: "a target through an encoded node_modules segment (./%4Eode_modules/x.js)",
+      exports: { "./start": { import: "./%4Eode_modules/x.js" } },
+      files: { "%4Eode_modules/x.js": "export {};\n" },
+      check: "exports",
+    },
+    {
+      broken: "a subpath whose only target is the source condition's",
+      exports: { "./react": { "elmera-source": "./src/react.tsx" } },
       files: {},
       check: "exports",
     },
@@ -152,16 +195,33 @@ describe("smokeCheckArchive", () => {
       check: "bin",
     },
     {
+      broken: "a bin that writes its catalog as a directory",
+      files: {
+        "tools/bin/elmera-intl.js": [
+          "#!/usr/bin/env node",
+          'import { mkdirSync } from "node:fs";',
+          'mkdirSync("messages/nb.po", { recursive: true });',
+          "",
+        ].join("\n"),
+      },
+      check: "bin",
+    },
+    {
       broken: "/po declarations that declare no *.po module",
       files: { "po.d.ts": "export {};\n" },
       check: "po-types",
     },
     {
       broken: "/po declarations that make *.po imports any",
-      files: { "po.d.ts": 'declare module "*.po";\n' },
+      files: { "po.d.ts": poDeclarations({ compiled: "any" }) },
       check: "po-types",
     },
-  ] as const)("refuses an archive with $broken at the $check check", ({ files, exports, check }) => {
+    {
+      broken: "/po declarations that make *.po?source imports any",
+      files: { "po.d.ts": poDeclarations({ source: "any" }) },
+      check: "po-types",
+    },
+  ])("refuses an archive with $broken at the $check check", ({ files, exports, check }) => {
     expect(outcome(archive(files, exports))).toBe(check);
   });
 });
