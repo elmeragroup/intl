@@ -33,9 +33,10 @@ behavior.
 - `tooling/typescript` contains the shared TypeScript configuration.
 - `tooling/lint` holds this workspace's own contracts as lint: the `elmera-workspace` oxlint plugin
   and the manifest test for what lives in JSON and YAML. Private.
-- `scripts` contains workspace scripts: the PR title check, the release script
-  (`scripts/release.ts`, run by `.github/workflows/publish-release.yml` and
-  `version-packages.yml`, and by maintainers for `promote`), and the peer floors install
+- `scripts` contains workspace scripts: the PR title check, the release CLI over the shared
+  `@elmeragroup/internal/release` engine (`scripts/release.ts`, `pnpm release check-pr | publish <commit>`,
+  run by `.github/workflows/merge.yml` and `publish-release.yml`) with its pack adapter and smoke check
+  (`scripts/release-pack.ts`, `scripts/release-smoke.ts`, tested in `scripts/test`), and the peer floors install
   (`scripts/peer-floors.ts`, run by `merge.yml`'s `floors` job).
 
 Keep the dependency direction `intl-e2e` → `intl`, and inside `intl` the tools → the runtime: the runtime's
@@ -154,7 +155,7 @@ Each kind of test lives with its owner:
 ## Public behavior and releases
 
 The public package publishes to npm from `main` through trusted publishing, once the `RELEASE_ENABLED`
-repository variable is `true`: canaries of pending changesets (off until the package is ready, #4), and stable
+repository variable is `true`: a canary (`x.y.z-canary.<n>`) for every eligible checked push, and stable
 versions through the Version Packages PR ([CONTRIBUTING.md](CONTRIBUTING.md#releases)). It ships
 its `LICENSE` and a `NOTICE` with the licenses of the third-party code in its `dist`, declarations
 included: for the runtime, next-intl's relative-time rules and intl-messageformat and its

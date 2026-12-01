@@ -187,47 +187,57 @@ change for anyone on the old floor, so the changeset says so.
 
 ## Releases
 
-A push to `main` runs **Merge**. When its `checks`, `e2e` and `floors` jobs pass, and the repository
-variable `RELEASE_ENABLED` is `true`, it calls two workflows for the checked commit. Until that variable
-is set, a push publishes nothing and opens no Version Packages PR. Pull requests never publish.
+`@elmeragroup/intl` is the one published package. The shared release engine,
+[`@elmeragroup/internal/release`](https://github.com/elmeragroup/internal), owns eligibility,
+version allocation, release records, archive verification and promotion, as it does for
+`@elmeragroup/fuse`. This repository owns the integration: the CLI
+([`scripts/release.ts`](scripts/release.ts), `pnpm release check-pr | publish <commit>`), the pack adapter
+([`scripts/release-pack.ts`](scripts/release-pack.ts)) and the workflows.
 
-- **Publish Release** (`publish-release.yml`, in the `npm` environment) runs `scripts/release.ts`,
-  which picks the channel from the checked commit, in this order:
-  - **stable**: the commit raised the package's version over `HEAD^` (semver order). Only the merged
-    Version Packages PR does that. The job publishes that version and creates the GitHub release
-    `v<version>` at the commit, with a link to the package's changelog at that tag. It refuses, and
-    fails the job, in two cases:
-    - **Changesets still plan a bump.** The release PR was merged while behind `main`, so its version
-      can be too low, such as a patch that contains a breaking change. Nothing is published. The
-      Version Packages job on the same push regenerates the release PR from the pending changesets;
-      merge that PR to release.
-    - **The commit lowers the version**, as a revert of a version commit does. npm never takes a
-      version twice, and the revert also restores the released changesets, so the next release
-      would plan the same version again. To undo a release, revert its code in an ordinary PR with
-      a changeset, never the version commit. After a reverted version commit has landed, release
-      forward in one commit: revert the revert (it restores the released version and drops the
-      restored changesets) and add a changeset for the fix. The stable job refuses that commit as
-      a stale release, and the Version Packages PR it regenerates releases the next version.
-      Until then, merges publish canaries planned from the lowered version. This includes a
-      revert of the first version commit back to `0.0.0`: only the commit that adds the package,
-      a root commit or one whose parent has neither manifest, skips the comparison.
-  - **canary**: off until the package is ready
-    ([#4](https://github.com/elmeragroup/intl/issues/4)): the job prepares the canary as below, then
-    skips Build and Publish with a notice. When on, it runs when the pending changesets bump the
-    package and the commit is still `main`'s head (`git ls-remote`).
-    `changeset version --snapshot canary` writes `x.y.z-canary.<UTC datetime>` into the job's
-    checkout (`x.y.z` is the planned version; nothing is committed), and the script checks that the package carries that
-    canary version. A run for a commit that is no longer the head skips with a log line, so a
-    delayed run or a rerun cannot move `canary` back to older code; a failed lookup fails the job. A
-    changeset of only `none` entries bumps nothing.
-  - **none**: every other commit, such as a docs change after a stable release.
-- **Version Packages** (`version-packages.yml`) opens or updates the `changeset-release/main` PR with
-  the next stable version, the changelogs and the lockfile. Only the run for `main`'s current head
-  updates it. When no changeset bumps a version any more (the last pending change was reverted), it
-  closes that PR with a comment instead, because the action itself leaves it open. Review the PR and
-  squash merge it to release. When `main` moves, wait for this job to regenerate the PR rather than
-  using "Update branch": merging `main` into it brings in changesets the PR's version did not count,
-  and the stable job then refuses it.
+A push to `main` runs **Merge**. When its `checks`, `e2e` and `floors` jobs pass, and the repository
+variable `RELEASE_ENABLED` is `true`, it calls two workflows for the checked commit, one after the
+other. Until that variable is set, a push publishes nothing and opens no Version Packages PR. Pull
+requests never publish.
+
+- **Publish Release** (`publish-release.yml`, in the `npm` environment) runs
+  `pnpm release publish <commit>`. The engine checks that the checkout is that commit, that it is on
+  `origin/main` and that the tree is clean, then plans:
+  - **stable**: the commit raised the package's version over its parent's. The engine accepts that
+    only from a merged `changeset-release/main` PR of this repository, with every changeset consumed
+    and the version in the changelog, and publishes it under `latest`.
+  - **canary**: any other commit, as `x.y.z-canary.<n>` under `canary`, counting from `.0`.
+    `x.y.z` is the version the pending changesets plan, or the next patch when none is pending, so
+    every eligible push publishes a canary. A commit skips, with a log line, when a canary of a
+    later commit or a stable at or past its base is already on npm, so a delayed run or a rerun
+    cannot move `canary` back to older code.
+
+  The engine records the release as a draft GitHub release (tag `v<version>` or
+  `canary-<commit>`) and calls the pack adapter. The adapter stamps `version` and
+  `elmeraRelease: { commit, channel }` into `packages/intl/package.json`, builds, runs `pnpm pack`
+  once and smoke-checks those exact bytes in a consumer outside the workspace
+  ([`scripts/release-smoke.ts`](scripts/release-smoke.ts)): a full install of the archive, every
+  export and bin target present, `require("@elmeragroup/intl/next/plugin")`, the installed
+  `elmera-intl` bin, and `/po` through a type-check. A failed check publishes nothing. The adapter
+  puts the manifest back byte for byte, and runs with the GitHub token and the OIDC request
+  variables removed from its environment. The full packed e2e stays in Merge's `e2e` job.
+
+  The engine then checks the archive carries the planned identity, attaches it to the record,
+  publishes it under the staging dist-tag `pending` and moves `canary` or `latest` to it with
+  `npm dist-tag add`, so a channel tag never points at a failed upload. The job succeeds only once
+  npm shows the version and the tag. `latest` stays npm's `0.0.0-stage` placeholder until the first
+  stable release, which displaces it; canaries never touch `latest`. npm authenticates through
+  trusted publishing (the job's OIDC token, no stored npm token), and `NPM_CONFIG_PROVENANCE=true`
+  makes every upload carry provenance or fail.
+
+- **Version Packages** (`version-packages.yml`) runs after Publish Release succeeds. It opens or
+  updates the `changeset-release/main` PR with the next stable version, the changelog and the
+  lockfile. Only the run for `main`'s current head updates it. When no changeset bumps the package
+  any more (the last pending change was reverted), it closes that PR with a comment instead, because
+  the action itself leaves it open. Review the PR and squash merge it to release. When `main` moves,
+  wait for this job to regenerate the PR rather than using "Update branch": merging `main` into it
+  brings in changesets the PR's version did not count. Merge's `checks` job runs
+  `pnpm release check-pr` on the PR, which fails a release PR that does not raise the version,
+  leaves a changeset unconsumed or lacks its changelog entry.
 
 **Approve the Version Packages PR's checks.** The PR is created and updated with `GITHUB_TOKEN`, so
 GitHub creates its `pull_request` runs (**Merge** and **PR title**) in an approval-required state. A
@@ -236,62 +246,29 @@ maintainer with write access selects "Approve workflows to run" on the PR after 
 required checks
 ([GitHub docs](https://docs.github.com/en/actions/concepts/security/github_token)).
 
-Both channels upload the package under the staging dist-tag `pending` first, then move `canary` or
-`latest` to it with `npm dist-tag add`, so a channel tag never points at an upload that failed. `latest` only
-moves forward: a stable run whose version is not newer than npm's current `latest` leaves it, and a
-stable always displaces a prerelease. `canary` relies on the head check instead, because a canary's
-order is its datetime: after a changeset is reverted, the next canary can plan a lower version and
-still be the newest code. npm gives `latest` to a package's first upload whatever its `--tag`
-([npm/cli#8490](https://github.com/npm/cli/issues/8490)), so a canary job fails with
-`canary-took-latest` if its canary took `latest`; see [Repository setup](#repository-setup). `pnpm publish` and
-`npm dist-tag` authenticate through npm trusted publishing (the job's OIDC token, no stored npm
-token), and `PNPM_CONFIG_PROVENANCE=true` makes every upload carry provenance or fail.
+**Recovery.** Re-run the failed `release` job of the Merge run from its Actions page; GitHub allows a
+re-run for 30 days. The engine resumes from its record: it never repacks an archive it already
+attached, skips an upload npm already has, and finishes the promotion and the record. A canary
+whose commit has since been superseded skips, and its draft record stays reserved. There is no
+retry dispatch.
 
-**Recovery.**
+- **The stable gate fails after a release PR merged.** A stale PR that left changesets behind, or
+  a version commit that did not come from the release PR, cannot be fixed by a re-run. Fix it on
+  `main` and let the Version Packages job regenerate the PR. To undo a release, revert its code in
+  an ordinary PR with a changeset, never the version commit: npm never takes a version twice.
+- **The record cannot be created.** The engine creates the tag and the GitHub release with the
+  job's `GITHUB_TOKEN`, which has no `workflows` permission. GitHub refuses that for a commit that
+  changes `.github/workflows/` relative to the default branch
+  ([Create a release](https://docs.github.com/en/rest/releases/releases#create-a-release)), which
+  can happen when `main` has moved on and changed a workflow before a re-run. Then a commit
+  after it publishes the next canary; a stable needs its tag created by a maintainer with workflow
+  rights (`gh api repos/elmeragroup/intl/git/refs -f ref=refs/tags/v<version> -f sha=<commit>`)
+  before the re-run.
 
-- **A stable run failed.** Rerun it from its Actions page. A rerun keeps the commit, so it picks
-  `stable` again. `changeset publish` skips a version npm already has, and the promotion and the
-  GitHub release are repeatable, so the rerun finishes what is missing. Rerunning an older stable run
-  cannot move `latest` back.
-- **A canary run failed.** A rerun publishes only while its commit is still `main`'s head, and then
-  under a new datetime. Once `main` has moved, a canary rerun skips, so it cannot repair anything; the
-  next merge with a pending bump publishes the next canary. A canary version left under `pending` by a
-  failed run stays on npm, unused and untagged by any channel.
-- **A channel tag is behind**, because a promotion failed after the upload.
-  `npm dist-tag add` overwrites whatever CI wrote meanwhile, so make the repair exclusive with CI:
-  1. `gh workflow disable merge.yml --repo elmeragroup/intl`. Disabling stops new runs but does not
-     cancel runs already queued or in progress
-     ([disable and enable workflows](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)).
-  2. Wait until `gh run list --repo elmeragroup/intl --all --workflow merge.yml --branch main`
-     shows no queued or in-progress run (`--all` includes the disabled workflow).
-  3. From a session logged in to npm and to `gh`, with publish rights on the package, run
-     `node scripts/release.ts promote <version> <canary|latest>`. It refuses while a Merge run on
-     `main` has not completed, checks that the package has `<version>` on npm, and reads the tags
-     before writing. A tag moves only forward (`canary` by snapshot
-     datetime, `latest` by semver), and a tag already at `<version>` stays. If the tag is ahead of `<version>`, it leaves the tag where it is and succeeds without a change. npm may prompt for a one-time password.
-  4. `gh workflow enable merge.yml --repo elmeragroup/intl`. Never merge, or bypass branch
-     protection, while it is disabled: the required checks cannot report, so PRs cannot merge
-     ([step 3](#repository-setup)). A push that landed anyway gets no run, and dispatching
-     `merge.yml` does not replace it, because the release jobs run only on `push`. A canary is then
-     skipped until the next merge; a Version Packages commit would never get its stable run.
-- **The GitHub release cannot be created.** If the release step fails and `main` then changes a
-  workflow file, every rerun fails. GitHub requires workflow-write authorization to create a
-  release whose target commit adds or modifies files under `.github/workflows/` relative to the
-  default branch
-  ([Create a release](https://docs.github.com/en/rest/releases/releases#create-a-release)), and the
-  job's `GITHUB_TOKEN` has no `workflows` permission
-  ([`permissions`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)).
-  When `gh release create` fails, the job prints the exact commands with the same tag, commit and
-  notes. A maintainer with write access to workflows runs them:
-  `gh api repos/elmeragroup/intl/git/refs -f ref=refs/tags/v<version> -f sha=<built commit> && gh release create v<version> --verify-tag --title v<version> --notes <notes> --repo elmeragroup/intl`.
-  GitHub attaches a release to an existing tag and ignores `--target`, so the tag is created first,
-  which fails if it exists, and `--verify-tag` attaches the release only to that tag. After every
-  create, and for a release that already exists, the job checks that the tag marks the built
-  commit, and fails otherwise.
-- **A draft release, or a tag at another commit.** If a draft release `v<version>` exists, or the tag
-  `v<version>` points at a commit other than the built one, the stable job fails rather than reporting
-  success. Check which commit the tag should mark, publish or delete the draft, delete or move the
-  wrong tag, then rerun.
+Build and publish share a job, so dependency code run by the build can request the job's OIDC token
+while it runs. Removing the request pair from the adapter's environment stops code that reads its
+own environment, but a same-user process can still read an ancestor's `/proc/<pid>/environ`.
+Closing that gap needs a publish job that only publishes archives built in another job.
 
 <a id="repository-setup"></a>
 
@@ -308,58 +285,32 @@ Done once by an owner. No npm token is stored anywhere.
    checks "collaborators can merge the branch at any time, regardless of whether it is up to date"
    ([about protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)).
    A Version Packages PR made stale by a new commit on `main` cannot merge until the Version Packages
-   job regenerates it from `main` (the pinned `changesets/action` resets `changeset-release/main` to
-   the pushed commit and reruns `pnpm release:version`). The stable job's refusal stays as the backstop.
-4. **Create the package name from a maintainer session.** npm can add a trusted publisher only to
-   a package that exists ([`npm trust`](https://docs.npmjs.com/cli/v11/commands/npm-trust): "Package
-   must exist"), and staged publishing can create a new package from a local session
-   ([changelog](https://github.blog/changelog/2026-10-02-npm-staged-publishing-now-supports-creating-new-packages/)).
-   Logged in to npm (npm 11.15.0 or later), run `pnpm build`, then in `packages/intl`
-   run `pnpm pack` and `npm stage publish <tarball>` (`npm stage publish
-   [<package-spec>]` "has parity with `npm publish`", which takes a tarball; the manifest's
-   `publishConfig.access` makes it public). npm creates the name with a public placeholder version
-   `0.0.0-stage`; the staged `0.0.0` stays private until a maintainer approves it
-   ([staged publishing](https://docs.npmjs.com/staged-publishing)). Leave it staged for now: npm's
-   docs say a reject "removes the selected staged versions without publishing them" but not whether
-   the placeholder, and with it the package, survives.
-
-   Then run `npm view @elmeragroup/intl dist-tags`. npm
-   gives `latest` to a package's first upload whatever its `--tag`, and `latest` cannot be deleted
-   ([npm/cli#8490](https://github.com/npm/cli/issues/8490);
-   [`npm dist-tag`](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag): "Publishing a package sets
-   the latest tag to the published version unless the --tag option is used"). npm's docs do not say
-   whether the placeholder takes it. If it prints `latest: 0.0.0-stage`, the name is seeded and
-   the first canary cannot take `latest`. If not, the first canary takes `latest` on the package's
-   first upload. The canary job then fails once with `canary-took-latest` after publishing and tagging
-   it; plain installs get that canary until the first stable release, which always
-   displaces a prerelease `latest`. No action is needed beyond releasing the first stable.
-
-5. On npmjs.com, add a trusted publisher to `@elmeragroup/intl`:
-   repository `elmeragroup/intl`, workflow `merge.yml`, environment `npm`, with **Allow npm publish**
-   and **Allow npm dist-tag** checked (dist-tag is off by default;
-   [trusted publishers](https://docs.npmjs.com/trusted-publishers)). For a `workflow_call`, npm
-   validates the calling workflow's filename, so the entry names `merge.yml`, not
-   `publish-release.yml`. An entry that has not completed a publish within 2 days of its creation
-   expires; delete it and create a new one, so add the entry shortly before the merge that publishes.
-6. Set the package's publishing access to "Require two-factor authentication and disallow bypass
+   job regenerates it from `main`. The engine's stable gate stays as the backstop.
+4. The package name exists: a maintainer created it through npm's staged publishing, which left
+   `latest: 0.0.0-stage` (a public placeholder) and one staged `0.0.0`. Leave that staged version
+   alone for now: rejecting it while it is the package's only version deletes the name.
+5. Set the package's publishing access to "Require two-factor authentication and disallow bypass
    2fa tokens", which stops every npm token from publishing and leaves trusted publishing working.
-7. Once canary releases are switched on in `publish-release.yml`
-   ([#4](https://github.com/elmeragroup/intl/issues/4); until then a canary run stops after Prepare
-   and publishes nothing), set the repository variable `RELEASE_ENABLED` to `true` (Settings, Secrets
-   and variables, Actions, Variables), then merge the first changeset. Its canary is the first OIDC
-   publish.
-8. Reject the staged `0.0.0` version (`npm stage reject <stage-id>`, with 2FA; `npm stage list`
-   shows the ids). The package now holds real versions, so the reject cannot remove it.
 
-If npm refuses to create a name through staging, the fallback is a short-lived granular access token:
-store it as an `npm` **environment** secret (not a repository secret), give it "Bypass two-factor
-authentication" so CI can publish with it, pass it to the publish step as `NODE_AUTH_TOKEN` for the
-first run only, then revoke the token on npmjs.com (deleting the GitHub secret does not revoke it)
-and continue from step 5 (skip step 8). On this path the first canary is each package's first upload,
-so it takes `latest` and the job fails with `canary-took-latest`, as described in step 4.
+Then activate publishing, in this order:
 
-Build and publish share a job, so dependency code run by the build can request the job's OIDC token.
-Closing that gap needs a publish job that only publishes archives built in another job.
+1. On npmjs.com, add a trusted publisher to `@elmeragroup/intl`: repository `elmeragroup/intl`,
+   workflow `merge.yml`, environment `npm`, with **Allow npm publish** and **Allow npm dist-tag** both
+   checked (dist-tag is off by default; [trusted publishers](https://docs.npmjs.com/trusted-publishers)).
+   For a `workflow_call`, npm validates the calling workflow's filename, so the entry names
+   `merge.yml`, not `publish-release.yml`. An entry that has not completed a publish within 2 days of
+   its creation expires; delete it and create a new one, so add the entry shortly before step 2.
+2. Set the repository variable `RELEASE_ENABLED` to `true` (Settings, Secrets and variables, Actions,
+   Variables).
+3. The next push to `main` cuts the first canary, `x.y.z-canary.0`, the first OIDC publish. Check
+   that `npm view @elmeragroup/intl dist-tags` shows it under `canary`, that `latest` is still
+   `0.0.0-stage`, and that its GitHub release record exists.
+4. Once a real version exists on npm, reject the staged `0.0.0` (`npm stage reject <stage-id>`, with
+   2FA; `npm stage list` shows the ids). The package now holds real versions, so the reject cannot
+   remove it.
+
+Keep publishing enabled while a Version Packages PR is open: merging it while publishing is off
+lands its stable bump and consumes its changesets without publishing the version.
 
 ## Merging and closing
 

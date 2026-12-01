@@ -22,13 +22,13 @@ app, as on Next.js or TanStack Start, uses the tools' build plugin to compile th
 server with no bundler, as the Effect example, imports the tools' `/compile` at runtime to compile
 them at start. The tools never reach a browser, and their dependencies are the package's, so an app
 installs one name (`@elmeragroup/intl-tools` was folded in before the first release and is never
-published). It publishes with provenance from `main`: a canary for each merge that leaves a version
-bump pending, and stable versions through the Version Packages PR
+published). It publishes with provenance from `main`: a canary (`x.y.z-canary.<n>`) for each
+checked push, and stable versions through the Version Packages PR
 ([Releases](CONTRIBUTING.md#releases)).
 
-Releases are off until the package is ready ([#4](https://github.com/elmeragroup/intl/issues/4)):
-`merge.yml`'s release jobs run only when the repository variable `RELEASE_ENABLED` is `true`. Once
-they are on, install a canary at its exact version. Write the entry rather than using `pnpm add`:
+`merge.yml`'s release jobs run only when the repository variable `RELEASE_ENABLED` is `true`. Until
+the first stable release, `latest` is npm's `0.0.0-stage` placeholder: install a canary at its exact
+version. Write the entry rather than using `pnpm add`:
 over an existing `^0.1.0` entry, `pnpm add` keeps the caret, even with `--save-exact`, so a later
 update could move it to another canary.
 
