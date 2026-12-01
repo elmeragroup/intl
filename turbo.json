@@ -22,6 +22,10 @@
     "//#type-check:scripts": {
       "inputs": ["scripts/**", "tooling/typescript/**"]
     },
+    // The smoke check's tests pack and install small archives of their own; they read no workspace package's build.
+    "//#test:scripts": {
+      "inputs": ["scripts/**"]
+    },
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", ".next/**", "!.next/cache/**", "!.next/dev/**"]
@@ -71,7 +75,7 @@
       "cache": false
     },
     "ci:checks": {
-      "dependsOn": ["^build", "//#lint:oxlint", "//#lint:effect", "//#type-check:scripts"]
+      "dependsOn": ["^build", "//#lint:oxlint", "//#lint:effect", "//#type-check:scripts", "//#test:scripts"]
     }
   }
 }
