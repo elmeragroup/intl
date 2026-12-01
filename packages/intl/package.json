@@ -163,7 +163,7 @@
     "test": "vitest",
     "test:run": "vitest run",
     "ci:checks": "pnpm type-check && pnpm test:run",
-    "tcw": "tsrs --noEmit --watch",
+    "tcw": "node scripts/type-check-watch.ts",
     "type-check": "node scripts/type-check.ts"
   },
   "dependencies": {
