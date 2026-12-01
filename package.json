@@ -21,7 +21,8 @@
     "test:e2e": "turbo run e2e",
     "type-check": "turbo run type-check",
     "type-check:scripts": "tsrs --noEmit -p scripts/tsconfig.json",
-    "release:version": "changeset version && pnpm install --lockfile-only"
+    "release:version": "changeset version && pnpm install --lockfile-only",
+    "release": "node scripts/release.ts"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:",
