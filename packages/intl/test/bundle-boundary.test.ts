@@ -13,11 +13,17 @@ const SELF = `${manifest.name}/`;
 const EFFECT = /^effect(?:\/|$)/u;
 
 // The tools' own dependencies, which no runtime entry may reach: the extractor's parser and transform, the source map
-// reader, and Node's built-ins, with or without `node:`. `effect` is the tools' (bundled) and the optional peer of
-// `/effect` only.
-const TOOLS_DEPENDENCIES = [/^oxc-/u, /^@oxc-/u, /^@jridgewell\//u];
+// reader, Effect's Node platform, and Node's built-ins, with or without `node:` (every `node:` id counts, since
+// `isBuiltin` reports an experimental one such as `node:stream/iter` only under its flag). `effect` is the tools'
+// (bundled) and the optional peer of `/effect` only.
+const TOOLS_DEPENDENCIES = [
+  /^oxc-/u,
+  /^@oxc-/u,
+  /^@jridgewell\//u,
+  /^@effect\/platform-node-shared(?:\/|$)/u,
+];
 const isToolsDependency = (id: string): boolean =>
-  isBuiltin(id) || TOOLS_DEPENDENCIES.some((pattern) => pattern.test(id));
+  id.startsWith("node:") || isBuiltin(id) || TOOLS_DEPENDENCIES.some((pattern) => pattern.test(id));
 // The ICU parser's packages: the runtime's only formatter bundles intl-messageformat without its parser, so no runtime
 // entry imports either.
 const ICU_PARSER = /^(?:intl-messageformat|@formatjs\/)/u;
@@ -119,57 +125,8 @@ const CONDITIONS = {
 type Condition = keyof typeof CONDITIONS;
 const CONDITION_KEYS: ReadonlyArray<Condition> = ["default", "react-server"];
 
-// Every condition key a runtime export names, at any depth: each `"key":` of its JSON (a target is a path, which holds
-// no `":`).
-function conditionKeys(subpath: string): ReadonlyArray<string> {
-  const target = Object.entries(manifest.exports).find(([name]) => name === subpath)?.[1];
-
-  return [...JSON.stringify(target ?? {}).matchAll(/"([^"]+)":/gu)].map((match) => match[1] ?? "");
-}
-
-// The conditions the walks below resolve with (the sets CONDITION_KEYS walks, and no other), and the two that load no
-// code: `types` (declarations) and the workspace's `elmera-source`, which no consumer enables.
-const WALKED_CONDITIONS: ReadonlySet<string> = new Set([
-  ...CONDITION_KEYS.flatMap((key) => CONDITIONS[key]),
-  "types",
-  "elmera-source",
-]);
-
-// An export map entry: a target path, or conditions mapping to further entries.
-type ExportTarget = string | { readonly [condition: string]: ExportTarget };
-
-// Each `default` of a runtime export, at any depth, that sits beside an `import`: both walks resolve with `import`
-// first, so whichever of the two comes later in the object is a target no walk selects (a `default` after `import` is
-// what `require()` loads).
-function shadowedDefaults(target: ExportTarget): ReadonlyArray<string> {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the export map is package.json's JSON: only the representation tells a target path from nested conditions, as the manifest test's conditionsOf reads it.
-  if (typeof target === "string") {
-    return [];
-  }
-
-  const shadowed = "import" in target && "default" in target ? ["default beside import"] : [];
-
-  return [...shadowed, ...Object.values(target).flatMap((value) => shadowedDefaults(value))];
-}
-
-// Unit under test: the conditions each runtime export names. Oracle: the walks' condition sets, so a branch only another
-// consumer takes (a bundler's `browser`, `worker`, `node`, Node's `require`) cannot load code the walks never see, nor
-// can a `default` that an `import` beside it keeps the walks from selecting; such a branch fails here, naming its export
-// and condition, until a walk covers it.
-it("walks every condition a runtime export names", () => {
-  expect(
-    RUNTIME_SUBPATHS.flatMap((subpath) => [
-      ...conditionKeys(subpath)
-        .filter((condition) => !WALKED_CONDITIONS.has(condition))
-        .map((condition) => `${subpath} ${condition}`),
-      ...shadowedDefaults(Object.entries(manifest.exports).find(([name]) => name === subpath)?.[1] ?? {}).map(
-        (branch) => `${subpath} ${branch}`
-      ),
-    ])
-  ).toEqual([]);
-});
-
-const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
+const PACKAGE_URL = new URL("..", import.meta.url);
+const PACKAGE_DIR = fileURLToPath(PACKAGE_URL);
 const RUNTIME_DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 const TOOLS_DIST = fileURLToPath(new URL("../dist/tools/", import.meta.url));
 // Each runtime subpath under each consumer condition set.
@@ -243,6 +200,39 @@ function reachOf(subpath: string, condition: Condition) {
 
   return reached;
 }
+
+// An export map entry: a target path, or conditions mapping to further entries.
+type ExportTarget = string | { readonly [condition: string]: ExportTarget };
+
+// Every path an export entry can load code from, at any depth, whatever condition selects it: all but the branches under
+// `types` (declarations) and the workspace's `elmera-source`, which no consumer enables.
+function runnableTargets(target: ExportTarget): ReadonlyArray<string> {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the export map is package.json's JSON: only the representation tells a target path from nested conditions, as the manifest test's conditionsOf reads it.
+  if (typeof target === "string") {
+    return [fileURLToPath(new URL(target, PACKAGE_URL))];
+  }
+
+  return Object.entries(target).flatMap(([condition, value]) =>
+    condition === "types" || condition === "elmera-source" ? [] : runnableTargets(value)
+  );
+}
+
+// Unit under test: the targets each runtime export maps to. Oracle: the modules the walks above resolved its specifier
+// to, under their condition sets. A target no walk reaches loads code the checks below never see, whichever condition
+// selects it (a bundler's `browser`, Node's `require`, a `react-server` or `default` that an `import` before it shadows
+// from the walks); such a target fails here, naming its export and path, until a walk covers it.
+it("walks every target a runtime export maps to", () => {
+  expect(
+    RUNTIME_SUBPATHS.flatMap((subpath) => {
+      const walked = new Set(CONDITION_KEYS.map((condition) => reachOf(subpath, condition).entry));
+      const target = Object.entries(manifest.exports).find(([name]) => name === subpath)?.[1] ?? {};
+
+      return [...new Set(runnableTargets(target))]
+        .filter((path) => !walked.has(path))
+        .map((path) => `${subpath} ${relative(PACKAGE_DIR, path)}`);
+    })
+  ).toEqual([]);
+});
 
 const REQUEST_CONFIG = `${SELF}internal/request-config`;
 const REQUEST_MODULE = `${SELF}internal/request-module`;
@@ -320,6 +310,10 @@ it("sees dist/tools and the tools' dependencies in the graph of /vite", async ()
 const FORMATTER_SUBPATH = "./internal/formatter";
 const FORMATTER_ENTRY = reachOf(FORMATTER_SUBPATH, "default").entry;
 
+// A CommonJS require, bare or as the bundler's `__require` shim: the runtime is ESM-only, and a built-in loaded this way
+// leaves no import for the checks above to see (tsdown rewrites `require("fs")` to `__require("fs")`).
+const COMMONJS_REQUIRE = /(?:^|[^\w$.])(?:__)?require\s*\(/gmu;
+
 const SOURCE_MAPPING_URL = /\/\/# sourceMappingURL=(\S+)\s*$/u;
 // The package a path inside node_modules belongs to: the last `node_modules/` segment's scoped or bare name.
 const NODE_MODULES_PACKAGE = /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//u;
@@ -362,8 +356,12 @@ it("reads intl-messageformat from the built formatter's source map", () => {
   expect(bundledPackages(FORMATTER_ENTRY ?? "")).toContain("intl-messageformat");
 });
 
-// Each tools dependency, `effect` package or ICU parser package a reached runtime module bundles, by its file: `effect`
-// outside the `/effect` entry, and the ICU packages outside the formatter.
+// Effect's packages: `effect` itself, the optional peer of `/effect`, and every `@effect/*` package, which no runtime
+// module needs.
+const EFFECT_PACKAGES = /^(?:effect|@effect\/[^/]+)$/u;
+
+// Each tools dependency, Effect package or ICU parser package a reached runtime module bundles, by its file: `effect`
+// outside the `/effect` entry, any other Effect package anywhere, and the ICU packages outside the formatter.
 function inlined(modules: ReadonlySet<string>): ReadonlyArray<string> {
   return [...modules]
     .filter((file) => file.startsWith(RUNTIME_DIST) && !file.startsWith(TOOLS_DIST))
@@ -372,7 +370,7 @@ function inlined(modules: ReadonlySet<string>): ReadonlyArray<string> {
         .filter(
           (name) =>
             TOOLS_DEPENDENCIES.some((pattern) => pattern.test(name)) ||
-            (/^(?:effect$|@effect\/)/u.test(name) && file !== EFFECT_ENTRY) ||
+            (EFFECT_PACKAGES.test(name) && (name !== "effect" || file !== EFFECT_ENTRY)) ||
             (ICU_PARSER.test(name) && file !== FORMATTER_ENTRY)
         )
         .map((name) => `${relative(RUNTIME_DIST, file)} ${name}`)
@@ -383,8 +381,8 @@ function inlined(modules: ReadonlySet<string>): ReadonlyArray<string> {
 // and the sources its built modules' maps name. Oracle: the tools stay out of what reaches apps' bundles and browsers:
 // no module of dist/tools, none of the tools' own dependencies (oxc, the source map reader, Node's built-ins) imported or
 // inlined, no `effect` inlined outside `/effect`, no ICU parser package imported, whose parser-free build the formatter
-// bundles, or inlined outside it, and none of the parser's error codes in the emitted code, so a parser inlined into a
-// built module fails as an imported one does.
+// bundles, or inlined outside it, none of the parser's error codes in the emitted code, so a parser inlined into a
+// built module fails as an imported one does, and no CommonJS require, which loads a module no import names.
 it.each(CASES)("%s under %s reaches no tools build, tools dependency or ICU parser", (subpath, condition) => {
   const { modules, external, code } = reachOf(subpath, condition);
 
@@ -395,5 +393,6 @@ it.each(CASES)("%s under %s reaches no tools build, tools dependency or ICU pars
     parser: [...external].filter((id) => ICU_PARSER.test(id)),
     parserCode:
       subpath === FORMATTER_SUBPATH ? [] : PARSER_ERROR_CODES.filter((codeName) => code.includes(codeName)),
-  }).toEqual({ tools: [], dependencies: [], inlined: [], parser: [], parserCode: [] });
+    require: [...code.matchAll(COMMONJS_REQUIRE)].map((match) => match[0].trim()),
+  }).toEqual({ tools: [], dependencies: [], inlined: [], parser: [], parserCode: [], require: [] });
 });
