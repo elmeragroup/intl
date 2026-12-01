@@ -91,6 +91,12 @@ catalog:
   srvx: 1.0.8
 
 catalogs:
+  # The release scripts' effect (scripts/release.ts): the exact version @elmeragroup/internal depends on, since the CLI
+  # runs the release engine's Effect values and types them against its errors, so the two must resolve to one copy.
+  # The packages keep the default catalog's effect, which the tools bundle; scripts/peer-floors.ts swaps no floor
+  # into this catalog. Bump with @elmeragroup/internal.
+  release:
+    effect: 4.1.7
   react19:
     "@types/react": 19.3.0
     "@types/react-dom": 19.3.0

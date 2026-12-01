@@ -30,6 +30,7 @@
     "@elmeragroup/typescript-config": "workspace:*",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
+    "effect": "catalog:release",
     "eslint-plugin-turbo": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",

@@ -145,6 +145,10 @@ catalogs:
     react-dom:
       specifier: 19.3.1
       version: 19.3.1
+  release:
+    effect:
+      specifier: 4.1.7
+      version: 4.1.7
 
 importers:
 
@@ -168,6 +172,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.5
+      effect:
+        specifier: catalog:release
+        version: 4.1.7
       eslint-plugin-turbo:
         specifier: 'catalog:'
         version: 2.11.10(eslint@10.15.0(jiti@2.7.0))(turbo@2.11.10)
