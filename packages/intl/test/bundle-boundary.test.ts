@@ -21,8 +21,8 @@ const EFFECT = /^effect(?:\/|$)/u;
 const TOOLS_DEPENDENCIES = [/^oxc-/u, /^@oxc-/u, /^@jridgewell\//u, /^@effect\//u];
 const isToolsDependency = (id: string): boolean =>
   id.startsWith("node:") || isBuiltin(id) || TOOLS_DEPENDENCIES.some((pattern) => pattern.test(id));
-// The ICU parser's packages: the runtime's only formatter bundles intl-messageformat without its parser, so no runtime
-// entry imports either.
+// The ICU parser's packages: the runtime evaluates compiled catalogs directly without intl-messageformat or @formatjs,
+// so no runtime entry imports or inlines either.
 const ICU_PARSER = /^(?:intl-messageformat|@formatjs\/)/u;
 
 // The export map, partitioned by hand: the runtime's subpaths (public and internal), which reach apps' bundles and
@@ -35,7 +35,6 @@ const RUNTIME_SUBPATHS = [
   "./next/server",
   "./start",
   "./effect",
-  "./internal/formatter",
   "./internal/catalog",
   "./internal/icu",
   "./internal/message",
@@ -98,11 +97,11 @@ async function bundledCode(entry: string): Promise<string> {
   return output.map((file) => (file.type === "chunk" ? file.code : "")).join("\n");
 }
 
-// Unit under test: the built browser entries with everything they import (their own subpaths, intl-messageformat),
-// as an app bundles them: the runtime formats compiled catalogs, so no parser may reach a browser. Control: the
-// formatter's source, bundled the same way, carries the parser (from source intl-messageformat binds it at load).
+// Unit under test: the built browser entries with everything they import (their own subpaths), as an app bundles them:
+// the runtime evaluates compiled catalogs directly, so no parser may reach a browser. Control: the tools' ICU parser
+// module, bundled the same way, carries the parser's error codes.
 it.each([
-  ["src/formatter.ts", PARSER_ERROR_CODES],
+  ["tools/src/icu-parse.ts", PARSER_ERROR_CODES],
   ["dist/react.js", []],
   ["dist/core.js", []],
   ["dist/start.js", []],
@@ -342,11 +341,6 @@ it("sees dist/tools and the tools' dependencies in the graph of /vite", async ()
   expect([...external].some((id) => isToolsDependency(id))).toBe(true);
 });
 
-// The subpath the contract lets hold intl-messageformat's code: the runtime's one formatter, built without the parser
-// (the bundling test above holds its build to no parser either).
-const FORMATTER_SUBPATH = "./internal/formatter";
-const FORMATTER_ENTRY = reachOf(FORMATTER_SUBPATH, "default").entry;
-
 // The CommonJS requires a chunk calls, by callee: `require`, bare or as the bundler's `__require` shim, optional calls
 // included, as its parsed code calls them (comments and strings name none). The runtime is ESM-only, and a built-in
 // loaded this way leaves no import for the checks above to see (tsdown rewrites `require("fs")` to `__require("fs")`).
@@ -403,14 +397,18 @@ function bundledPackages(file: string): ReadonlyArray<string> {
   return sources.flatMap((source) => NODE_MODULES_PACKAGE.exec(new URL(source, mapUrl).pathname)?.[1] ?? []);
 }
 
-// Control: the map reading sees a bundled package where one is: the formatter bundles intl-messageformat.
-it("reads intl-messageformat from the built formatter's source map", () => {
-  expect(FORMATTER_ENTRY).toEqual(expect.any(String));
-  expect(bundledPackages(FORMATTER_ENTRY ?? "")).toContain("intl-messageformat");
+// Control: the map reading sees a bundled package where one is: the tools' build bundles effect.
+it("reads effect from the built tools' source maps", async () => {
+  const { modules } = await reach("./vite", "default");
+  const packages = [...modules]
+    .filter((file) => file.startsWith(TOOLS_DIST))
+    .flatMap((file) => bundledPackages(file));
+
+  expect(packages).toContain("effect");
 });
 
-// Each tools dependency (every `@effect/*` package among them), `effect` or ICU parser package a reached runtime module
-// bundles, by its file: `effect` outside the `/effect` entry, and the ICU packages outside the formatter.
+// Each tools dependency (every `@effect/*` package among them), `effect` outside `/effect`, or any intl-messageformat /
+// @formatjs package a reached runtime module bundles, by its file.
 function inlined(modules: ReadonlySet<string>): ReadonlyArray<string> {
   return [...modules]
     .filter((file) => file.startsWith(RUNTIME_DIST) && !file.startsWith(TOOLS_DIST))
@@ -420,18 +418,18 @@ function inlined(modules: ReadonlySet<string>): ReadonlyArray<string> {
           (name) =>
             TOOLS_DEPENDENCIES.some((pattern) => pattern.test(name)) ||
             (EFFECT.test(name) && file !== EFFECT_ENTRY) ||
-            (ICU_PARSER.test(name) && file !== FORMATTER_ENTRY)
+            ICU_PARSER.test(name)
         )
         .map((name) => `${relative(RUNTIME_DIST, file)} ${name}`)
     );
 }
 
 // Unit under test: each runtime subpath's import graph under each consumer condition set, as above, the code it emits
-// and the sources its built modules' maps name. Oracle: the tools stay out of what reaches apps' bundles and browsers:
-// no module of dist/tools, none of the tools' own dependencies (oxc, the source map reader, `@effect/*`, Node's built-ins) imported or
-// inlined, no `effect` inlined outside `/effect`, no ICU parser package imported, whose parser-free build the formatter
-// bundles, or inlined outside it, none of the parser's error codes in the emitted code, so a parser inlined into a
-// built module fails as an imported one does, and no CommonJS require, which loads a module no import names.
+// and the sources its built modules' maps name. Oracle: the tools and intl-messageformat / @formatjs stay out of what
+// reaches apps' bundles and browsers: no module of dist/tools, none of the tools' own dependencies (oxc, the source map
+// reader, `@effect/*`, Node's built-ins) imported or inlined, no `effect` inlined outside `/effect`, zero
+// intl-messageformat or `@formatjs/*` packages imported or inlined in any runtime subpath, none of the parser's error
+// codes in the emitted code, and no CommonJS require, which loads a module no import names.
 it.each(CASES)("%s under %s reaches no tools build, tools dependency or ICU parser", (subpath, condition) => {
   const { modules, external, chunks } = reachOf(subpath, condition);
   const code = chunks.map((chunk) => chunk.code).join("\n");
@@ -441,8 +439,7 @@ it.each(CASES)("%s under %s reaches no tools build, tools dependency or ICU pars
     dependencies: [...external].filter((id) => isToolsDependency(id)),
     inlined: inlined(modules),
     parser: [...external].filter((id) => ICU_PARSER.test(id)),
-    parserCode:
-      subpath === FORMATTER_SUBPATH ? [] : PARSER_ERROR_CODES.filter((codeName) => code.includes(codeName)),
+    parserCode: PARSER_ERROR_CODES.filter((codeName) => code.includes(codeName)),
     require: chunks.flatMap((chunk) => commonJsRequires(chunk.fileName, chunk.code)),
   }).toEqual({ tools: [], dependencies: [], inlined: [], parser: [], parserCode: [], require: [] });
 });

@@ -2,7 +2,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
-import type { CreateIntlOptions, Descriptor, NegotiateLocaleOptions } from "@elmeragroup/intl/core";
+import type { CreateIntlOptions, Descriptor, Formats, NegotiateLocaleOptions } from "@elmeragroup/intl/core";
 import { createIntl, msg, negotiateLocale } from "@elmeragroup/intl/core";
 import { CurrentIntl } from "@elmeragroup/intl/effect";
 import type { RequestConfig } from "@elmeragroup/intl/next/server";
@@ -15,8 +15,14 @@ const intl = createIntl({ locale: "en", catalog: english(), timeZone: "UTC" });
 // @ts-expect-error a catalog is compiled (a *.po import, loadCatalog): translations by source are not one
 createIntl({ locale: "nb", catalog: { Hello: "Hei" }, timeZone: "UTC" });
 // @ts-expect-error nor is the compiled shape built by hand, which only compileCatalog brands
-createIntl({ locale: "nb", catalog: { v: 1, m: {} }, timeZone: "UTC" });
+createIntl({ locale: "nb", catalog: { v: 2, m: {} }, timeZone: "UTC" });
 intl.t("Hello {name}", { name: "x" });
+// A number style's options stay mutable, as next-intl's (and the previous release's) `Formats` types them.
+const appFormats: Formats = { number: { decimal: {} } };
+const decimalStyle = appFormats.number?.decimal;
+if (decimalStyle !== undefined) {
+  decimalStyle.useGrouping = false;
+}
 intl.t("Select all");
 intl.t("Total {n, number}", { n: 1000 });
 intl.t("Total {n, number}", { n: 1000n });

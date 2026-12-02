@@ -112,13 +112,6 @@
       "types": "./dist/tools/vitest.d.ts",
       "import": "./dist/tools/vitest.js"
     },
-    "./internal/formatter": {
-      "elmera-source": {
-        "types": "./src/formatter.ts"
-      },
-      "types": "./dist/internal/formatter.d.ts",
-      "import": "./dist/internal/formatter.js"
-    },
     "./internal/catalog": {
       "elmera-source": "./src/catalog.ts",
       "types": "./dist/internal/catalog.d.ts",

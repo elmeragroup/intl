@@ -84,17 +84,25 @@ describe("formats", () => {
   });
 
   // The formats key describes options as passed; a caller changing its own options object afterwards must not
-  // change what another instance with equal options renders.
-  it("keeps an instance's styles when another caller mutates its own options", () => {
+  // change what another instance with equal options renders, and reusing the mutated formats object for a new
+  // `createIntl` must read its updated values instead of returning stale styles by reference identity.
+  it("keeps an instance's styles when another caller mutates its own options, and picks up mutations on a new instance", () => {
     const mutated: Intl.DateTimeFormatOptions = { year: "numeric" };
-    const first = translator("en", { dateTime: { reviewYear: mutated } });
+    const sharedFormats: Formats = { dateTime: { reviewYear: mutated } };
     const message = "In {minimum, date, reviewYear}";
+    const catalog = compiled("en", { [message]: "" }, sharedFormats);
+    const firstIntl = createIntl({ locale: "en", catalog, timeZone: OSLO, formats: sharedFormats });
 
-    expect(first.t(message, { minimum })).toBe("In 2026");
+    expect(firstIntl.t(message, { minimum })).toBe("In 2026");
     mutated.year = "2-digit";
-    const second = translator("en", { dateTime: { reviewYear: { year: "numeric" } } });
+    const secondIntl = createIntl({ locale: "en", catalog, timeZone: OSLO, formats: sharedFormats });
+    const thirdIntl = translator("en", { dateTime: { reviewYear: { year: "numeric" } } });
 
-    expect(second.t(message, { minimum })).toBe("In 2026");
+    expect([
+      firstIntl.t(message, { minimum }),
+      secondIntl.t(message, { minimum }),
+      thirdIntl.t(message, { minimum }),
+    ]).toEqual(["In 2026", "In 26", "In 2026"]);
   });
 
   it("feeds a dateTime style to {d, time, x} too", () => {

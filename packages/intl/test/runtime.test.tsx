@@ -4,7 +4,7 @@ import { isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import type { Catalog, CreateIntlOptions, Descriptor } from "@elmeragroup/intl/core";
+import type { Catalog, CreateIntlOptions, Descriptor, Formats } from "@elmeragroup/intl/core";
 import { createIntl, keyOf, msg, serialize } from "@elmeragroup/intl/core";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 import { IntlProvider, Select, T, Val, useT } from "@elmeragroup/intl/react";
@@ -81,8 +81,149 @@ describe("translations", () => {
     ).toBe('Les <a href="/a"></a> og <a href="/b">det</a>');
   });
 
+  // Oracle: intl-messageformat passes `[""]` for `<x0>{name}</x0>` when `name === ""`, and `[]` for `<x0></x0>`.
+  it("passes empty string children for an empty <Val> inside a tag while empty <x0></x0> clears children to undefined", () => {
+    const received: Array<ReactNode> = [];
+    function Label({ children }: { readonly children?: ReactNode }) {
+      received.push(children);
+
+      return <span>{children}</span>;
+    }
+
+    const catalog = compiled("nb", {
+      "<x0>{name}</x0>": "<x0>{name}</x0>",
+      "<x0>English</x0>": "<x0></x0>",
+    });
+    render(
+      "nb",
+      catalog,
+      <>
+        <T>
+          <Label>
+            <Val name="" />
+          </Label>
+        </T>
+        <T>
+          <Label>English</Label>
+        </T>
+      </>
+    );
+
+    expect(received).toEqual(["", undefined]);
+  });
+
+  it("isolates mutable t and format objects across createIntl instances on the same catalog", () => {
+    const catalog = compiled("nb", { Hello: "Hei" });
+    const firstIntl = createIntl({ locale: "nb", catalog, timeZone: "UTC" });
+    const secondIntl = createIntl({ locale: "nb", catalog, timeZone: "UTC" });
+
+    Object.assign(firstIntl.format, { number: () => "tampered" });
+    Object.assign(firstIntl.t, { from: () => "tampered" });
+
+    expect(secondIntl.format.number(42)).toBe("42");
+    expect(secondIntl.t.from(msg("Hello"))).toBe("Hei");
+  });
+
   it("formats plurals in the locale", () => {
     expect(render("nb", nb, fixture(10))).toBe("Du har 2 ordrer");
+  });
+
+  // Oracle: createIntl's contract that a catalog of another catalog version is rejected at construction. Version 1 is
+  // the AST encoding the previous release shipped; this runtime reads only its own IR, so it must refuse to run one.
+  it("rejects a catalog in the previous release's encoding at construction", () => {
+    const previous = { v: 1, m: {} };
+
+    // @ts-expect-error a hand-built payload is no Catalog; a stale build artifact reaches the runtime untyped all the same
+    expect(() => createIntl({ locale: "nb", catalog: previous, timeZone: "UTC" })).toThrow(
+      "catalog version 1"
+    );
+  });
+
+  // Oracle: intl-messageformat's resolveLocale, which the previous release ran for every catalog hit, throws a
+  // RangeError for a locale that is no BCP 47 tag; `t` reports it and throws, for a plain translation and a message.
+  it("reports and throws an invalid locale on every catalog hit, as the previous release did", () => {
+    const reports: Array<string> = [];
+    const intl = createIntl({
+      locale: "en_US",
+      catalog: compiled("nb", { Hello: "Hei", "Hi {name}": "Hei {name}" }),
+      timeZone: "UTC",
+      onError: (error, key) => reports.push(`${key}: ${error.name}`),
+    });
+
+    expect(() => Intl.NumberFormat.supportedLocalesOf("en_US")).toThrow(RangeError);
+    for (let call = 0; call < 2; call += 1) {
+      expect(() => intl.t("Hello")).toThrow(RangeError);
+      expect(() => intl.t("Hi {name}", { name: "Ada" })).toThrow(RangeError);
+    }
+    expect(reports).toEqual([
+      "Hello: RangeError",
+      "Hi {name}: RangeError",
+      "Hello: RangeError",
+      "Hi {name}: RangeError",
+    ]);
+  });
+
+  // Oracle: a key the catalog lacks renders its own caller's source. `t.from` with a context and `t` with that
+  // context's `\u0004` key share a key, never a fallback, in either order.
+  it("renders each caller's own source for a key the catalog lacks, in either call order", () => {
+    const nbIntl = createIntl({ locale: "nb", catalog: compiled("nb", {}), timeZone: "UTC" });
+    const svIntl = createIntl({ locale: "sv", catalog: compiled("sv", {}), timeZone: "UTC" });
+
+    expect(nbIntl.t.from(msg("Open", { context: "verb" }))).toBe("Open");
+    expect(nbIntl.t("verb\u0004Open")).toBe("verb\u0004Open");
+    expect(svIntl.t("verb\u0004Open")).toBe("verb\u0004Open");
+    expect(svIntl.t.from(msg("Open", { context: "verb" }))).toBe("Open");
+  });
+
+  // Oracle: `Intl.NumberFormat` rejects the locale `fr\u0000UTC` (a RangeError), which next-intl's formatter reports
+  // and falls back from; a binding keyed by joined strings would hand it the valid `fr` binding instead.
+  it("keeps locale and zone pairs that join to equal strings apart", () => {
+    const catalog = compiled("fr", {});
+    const reports: Array<string> = [];
+    createIntl({ locale: "en", catalog, timeZone: "UTC" });
+    const frIntl = createIntl({ locale: "fr", catalog, timeZone: "UTC\u0000X" });
+    const invalidIntl = createIntl({
+      locale: "fr\u0000UTC",
+      catalog,
+      timeZone: "X",
+      onError: (error) => reports.push(error.message),
+    });
+
+    expect(frIntl.format.number(1234)).toBe(new Intl.NumberFormat("fr").format(1234));
+    expect(() => new Intl.NumberFormat("fr\u0000UTC")).toThrow(RangeError);
+    expect(invalidIntl.format.number(1234)).toBe("1234");
+    expect(reports).toHaveLength(1);
+  });
+
+  // Oracle: `Intl.NumberFormat` rejects `maximumFractionDigits: Infinity` (a RangeError) and accepts `undefined`, so a
+  // formats object mutated from one to the other must not reuse the first one's prepared styles.
+  it("prepares formats again after a style option changes to a value JSON would write alike", () => {
+    const catalog = compiled("en", {});
+    const formats: Formats = { number: { precise: { maximumFractionDigits: undefined } } };
+    const precise = formats.number?.precise;
+
+    if (precise === undefined) {
+      throw new Error("the style is defined above");
+    }
+
+    const reports: Array<string> = [];
+    const firstIntl = createIntl({ locale: "en", catalog, timeZone: "UTC", formats });
+
+    expect(firstIntl.format.number(1.5, "precise")).toBe("1.5");
+    precise.maximumFractionDigits = Number.POSITIVE_INFINITY;
+    const mutatedIntl = createIntl({
+      locale: "en",
+      catalog,
+      timeZone: "UTC",
+      formats,
+      onError: (error) => reports.push(error.message),
+    });
+
+    expect(() => new Intl.NumberFormat("en", { maximumFractionDigits: Number.POSITIVE_INFINITY })).toThrow(
+      RangeError
+    );
+    expect(mutatedIntl.format.number(1.5, "precise")).toBe("1.5");
+    expect(reports).toHaveLength(1);
   });
 
   it("looks up by context", () => {
@@ -426,14 +567,23 @@ describe("plain arguments take text", () => {
     expect(seen).toEqual([]);
   });
 
-  // The report is intl-messageformat's MissingValueError, which the plain argument's getter builds with no message.
+  // The report is the runtime's MissingValueError (code: "MISSING_VALUE"), naming the caller's argument.
   it("names a missing plain argument by its own name, and reports it", () => {
     const { intl, reports } = recording("en", english("Hi {name}"));
-    // @ts-expect-error the value is missing on purpose
-    expect(() => intl.t("Hi {name}", {})).toThrow('"name"');
-    expect(reports).toEqual([
-      ['The intl string context variable "name" was not provided to the string "undefined"', "Hi {name}"],
-    ]);
+    let caught: unknown;
+    try {
+      // @ts-expect-error the value is missing on purpose
+      intl.t("Hi {name}", {});
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toMatchObject({
+      code: "MISSING_VALUE",
+      argument: "name",
+      message: 'Missing value for argument "name"',
+    });
+    expect(reports).toEqual([['Missing value for argument "name"', "Hi {name}"]]);
   });
 
   it("does not require an argument in an unselected ICU branch", () => {

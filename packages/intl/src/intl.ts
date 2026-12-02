@@ -2,16 +2,34 @@
 import type { GetICUArgs } from "@schummar/icu-type-parser";
 
 import type { Catalog } from "./catalog";
-import { CATALOG_VERSION, decodeAst, isLiteralSource, SOURCE_LOCALE } from "./catalog";
+import { isLiteralSource, readCatalogEntry } from "./catalog";
 import type { Format } from "./format";
 import { createFormat } from "./format";
-import type { CompiledAst, FormatSettings, Formats, MessageValue, RichValues } from "./icu";
-import { formatAst, fromAst, resolveFormats } from "./icu";
+import type {
+  Formats,
+  LocaleBound,
+  MessageValue,
+  PositionalTagRenderer,
+  ResolvedEntry,
+  RichValues,
+} from "./icu";
+import {
+  bindCatalog,
+  EMPTY_VALUES,
+  englishContextOf,
+  evalRich,
+  evalText,
+  isEnglishFallback,
+  LITERAL_SOURCE,
+  rememberEntry,
+  assertBoundLocale,
+  isBoundLocaleValid,
+} from "./icu";
 import { hashKey, keyOf } from "./message";
 
 export type { Catalog } from "./catalog";
 export type { Format, RelativeTimeOptions } from "./format";
-export type { CompiledAst, Formats, MessageValue, RichValues } from "./icu";
+export type { Formats, MessageValue, RichValues } from "./icu";
 
 /**
  * What an `IntlInstance` is built from. Serializable, so a server can hand it to a client provider. A field takes
@@ -109,7 +127,12 @@ export type FormatOutcome<R> =
   | { readonly _tag: "FormatFailed"; readonly thrown: unknown };
 
 /** Rich formatting for `<T>`. Not part of the app API, so every app call site stays an extractable `t("literal")`. */
-export type RichFormat = <R>(message: MessageRef, values: RichValues<R>) => FormatOutcome<R>;
+export type RichFormat = <R, E = never>(
+  message: MessageRef,
+  values: RichValues<R>,
+  elements?: ReadonlyArray<E>,
+  renderTag?: PositionalTagRenderer<E, R>
+) => FormatOutcome<R>;
 
 /** Key of the rich formatter on an `IntlInstance`; only the package's `<T>` reads it. */
 export const FORMAT: unique symbol = Symbol("elmera.intl.format");
@@ -139,6 +162,8 @@ export type CreateIntlOptions = IntlConfig & {
    */
   readonly onError?: (error: Error, key: string) => void;
 };
+
+type Report = (error: Error, key: string) => void;
 
 // Each (key, message) pair the default has logged in this loaded copy of the runtime, so a problem a page or request
 // hits on every render logs once. Cleared at REPORTED_LIMIT, which bounds the memory a long-lived server keeps: past
@@ -186,6 +211,7 @@ export function msg<const M extends string>(
   message: string extends M ? never : M,
   options?: MessageOptions
 ): Descriptor<M> {
+  // A plain object of two strings: React Flight passes it from a Server to a Client Component only without symbol keys.
   const descriptor: Omit<Descriptor<M>, typeof DESCRIPTOR> = { message, context: options?.context };
 
   // SAFETY: Descriptor's brand is a declared-only symbol, so no runtime value carries it. msg() is the only
@@ -214,55 +240,228 @@ export class MessageNotExtracted extends Error {
   }
 }
 
-/** One catalog entry, decoded at its first lookup. */
-type Entry = { readonly compiled: CompiledAst; readonly english: boolean };
-
-/** A catalog's decoded entries and its English-marker keys, shared by every instance built from that catalog. */
-type Decoded = { readonly entries: Map<string, Entry>; readonly english: ReadonlySet<string> };
-
-// Per catalog object: a request's createIntl (and a provider's re-render) reuses the catalog's decoded entries.
-const decodedByCatalog = new WeakMap<Catalog, Decoded>();
-
-function decodedOf(catalog: Catalog): Decoded {
-  const cached = decodedByCatalog.get(catalog);
-
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  // A catalog from another compiler version would decode wrongly: a build or install defect, not a request's.
-  if (catalog.v !== CATALOG_VERSION) {
-    throw new Error(
-      `@elmeragroup/intl: catalog version ${String(catalog.v)}, this runtime reads ${CATALOG_VERSION}; another version of @elmeragroup/intl compiled it: install one version and rebuild the catalogs with it`
-    );
-  }
-
-  const decoded = { entries: new Map<string, Entry>(), english: new Set(catalog.e) };
-  decodedByCatalog.set(catalog, decoded);
-
-  return decoded;
-}
-
-// The catalog's entry for a message key, or undefined when the compiler left it out (or it was never extracted).
-function lookup(catalog: Catalog, key: string): Entry | undefined {
-  const { entries, english } = decodedOf(catalog);
+function resolveKey(bound: LocaleBound, key: string): ResolvedEntry | undefined {
   const hash = hashKey(key);
-  const cached = entries.get(hash);
-
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  const ir = Object.hasOwn(catalog.m, hash) ? catalog.m[hash] : undefined;
+  const ir = readCatalogEntry(bound.catalog, hash);
 
   if (ir === undefined) {
     return undefined;
   }
 
-  const entry = { compiled: fromAst(decodeAst(ir)), english: english.has(hash) };
-  entries.set(hash, entry);
+  // A hit is remembered only under a valid locale, so an invalid one reaches `assertBoundLocale` on every call.
+  if (typeof ir === "string") {
+    if (isBoundLocaleValid(bound)) {
+      rememberEntry(bound, key, ir);
+    }
 
-  return entry;
+    return ir;
+  }
+
+  const englishList = bound.catalog.e;
+  let isEnglish = false;
+
+  if (englishList !== undefined && englishList.length > 0) {
+    let englishSet = bound.english;
+
+    if (englishSet === undefined) {
+      englishSet = new Set(englishList);
+      bound.english = englishSet;
+    }
+
+    isEnglish = englishSet.has(hash);
+  }
+
+  const resolved: ResolvedEntry = isEnglish ? { _en: true, expr: ir } : ir;
+
+  if (isEnglish || isBoundLocaleValid(bound)) {
+    rememberEntry(bound, key, resolved);
+  }
+
+  return resolved;
+}
+
+// The catalog's entry for `key`, or `undefined` when the catalog lacks it (the binding remembers a plain-text miss).
+// `cached` is what the caller's own table read returned, so a structured hit is looked up once.
+function catalogEntry(
+  bound: LocaleBound,
+  key: string,
+  cached: ResolvedEntry | typeof LITERAL_SOURCE | undefined
+): ResolvedEntry | undefined {
+  return cached === undefined ? resolveKey(bound, key) : cached === LITERAL_SOURCE ? undefined : cached;
+}
+
+// A key the catalog lacks renders its own caller's source: plain text as is, ICU syntax raw with a report. Only a
+// source that is its own key is remembered, so a `t.from` with a context never reads another caller's fallback for an
+// equal key (a context's `\u0004` key passed to `t` as a source).
+function sourceFallback(bound: LocaleBound, report: Report, key: string, source: string): boolean {
+  if (isLiteralSource(source)) {
+    if (key === source) {
+      rememberEntry(bound, key, LITERAL_SOURCE);
+    }
+
+    return true;
+  }
+
+  report(new MessageNotExtracted(source), key);
+
+  return false;
+}
+
+// What `t` and `t.from` share past the warm hit: the catalog lookup, the source fallback and the report.
+function translateMiss(
+  bound: LocaleBound,
+  report: Report,
+  cached: ResolvedEntry | typeof LITERAL_SOURCE | undefined,
+  key: string,
+  source: string,
+  values: Readonly<Record<string, MessageValue>> | undefined
+): string {
+  const hit = catalogEntry(bound, key, cached);
+
+  if (hit === undefined) {
+    sourceFallback(bound, report, key, source);
+
+    return source;
+  }
+
+  // A missing or wrongly typed value is the caller's bug, which the types and check rule out, and so is an invalid
+  // locale: report it, then `t` throws. The report runs in the catch clause, inside no try, so a throwing onError
+  // propagates. An English-fallback entry formats in `en`, so the locale is not its concern.
+  try {
+    if (typeof hit !== "string" && isEnglishFallback(hit)) {
+      return evalText(hit.expr, englishContextOf(bound), values ?? EMPTY_VALUES);
+    }
+
+    assertBoundLocale(bound);
+
+    return typeof hit === "string" ? hit : evalText(hit, bound, values ?? EMPTY_VALUES);
+  } catch (error) {
+    report(error instanceof Error ? error : new Error(String(error)), key);
+    throw error;
+  }
+}
+
+function formatRich<R, E>(
+  bound: LocaleBound,
+  report: Report,
+  message: MessageRef,
+  values: RichValues<R>,
+  elements?: ReadonlyArray<E>,
+  renderTag?: PositionalTagRenderer<E, R>
+): FormatOutcome<R> {
+  const hit = catalogEntry(bound, message.key, bound.table.get(message.key));
+
+  if (hit === undefined) {
+    return sourceFallback(bound, report, message.key, message.source)
+      ? { _tag: "Formatted", value: message.source }
+      : { _tag: "NotExtracted", source: message.source };
+  }
+
+  try {
+    if (typeof hit !== "string" && isEnglishFallback(hit)) {
+      return {
+        _tag: "Formatted",
+        value: evalRich(hit.expr, englishContextOf(bound), values, elements, renderTag),
+      };
+    }
+
+    assertBoundLocale(bound);
+
+    return {
+      _tag: "Formatted",
+      value: typeof hit === "string" ? hit : evalRich(hit, bound, values, elements, renderTag),
+    };
+  } catch (error) {
+    report(error instanceof Error ? error : new Error(String(error)), message.key);
+
+    return { _tag: "FormatFailed", thrown: error };
+  }
+}
+
+function makeTranslate(bound: LocaleBound, report: Report): Translate {
+  const { table } = bound;
+  const lookup = (key: string, source: string, values?: Readonly<Record<string, MessageValue>>): string => {
+    const hit = table.get(key);
+
+    if (typeof hit === "string") {
+      return hit;
+    }
+
+    return hit === LITERAL_SOURCE && key === source
+      ? source
+      : translateMiss(bound, report, hit, key, source, values);
+  };
+  const translate = (message: string, values?: Readonly<Record<string, MessageValue>>): string =>
+    lookup(message, message, values);
+  const from = (descriptor: Descriptor, values?: Readonly<Record<string, MessageValue>>): string =>
+    lookup(keyOf(descriptor.message, descriptor.context), descriptor.message, values);
+
+  // SAFETY: Translate's call signature and `from` only narrow the message to literals and type `values` from them; at
+  // runtime they are these functions, which accept any message and values. TypeScript cannot check a generic
+  // signature against a non-generic implementation.
+  return Object.assign(translate, { from }) as Translate;
+}
+
+// Thin shell holding only the serializable IntlConfig fields as own enumerable properties; `t`, `format`, `[FORMAT]`
+// and `[REPORT]` sit on the prototype (non-enumerable by spec, so spreads/rests/Object.assign copy only the config
+// without per-instance `Object.defineProperty`), and private fields keep execution state invisible to reflection.
+// Each instance owns its own lazy `t` and `format` bound to the shared immutable `LocaleBound` cache, so mutating
+// methods on one instance can never affect another.
+class IntlRuntime implements IntlInstance {
+  readonly locale: string;
+  readonly catalog: Catalog;
+  readonly timeZone: string;
+  readonly formats: Formats | undefined;
+  readonly #bound: LocaleBound;
+  readonly #onError: Report | undefined;
+  #t: Translate | undefined;
+  #format: Format | undefined;
+  #rich: RichFormat | undefined;
+
+  constructor(
+    locale: string,
+    catalog: Catalog,
+    timeZone: string,
+    formats: Formats | undefined,
+    bound: LocaleBound,
+    onError: Report | undefined
+  ) {
+    this.locale = locale;
+    this.catalog = catalog;
+    this.timeZone = timeZone;
+    this.formats = formats;
+    this.#bound = bound;
+    // By nullishness: a JavaScript app passes `onError: enabled ? report : null`, which gets the default as an absent
+    // handler does, not a TypeError in place of the fallback.
+    this.#onError = onError ?? undefined;
+  }
+
+  get t(): Translate {
+    this.#t ??= makeTranslate(this.#bound, this.#onError ?? reportToConsole);
+
+    return this.#t;
+  }
+
+  get format(): Format {
+    this.#format ??= createFormat(this.#bound, this.#onError ?? reportToConsole);
+
+    return this.#format;
+  }
+
+  get [FORMAT](): RichFormat {
+    if (this.#rich === undefined) {
+      const bound = this.#bound;
+      const report = this.#onError ?? reportToConsole;
+      this.#rich = (message, values, elements, renderTag) =>
+        formatRich(bound, report, message, values, elements, renderTag);
+    }
+
+    return this.#rich;
+  }
+
+  get [REPORT](): Report {
+    return this.#onError ?? reportToConsole;
+  }
 }
 
 /**
@@ -277,89 +476,7 @@ function lookup(catalog: Catalog, key: string): Entry | undefined {
  */
 export function createIntl(options: CreateIntlOptions): IntlInstance {
   const { locale, catalog, timeZone, formats, onError } = options;
-  const settings: FormatSettings = { locale, timeZone, formats: resolveFormats(formats) };
-  const sourceSettings: FormatSettings = { ...settings, locale: SOURCE_LOCALE };
-  const report = (error: Error, key: string) => {
-    // By truthiness, not `=== undefined`: a JavaScript app passes `onError: enabled ? report : null`, which gets the
-    // default as an absent handler does (main's `onError?.()` skipped it), not a TypeError in place of the fallback.
-    if (onError) {
-      onError(error, key);
-    } else {
-      reportToConsole(error, key);
-    }
-  };
-  // Up front, so a catalog of another version fails at construction, not at its first message.
-  decodedOf(catalog);
-  const format: RichFormat = (message, values) => {
-    const entry = lookup(catalog, message.key);
+  const bound = bindCatalog(catalog, locale, timeZone, formats);
 
-    if (entry === undefined) {
-      const { source } = message;
-
-      if (isLiteralSource(source)) {
-        return { _tag: "Formatted", value: source };
-      }
-
-      report(new MessageNotExtracted(source), message.key);
-
-      return { _tag: "NotExtracted", source };
-    }
-
-    // A missing or wrongly typed value is the caller's bug, which the types and check rule out: report it, then `t`
-    // throws and `<T>` renders its children. The report runs in the catch clause, inside no try, so a throwing
-    // onError propagates out of both.
-    try {
-      return {
-        _tag: "Formatted",
-        value: formatAst(entry.compiled, entry.english ? sourceSettings : settings, values),
-      };
-    } catch (error) {
-      report(error instanceof Error ? error : new Error(String(error)), message.key);
-
-      return { _tag: "FormatFailed", thrown: error };
-    }
-  };
-  const text = (message: MessageRef, values: Readonly<Record<string, MessageValue>>) => {
-    // Only <T> renders tags: a function from an untyped caller is never called (it could be a translator).
-    const outcome = format<string>(
-      message,
-      Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value !== "function"))
-    );
-
-    if (outcome._tag === "NotExtracted") {
-      return outcome.source;
-    }
-
-    // The formatter's own value, as it threw it: what `t` has always thrown.
-    if (outcome._tag === "FormatFailed") {
-      throw outcome.thrown;
-    }
-
-    return Array.isArray(outcome.value) ? outcome.value.join("") : outcome.value;
-  };
-  const translate = (message: string, values?: Readonly<Record<string, MessageValue>>) =>
-    text(sourceMessage(message, undefined), values ?? {});
-  const from = (descriptor: Descriptor, values?: Readonly<Record<string, MessageValue>>) =>
-    text(sourceMessage(descriptor.message, descriptor.context), values ?? {});
-  // SAFETY: Translate's call signature and `from` only narrow the message to literals and type `values` from them; at
-  // runtime they are these functions, which accept any message and values. TypeScript cannot check a generic
-  // signature against a non-generic implementation.
-  const t = Object.assign(translate, { from }) as Translate;
-  const intl: IntlInstance = {
-    locale,
-    catalog,
-    timeZone,
-    formats,
-    t,
-    format: createFormat(settings, report),
-    [FORMAT]: format,
-    [REPORT]: report,
-  };
-  // Not enumerable: spreads, rests, Object.assign/values/entries never copy t, so it is only reachable by the
-  // property name the extractor reads (`.t`, `["t"]`, `{ t }`). `format` likewise, so a spread instance stays the
-  // serializable config.
-  Object.defineProperty(intl, "t", { enumerable: false });
-  Object.defineProperty(intl, "format", { enumerable: false });
-
-  return intl;
+  return new IntlRuntime(locale, catalog, timeZone, formats, bound, onError);
 }

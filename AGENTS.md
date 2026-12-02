@@ -160,8 +160,7 @@ The public package publishes to npm from `main` through trusted publishing, once
 repository variable is `true`: a canary (`x.y.z-canary.<n>`) for every eligible checked push, and stable
 versions through the Version Packages PR ([CONTRIBUTING.md](CONTRIBUTING.md#releases)). It ships
 its `LICENSE` and a `NOTICE` with the licenses of the third-party code in its `dist`, declarations
-included: for the runtime, next-intl's relative-time rules and intl-messageformat and its
-`@formatjs` dependencies bundled into the formatter; for the tools, `effect` and `@effect/platform-node-shared`
+included: for the runtime, next-intl's relative-time rules and cyrb53; for the tools, `effect` and `@effect/platform-node-shared`
 bundled into `dist/tools`, the `@oxlint/plugins`, `type-fest` and `@types/json-schema` declarations inlined into
 `dist/tools/oxlint.d.ts`, and po-parser, whose PO reader and writer its codec ports
 (`tools/test/po-conformance/LICENSE-po-parser` beside the ported tests). Code copied or

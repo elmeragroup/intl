@@ -1,7 +1,7 @@
-// The compiled catalog: what `compileCatalog` (the tools' `/compile`) emits and the runtime reads with no ICU parser. Entries are
-// keyed by `hashKey(keyOf(source, context))`; each value is the parser's AST as compact tuples, literals as plain
-// strings. The IR exists only in generated output, never in a committed file, so `CATALOG_VERSION` can change freely.
-import type { MessageFormatElement } from "./icu";
+// The compiled catalog: what `compileCatalog` (the tools' `/compile`) emits and the runtime executes directly with no
+// ICU parser and no decode step. Entries are keyed by `hashKey(keyOf(source, context))`; plain messages are bare
+// strings, structured messages are compact executable tuples referencing deduplicated typed style pools (`ns`, `ds`,
+// `ts`). The IR exists only in generated output, never in a committed file, so `CATALOG_VERSION` can change freely.
 
 /**
  * The locale sources are written in. Its catalog compiles the msgids, and an entry compiled from the source for want
@@ -9,45 +9,126 @@ import type { MessageFormatElement } from "./icu";
  */
 export const SOURCE_LOCALE = "en";
 
-/** Version of the catalog shape and its IR. The runtime rejects a catalog of another version. */
-export const CATALOG_VERSION = 1;
+/** Version of the catalog shape and its executable IR. The runtime rejects a catalog of another version. */
+export const CATALOG_VERSION = 2;
 
-// The parser's element types (TYPE in @formatjs/icu-messageformat-parser, which intl-messageformat does not
-// re-export); the IR reuses them as tuple tags. `#` is the bare 0, and an ordinal plural gets its own tag.
-const LITERAL = 0;
-const ARGUMENT = 1;
-const NUMBER = 2;
-const DATE = 3;
-const TIME = 4;
-const SELECT = 5;
-const PLURAL = 6;
-const POUND = 7;
-const TAG = 8;
-const ORDINAL = 9;
+/** ECMA-402 `Intl.NumberFormat` options (including v3 fields), as next-intl types a number style. */
+export type NumberStyle = Omit<Intl.NumberFormatOptions, "signDisplay" | "useGrouping"> & {
+  localeMatcher?: "lookup" | "best fit";
+  style?: "decimal" | "percent" | "currency" | "unit";
+  compactDisplay?: "short" | "long";
+  currencyDisplay?: "symbol" | "code" | "name" | "narrowSymbol";
+  currencySign?: "standard" | "accounting";
+  notation?: "standard" | "scientific" | "engineering" | "compact";
+  signDisplay?: "auto" | "always" | "never" | "exceptZero" | "negative";
+  unit?: string;
+  unitDisplay?: "long" | "short" | "narrow";
+  numberingSystem?: string;
+  minimumIntegerDigits?: number;
+  minimumSignificantDigits?: number;
+  maximumSignificantDigits?: number;
+  minimumFractionDigits?: number;
+  maximumFractionDigits?: number;
+  trailingZeroDisplay?: "auto" | "stripIfInteger";
+  roundingPriority?: "auto" | "morePrecision" | "lessPrecision";
+  roundingIncrement?: number;
+  roundingMode?:
+    | "ceil"
+    | "floor"
+    | "expand"
+    | "trunc"
+    | "halfCeil"
+    | "halfFloor"
+    | "halfExpand"
+    | "halfTrunc"
+    | "halfEven";
+  useGrouping?: "min2" | "auto" | "always" | boolean;
+};
 
-type Element<T extends MessageFormatElement["type"]> = Extract<MessageFormatElement, { type: T }>;
-type NumberStyle = NonNullable<Element<typeof NUMBER>["style"]>;
-type DateTimeStyle = NonNullable<Element<typeof DATE>["style"]>;
+/** Stripped number skeleton options stored in `catalog.ns`, including an optional `::scale/N` multiplier. */
+export type IrNumberOptions = NumberStyle & {
+  /** Multiplier from a `::scale/N` skeleton token, applied before formatting. */
+  readonly scale?: number;
+};
 
-/** A plural's or select's arms, by key (`one`, `=0`, `other`, a select value). */
-export type IrOptions = Readonly<Record<string, IrNodes>>;
+/** One entry in `catalog.ns`: a named number style reference, or stripped number skeleton options. */
+export type IrNumberStyle = string | Readonly<IrNumberOptions>;
 
-/** One message node. A number's or date's style is the parser's: a named style, or its parsed skeleton. */
-export type IrNode =
+/** One entry in `catalog.ds` or `catalog.ts`: a named date/time style reference, or stripped skeleton options. */
+export type IrDateTimeStyle = string | Readonly<Intl.DateTimeFormatOptions>;
+
+/** Deduplicated typed style pools referenced by `OP_NUM` (`ns`), `OP_DATE` (`ds`) and `OP_TIME` (`ts`). */
+export type CatalogStyles = {
+  /** Number styles indexed by `OP_NUM`. */
+  readonly ns?: ReadonlyArray<IrNumberStyle> | undefined;
+  /** Date styles indexed by `OP_DATE`. */
+  readonly ds?: ReadonlyArray<IrDateTimeStyle> | undefined;
+  /** Time styles indexed by `OP_TIME`. */
+  readonly ts?: ReadonlyArray<IrDateTimeStyle> | undefined;
+};
+
+/** Opcode: general sequence of literals, `#` (`0`), and structured expressions. */
+export const OP_SEQ = 0;
+/** Opcode: specialized single plain variable interpolation `[OP_VAR1, l0, arg, l1]`. */
+export const OP_VAR1 = 1;
+/** Opcode: specialized two plain variable interpolation `[OP_VAR2, l0, a0, l1, a1, l2]`. */
+export const OP_VAR2 = 2;
+/** Opcode: specialized plural branch with a single `#`: `[OP_POUND1, l0, l1]`. */
+export const OP_POUND1 = 3;
+/** Opcode: plain variable `{arg}` inside a sequence. */
+export const OP_ARG = 4;
+/** Opcode: formatted number `{arg, number, ...}` with optional `catalog.ns` style index. */
+export const OP_NUM = 5;
+/** Opcode: formatted date `{arg, date, ...}` with optional `catalog.ds` style index. */
+export const OP_DATE = 6;
+/** Opcode: formatted time `{arg, time, ...}` with optional `catalog.ts` style index. */
+export const OP_TIME = 7;
+/** Opcode: select `{arg, select, ...}` with hoisted `other` branch. */
+export const OP_SELECT = 8;
+/** Opcode: cardinal plural `{arg, plural, ...}` with separate exact/category maps and hoisted `other`. */
+export const OP_PLURAL = 9;
+/** Opcode: ordinal plural `{arg, selectordinal, ...}` with separate exact/category maps and hoisted `other`. */
+export const OP_ORDINAL = 10;
+/** Opcode: rich tag `<tag>body</tag>`; positional tags `x0..xN` are stored as numeric indices `0..N`. */
+export const OP_TAG = 11;
+
+/** Map from select key, exact plural value (without leading `=`), or CLDR plural category to its compiled branch. */
+export type IrBranchMap = Readonly<Record<string, IrEntry>>;
+
+/** One element inside an `OP_SEQ` tuple: a literal string, `0` for `#`, or a structured expression. */
+export type IrPart = string | 0 | IrExpr;
+
+/** One executable structured message node. */
+export type IrExpr =
+  | readonly [typeof OP_SEQ, ReadonlyArray<IrPart>]
+  | readonly [typeof OP_VAR1, string, string, string]
+  | readonly [typeof OP_VAR2, string, string, string, string, string]
+  | readonly [typeof OP_POUND1, string, string]
+  | readonly [typeof OP_ARG, string]
+  | readonly [typeof OP_NUM, string]
+  | readonly [typeof OP_NUM, string, number]
+  | readonly [typeof OP_DATE, string]
+  | readonly [typeof OP_DATE, string, number]
+  | readonly [typeof OP_TIME, string]
+  | readonly [typeof OP_TIME, string, number]
+  | readonly [typeof OP_SELECT, string, IrBranchMap, IrEntry]
+  | readonly [typeof OP_PLURAL, string, IrBranchMap | 0, IrBranchMap | 0, IrEntry]
+  | readonly [typeof OP_PLURAL, string, IrBranchMap | 0, IrBranchMap | 0, IrEntry, number]
+  | readonly [typeof OP_ORDINAL, string, IrBranchMap | 0, IrBranchMap | 0, IrEntry]
+  | readonly [typeof OP_ORDINAL, string, IrBranchMap | 0, IrBranchMap | 0, IrEntry, number]
+  | readonly [typeof OP_TAG, string | number, IrEntry];
+
+/** One compiled catalog entry or branch: a bare string for plain text, or an executable tuple. */
+export type IrEntry = string | IrExpr;
+
+/**
+ * JSON-serializable wire view of `IrEntry` stored on `Catalog.m`. Uses `ReadonlyArray` rather than recursive fixed-length
+ * tuples so framework serialization validators (such as TanStack Start's `ValidateSerializable`) do not hit circular
+ * tuple-mapping limits on `Catalog`.
+ */
+export type IrWireEntry =
   | string
-  | 0
-  | readonly [typeof ARGUMENT, string]
-  | readonly [typeof NUMBER, string]
-  | readonly [typeof NUMBER, string, NumberStyle]
-  | readonly [typeof DATE | typeof TIME, string]
-  | readonly [typeof DATE | typeof TIME, string, DateTimeStyle]
-  | readonly [typeof SELECT, string, IrOptions]
-  | readonly [typeof PLURAL | typeof ORDINAL, string, IrOptions]
-  | readonly [typeof PLURAL | typeof ORDINAL, string, IrOptions, number]
-  | readonly [typeof TAG, string, IrNodes];
-
-/** A node list: a lone literal as a plain string, otherwise the nodes. */
-export type IrNodes = string | ReadonlyArray<IrNode>;
+  | ReadonlyArray<string | number | Readonly<Record<string, IrWireEntry>> | IrWireEntry>;
 
 declare const COMPILED: unique symbol;
 
@@ -60,30 +141,80 @@ export type Catalog = {
   /** `CATALOG_VERSION` of the compiler that made it, which may be another package version's. */
   readonly v: number;
   /** Entries by hashed key. An entry whose message is its own source text is left out (see `isLiteralSource`). */
-  readonly m: Readonly<Record<string, IrNodes>>;
+  readonly m: Readonly<Record<string, IrWireEntry>>;
+  /** Deduplicated number styles indexed by `OP_NUM`; omitted when empty. */
+  readonly ns?: ReadonlyArray<IrNumberStyle>;
+  /** Deduplicated date styles indexed by `OP_DATE`; omitted when empty. */
+  readonly ds?: ReadonlyArray<IrDateTimeStyle>;
+  /** Deduplicated time styles indexed by `OP_TIME`; omitted when empty. */
+  readonly ts?: ReadonlyArray<IrDateTimeStyle>;
   /** Hashed keys of entries compiled from the English source for want of a translation; they format in `en`. */
   readonly e?: ReadonlyArray<string>;
   readonly [COMPILED]: true;
 };
 
 /**
+ * Read a compiled `IrEntry` from `catalog.m` by wire hash, using `Object.hasOwn` to guard against prototype keys.
+ *
+ * @param catalog - The branded compiled catalog.
+ * @param hash - The wire key from `hashKey`.
+ * @returns The compiled entry, or `undefined` when absent.
+ */
+export function readCatalogEntry(catalog: Catalog, hash: string): IrEntry | undefined {
+  const { m } = catalog;
+
+  if (!Object.hasOwn(m, hash)) {
+    return undefined;
+  }
+
+  // SAFETY: `makeCatalog` is the sole branded constructor of `Catalog` and only populates `m` with validated `IrEntry`
+  // values; `IrWireEntry` widens only the tuple-length precision for framework serialization validators.
+  return m[hash] as IrEntry | undefined;
+}
+
+type CatalogPayload = {
+  v: number;
+  m: Readonly<Record<string, IrWireEntry>>;
+  ns?: ReadonlyArray<IrNumberStyle>;
+  ds?: ReadonlyArray<IrDateTimeStyle>;
+  ts?: ReadonlyArray<IrDateTimeStyle>;
+  e?: ReadonlyArray<string>;
+};
+
+/**
  * Make a catalog from compiled entries. For `compileCatalog` only: the entries must be its validated output.
  *
- * @param entries - IR by hashed key.
+ * @param entries - Compiled IR entries by hashed key.
  * @param english - Hashed keys of the entries compiled from the English source.
+ * @param styles - Deduplicated typed style pools referenced by style indices in `entries`.
  * @returns The catalog.
  */
 export function makeCatalog(
-  entries: ReadonlyArray<readonly [string, IrNodes]>,
-  english: ReadonlyArray<string>
+  entries: ReadonlyArray<readonly [string, IrEntry]>,
+  english: ReadonlyArray<string>,
+  styles?: CatalogStyles
 ): Catalog {
-  const catalog: Omit<Catalog, typeof COMPILED> =
-    english.length === 0
-      ? { v: CATALOG_VERSION, m: Object.fromEntries(entries) }
-      : { v: CATALOG_VERSION, m: Object.fromEntries(entries), e: english };
+  const m = Object.fromEntries(entries);
+  const catalog: CatalogPayload = { v: CATALOG_VERSION, m };
+
+  if (styles?.ns !== undefined && styles.ns.length > 0) {
+    catalog.ns = styles.ns;
+  }
+
+  if (styles?.ds !== undefined && styles.ds.length > 0) {
+    catalog.ds = styles.ds;
+  }
+
+  if (styles?.ts !== undefined && styles.ts.length > 0) {
+    catalog.ts = styles.ts;
+  }
+
+  if (english.length > 0) {
+    catalog.e = english;
+  }
 
   // SAFETY: Catalog's brand is a declared-only symbol, so no runtime value carries it. compileCatalog is this
-  // function's only caller, after decoding each entry back to its parsed AST and dry-formatting it.
+  // function's only caller, after JSON-round-tripping and dry-formatting every entry.
   return catalog as Catalog;
 }
 
@@ -96,115 +227,16 @@ export function makeCatalog(
  * @returns `true` when the source is its own rendering.
  */
 export function isLiteralSource(source: string): boolean {
-  return !/[{}<>']/u.test(source);
-}
+  for (let i = 0; i < source.length; i += 1) {
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII ICU syntax characters sit in single BMP code units
+    const code = source.charCodeAt(i);
 
-/**
- * Encode a parsed AST as IR.
- *
- * @param ast - The parser's AST.
- * @returns The IR.
- */
-export function encodeAst(ast: ReadonlyArray<MessageFormatElement>): IrNodes {
-  const [first] = ast;
-
-  if (ast.length === 1 && first?.type === LITERAL) {
-    return first.value;
-  }
-
-  return ast.map((element) => encodeNode(element));
-}
-
-function encodeOptions(options: Element<typeof SELECT>["options"]): IrOptions {
-  return Object.fromEntries(Object.entries(options).map(([key, option]) => [key, encodeAst(option.value)]));
-}
-
-function encodeNode(element: MessageFormatElement): IrNode {
-  switch (element.type) {
-    case LITERAL:
-      return element.value;
-    case ARGUMENT:
-      return [ARGUMENT, element.value];
-    case NUMBER:
-      return element.style === null || element.style === undefined
-        ? [NUMBER, element.value]
-        : [NUMBER, element.value, element.style];
-    case DATE:
-    case TIME:
-      return element.style === null || element.style === undefined
-        ? [element.type, element.value]
-        : [element.type, element.value, element.style];
-    case SELECT:
-      return [SELECT, element.value, encodeOptions(element.options)];
-    case PLURAL: {
-      const tag = element.pluralType === "ordinal" ? ORDINAL : PLURAL;
-      const options = encodeOptions(element.options);
-
-      return element.offset === 0
-        ? [tag, element.value, options]
-        : [tag, element.value, options, element.offset];
-    }
-    case POUND:
-      return 0;
-    case TAG:
-      return [TAG, element.value, encodeAst(element.children)];
-    default: {
-      const unhandled: never = element;
-
-      return unhandled;
+    if (code === 123 || code === 125 || code === 60 || code === 62 || code === 39) {
+      return false;
     }
   }
-}
 
-/**
- * Decode IR into the parser's AST, as the formatter takes it.
- *
- * @param nodes - The IR.
- * @returns The AST.
- */
-export function decodeAst(nodes: IrNodes): Array<MessageFormatElement> {
-  return typeof nodes === "string"
-    ? [{ type: LITERAL, value: nodes }]
-    : nodes.map((node) => decodeNode(node));
-}
-
-function decodeOptions(options: IrOptions): Element<typeof SELECT>["options"] {
-  return Object.fromEntries(
-    Object.entries(options).map(([key, nodes]) => [key, { value: decodeAst(nodes) }])
-  );
-}
-
-function decodeNode(node: IrNode): MessageFormatElement {
-  if (typeof node === "string") {
-    return { type: LITERAL, value: node };
-  }
-
-  if (node === 0) {
-    return { type: POUND };
-  }
-
-  switch (node[0]) {
-    case ARGUMENT:
-      return { type: ARGUMENT, value: node[1] };
-    case NUMBER:
-      return { type: NUMBER, value: node[1], style: node[2] ?? null };
-    case DATE:
-    case TIME:
-      return { type: node[0], value: node[1], style: node[2] ?? null };
-    case SELECT:
-      return { type: SELECT, value: node[1], options: decodeOptions(node[2]) };
-    case PLURAL:
-    case ORDINAL:
-      return {
-        type: PLURAL,
-        value: node[1],
-        options: decodeOptions(node[2]),
-        offset: node[3] ?? 0,
-        pluralType: node[0] === ORDINAL ? "ordinal" : "cardinal",
-      };
-    case TAG:
-      return { type: TAG, value: node[1], children: decodeAst(node[2]) };
-  }
+  return true;
 }
 
 /** The custom HMR event the Vite plugin sends when a `.po` changes in dev; `/start`'s catalog reload listens. */

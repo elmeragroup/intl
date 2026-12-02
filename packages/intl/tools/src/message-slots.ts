@@ -1,7 +1,5 @@
 // The slots of an ICU message a translation must keep: argument names, the kind of value each takes, and tags.
-import type { MessageFormatElement } from "@elmeragroup/intl/internal/icu";
-
-import type { IcuSyntaxError } from "./icu-parse";
+import type { IcuSyntaxError, MessageFormatElement } from "./icu-parse";
 import { parseIcu } from "./icu-parse";
 
 /**

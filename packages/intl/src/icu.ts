@@ -1,19 +1,88 @@
-// The runtime's ICU pipeline: prepare a compiled catalog's AST and format it. It never parses: the formatter it imports
-// is intl-messageformat built without its parser (tsdown.config.ts), and the only parser is the tools' compiler.
-// Caches are process-wide: a message formatter per compiled message, locale, zone and formats, an `Intl` formatter per
-// locale and options.
-import type {
-  FormatXMLElementFn,
-  Formatters,
-  MessageFormatStyles,
-} from "@elmeragroup/intl/internal/formatter";
-import { IntlMessageFormat, MissingValueError } from "@elmeragroup/intl/internal/formatter";
+// The runtime's parser-free ICU evaluator.
+// Executes compiled Catalog IR tuples directly with zero decode step and zero dependency on intl-messageformat.
+import type { CatalogStyles, IrEntry, IrExpr } from "./catalog";
+import {
+  OP_ARG,
+  OP_DATE,
+  OP_NUM,
+  OP_ORDINAL,
+  OP_PLURAL,
+  OP_POUND1,
+  OP_SELECT,
+  OP_SEQ,
+  OP_TAG,
+  OP_TIME,
+  OP_VAR1,
+  OP_VAR2,
+} from "./catalog";
+import type { EvalContext, ResolvedFormats } from "./icu-cache";
+import {
+  formatDefaultNumber,
+  localeOf,
+  makeEvalContext,
+  resolveBoundDateTime,
+  resolveBoundNumber,
+  selectPluralCategory,
+} from "./icu-cache";
+
+export type { CatalogStyles, NumberStyle } from "./catalog";
+export type {
+  CachedNumberFormat,
+  EnglishFallbackEntry,
+  EvalContext,
+  Formats,
+  LocaleBound,
+  LocaleCache,
+  RelativeTimeFormatOptions,
+  ResolvedEntry,
+  ResolvedFormats,
+} from "./icu-cache";
+export {
+  bindCatalog,
+  cachedDateTimeFormat,
+  cachedListFormat,
+  cachedNumberFormat,
+  cachedRelativeTimeFormat,
+  EMPTY_FORMATS,
+  englishContextOf,
+  formatDefaultNumber,
+  isEnglishFallback,
+  localeCacheOf,
+  localeOf,
+  makeEvalContext,
+  LITERAL_SOURCE,
+  rememberEntry,
+  assertBoundLocale,
+  isBoundLocaleValid,
+  resolveFormats,
+} from "./icu-cache";
 
 /**
  * A value a message argument accepts: text for a plain `{x}` or a select, a number for `{x, number}`, plural and
  * selectordinal, a `Date` for `{x, date}` and `{x, time}`. A typed message narrows each argument to its kind.
  */
 export type MessageValue = string | number | bigint | Date;
+
+/** A tag renderer callback receiving evaluated child chunks, matching intl-messageformat's signature. */
+export type FormatXMLElementFn<T, R = string | T | Array<string | T>> = (parts: Array<string | T>) => R;
+
+/**
+ * Rich values `<T>` or direct rich callers pass: ICU arguments plus tag renderers. An argument may be a present `null`
+ * or `undefined` (an untyped `<Val>`'s), which formats as `t()` formats it from an untyped caller.
+ */
+export type RichValues<R> = Readonly<
+  Record<string, MessageValue | null | undefined | FormatXMLElementFn<R, R | string | Array<R | string>>>
+>;
+
+/** Positional tag renderer passed by `<T>` alongside its elements array to avoid per-element closures. */
+export type PositionalTagRenderer<E, R> = (
+  elements: ReadonlyArray<E>,
+  index: number,
+  chunks: ReadonlyArray<string | R>
+) => R;
+
+/** Shared frozen empty values record, avoiding per-call `{}` allocations on argument-free messages. */
+export const EMPTY_VALUES: Readonly<Record<string, MessageValue>> = /* @__PURE__ */ Object.freeze({});
 
 /**
  * A plain `{x}` got a value that is not text, from a caller the types did not check (a cast or `any`). Reported
@@ -43,211 +112,55 @@ export class PlainArgumentNotText extends Error {
 }
 
 /**
- * Rich values `<T>` passes: ICU arguments plus positional tag renderers (`x0`). An argument may be a present `null`
- * or `undefined` (an untyped `<Val>`'s), which formats as `t()` formats it from an untyped caller.
+ * A required argument or tag in the selected ICU branch was not provided (or a function was passed to text-only `t()`).
  */
-export type RichValues<R> = Readonly<
-  Record<string, MessageValue | null | undefined | FormatXMLElementFn<R, R | string | Array<R | string>>>
->;
+export class MissingValueError extends Error {
+  /** The error's tag. */
+  readonly _tag = "MissingValueError" as const;
+  /** Machine-readable error code matching FormatJS's `MISSING_VALUE`. */
+  readonly code = "MISSING_VALUE" as const;
+  /** The missing argument's name. */
+  readonly argument: string;
 
-/**
- * next-intl's global `formats`: the named styles a message refers to (`{d, date, short}`, `{n, number, currency}`)
- * and the formatter's methods take by name (`format.dateTime(d, "long")`). In a message, a `dateTime` style serves
- * both `{d, date, x}` and `{d, time, x}`, a style named like a built-in one (`short`, `currency`) merges over it key by
- * key, and a style that is neither built in nor configured renders the kind's default format. The formatter looks a
- * name up in these styles only, with no built-ins, as next-intl's does. A date or time style without its own
- * `timeZone` formats in the configured zone.
- */
-export type Formats = {
-  /** Date and time styles, by name. */
-  readonly dateTime?: Readonly<Record<string, Intl.DateTimeFormatOptions>>;
-  /** Number styles, by name. */
-  readonly number?: Readonly<Record<string, NumberStyle>>;
-  /** List styles, by name; only the formatter's `list` reads them. */
-  readonly list?: Readonly<Record<string, Intl.ListFormatOptions>>;
-};
-
-/** intl-messageformat's number options, as next-intl types a number style. */
-export type NumberStyle = MessageFormatStyles["number"][string];
-
-/** `Formats` prepared once for the formatter, with the id formatter caches are keyed by. */
-export type ResolvedFormats = {
-  /** Equal for equal formats, distinct otherwise. */
-  readonly id: string;
-  /** The styles in intl-messageformat's shape. */
-  readonly styles: Partial<MessageFormatStyles>;
-  /** The app's styles as configured, frozen: the formatter's named lookup, which merges over no built-in. */
-  readonly named: {
-    readonly dateTime: Readonly<Record<string, Readonly<Intl.DateTimeFormatOptions>>>;
-    readonly number: Readonly<Record<string, Readonly<NumberStyle>>>;
-    readonly list: Readonly<Record<string, Readonly<Intl.ListFormatOptions>>>;
-  };
-};
-
-const resolvedByKey = new Map<string, ResolvedFormats>();
-
-/**
- * Prepare formats for `formatAst`: next-intl's `dateTime` feeds intl-messageformat's `date` and `time`, which merge
- * each style over the built-in one of the same name. Once per distinct value for the whole process, bounded by the
- * configs an app passes.
- *
- * @param formats - The app's formats, if any.
- * @returns The prepared formats, shared by every instance with equal formats.
- */
-export function resolveFormats(formats: Formats | undefined): ResolvedFormats {
-  return memoized(resolvedByKey, formatsKey(formats), () => {
-    const dateTime = frozenCopies(formats?.dateTime);
-    const number = frozenCopies(formats?.number);
-
-    return {
-      id: String(resolvedByKey.size),
-      styles: { date: dateTime, time: dateTime, number },
-      named: { dateTime, number, list: frozenCopies(formats?.list) },
-    };
-  });
+  /**
+   * Name the missing argument.
+   *
+   * @param argument - The missing argument's name.
+   */
+  constructor(argument: string) {
+    super(`Missing value for argument "${argument}"`);
+    this.argument = argument;
+  }
 }
 
-// The cache key describes each style's options as passed, so the cache keeps its own frozen copies: a caller changing
-// its options object later must not change what another instance with equal formats renders.
-function frozenCopies<O extends Intl.DateTimeFormatOptions | NumberStyle | Intl.ListFormatOptions>(
-  styles: Readonly<Record<string, O>> = {}
-): Record<string, Readonly<O>> {
-  return Object.fromEntries(
-    Object.entries(styles).map(([name, options]) => [name, Object.freeze<O>({ ...options })])
-  );
+/** A tag renderer argument was present but was not a function. */
+export class InvalidValueTypeError extends Error {
+  /** The error's tag. */
+  readonly _tag = "InvalidValueTypeError" as const;
+  /** Machine-readable error code matching FormatJS's `INVALID_VALUE`. */
+  readonly code = "INVALID_VALUE" as const;
+  /** The argument's name. */
+  readonly argument: string;
+
+  /**
+   * Name the argument and the expected type.
+   *
+   * @param argument - The argument's name.
+   * @param expected - The expected type name.
+   */
+  constructor(argument: string, expected: string) {
+    super(`Value for "${argument}" must be of type ${expected}`);
+    this.argument = argument;
+  }
 }
 
-// Options as entry lists, so an undefined option stays in the key (as null): `{ full: { weekday: undefined } }` removes
-// the built-in weekday (the merge spreads it over), `{ full: {} }` keeps it.
-function formatsKey(formats: Formats | undefined): string {
-  return JSON.stringify([
-    styleEntries(formats?.dateTime),
-    styleEntries(formats?.number),
-    styleEntries(formats?.list),
-  ]);
-}
-
-function styleEntries<O extends Intl.DateTimeFormatOptions | NumberStyle | Intl.ListFormatOptions>(
-  styles: Readonly<Record<string, O>> = {}
-): Array<[string, Array<[string, unknown]>]> {
-  return Object.entries(styles).map(([name, options]) => [name, Object.entries(options)]);
-}
-
-/** Where a message formats: its locale, the zone for dates and times, and the app's named styles. */
-export type FormatSettings = {
-  /** The locale numbers, dates and plurals format in. */
-  readonly locale: string;
-  /** The IANA zone for dates and times. */
-  readonly timeZone: string;
-  /** The named styles messages refer to. */
-  readonly formats: ResolvedFormats;
-};
-
-/** One node of a parsed ICU message, as intl-messageformat's parser returns it. */
-export type MessageFormatElement = ReturnType<IntlMessageFormat["getAst"]>[number];
-
-/** A message prepared for `formatAst`. */
-export type CompiledAst = {
-  /** The parsed message with every plain `{x}` renamed to a reserved argument the formatter fills with x as text. */
-  readonly ast: ReadonlyArray<MessageFormatElement>;
-  /** Argument names the message uses as plain `{x}`, each once. */
-  readonly plain: ReadonlyArray<string>;
-};
-
-/**
- * Prepare a parsed (or decoded) AST for `formatAst`: rename its plain arguments. No parser involved.
- *
- * @param ast - The message's AST.
- * @returns The compiled message.
- */
-export function fromAst(ast: ReadonlyArray<MessageFormatElement>): CompiledAst {
-  const plain = new Set<string>();
-  const renamed = renamePlain(ast, plain);
-
-  return { ast: renamed, plain: [...plain] };
-}
-
-/**
- * Format a compiled message. Dates and times format in the settings' zone, never the host's.
- *
- * @template R - What tag renderers return (React nodes for `<T>`).
- * @param compiled - The compiled message.
- * @param settings - The locale it is written in, the zone and the named styles.
- * @param values - Argument values and tag renderers.
- * @returns The formatted message: text, or parts when a tag renderer returned a non-string.
- * @throws When an argument of the selected branch is missing, a plain one is not text (`PlainArgumentNotText`), or
- *   the formatter rejects a value.
- */
-export function formatAst<R>(
-  compiled: CompiledAst,
-  settings: FormatSettings,
-  values: RichValues<R>
-): string | R | Array<string | R> {
-  const formatValues = { ...values };
-  // The formatter reads an argument only when the selected branch uses it, so an unselected branch's value is never
-  // formatted and may be left out, and a missing selected one fails naming the caller's argument, not the reserved one.
-  for (const name of compiled.plain) {
-    const isSupplied = Object.hasOwn(values, name);
-    const value = isSupplied ? values[name] : undefined;
-
-    if (typeof value === "function") {
-      continue;
-    }
-
-    Object.defineProperty(formatValues, PLAIN + name, {
-      get: () => {
-        if (!isSupplied) {
-          throw new MissingValueError(name);
-        }
-
-        return asText(name, value);
-      },
-    });
+function readPlainArg<R>(values: RichValues<R>, name: string): string {
+  if (!Object.hasOwn(values, name)) {
+    throw new MissingValueError(name);
   }
 
-  return messageFormat(compiled, settings).format<R>(formatValues);
-}
+  const value = values[name];
 
-// Reserved argument a plain `{x}` is renamed to; formatAst fills it with x as text. The NUL cannot occur in a parsed
-// ICU argument name.
-const PLAIN = "\u0000plain\u0000";
-// TYPE.argument in @formatjs/icu-messageformat-parser, which intl-messageformat does not re-export.
-const ARGUMENT_TYPE = 1;
-
-// The AST with every plain `{x}` renamed to PLAIN + x, per occurrence: `{n} {n, plural, …}` keeps the plural's n.
-function renamePlain(
-  elements: ReadonlyArray<MessageFormatElement>,
-  plain: Set<string>
-): Array<MessageFormatElement> {
-  return elements.map((element): MessageFormatElement => {
-    if ("children" in element) {
-      return { ...element, children: renamePlain(element.children, plain) };
-    }
-
-    if ("options" in element) {
-      const options = Object.fromEntries(
-        Object.entries(element.options).map(([key, option]) => [
-          key,
-          { ...option, value: renamePlain(option.value, plain) },
-        ])
-      );
-
-      return { ...element, options };
-    }
-
-    if (element.type === ARGUMENT_TYPE && "value" in element) {
-      plain.add(element.value);
-
-      return { ...element, value: PLAIN + element.value };
-    }
-
-    return element;
-  });
-}
-
-// A present `undefined` or `null` (untyped callers pass them) renders as nothing, as intl-messageformat renders it
-// for next-intl.
-function asText(name: string, value: MessageValue | undefined | null): string {
   if (typeof value === "string") {
     return value;
   }
@@ -256,148 +169,424 @@ function asText(name: string, value: MessageValue | undefined | null): string {
     return "";
   }
 
+  if (typeof value === "function") {
+    throw new MissingValueError(name);
+  }
+
   throw new PlainArgumentNotText(name, value instanceof Date ? "Date" : typeof value);
 }
 
-// A formatter per compiled message, locale, zone and formats (a named style resolves at construction). Keyed by the
-// compiled object, so the formatter goes when its message does.
-// Constructing one resolves the locale, so it stays off the per-call path.
-const messageFormats = new WeakMap<CompiledAst, Map<string, IntlMessageFormat>>();
-
-function messageFormat(
-  compiled: CompiledAst,
-  { locale, timeZone, formats }: FormatSettings
-): IntlMessageFormat {
-  const bySettings = memoized(messageFormats, compiled, () => new Map<string, IntlMessageFormat>());
-
-  return memoized(
-    bySettings,
-    `${locale}\u0000${timeZone}\u0000${formats.id}`,
-    () =>
-      new IntlMessageFormat([...compiled.ast], locale, formats.styles, {
-        formatters: formattersFor(timeZone),
-      })
-  );
-}
-
-// Intl formatters by constructor arguments, shared by messages and the formatter. A new Intl.DateTimeFormat costs
-// ~20 µs, a cached one nothing; the keys are the locales and options call sites use, so the maps stay as small as the
-// app's set of styles.
-const numberFormats = new Map<string, Intl.NumberFormat>();
-const pluralRules = new Map<string, Intl.PluralRules>();
-const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();
-const relativeTimeFormats = new Map<string, Intl.RelativeTimeFormat>();
-const listFormats = new Map<string, Intl.ListFormat>();
-const formattersByZone = new Map<string, Formatters>();
-
-/**
- * The process-wide `Intl.NumberFormat` for these arguments.
- *
- * @param locales - The locales.
- * @param options - The options.
- * @returns The cached formatter.
- * @throws When `Intl` rejects the options (a `RangeError`).
- */
-export function cachedNumberFormat(
-  locales: Intl.LocalesArgument,
-  options: NumberStyle | undefined
-): Intl.NumberFormat {
-  // SAFETY: a number style carries options and values ES2023's Intl.NumberFormat v3 added (`roundingMode`,
-  // `useGrouping: "always"`), which the runtime's ES2022 library does not declare. An ES2022 engine's
-  // InitializeNumberFormat (ECMA-402 9th edition) does not read an option it does not name; reads `useGrouping` with
-  // GetOption type "boolean", so ToBoolean makes every non-empty string (`"always"`, `"min2"`) `true`, the locale's
-  // ordinary grouping; and throws a RangeError on a value outside an enumeration it reads (`signDisplay: "negative"`),
-  // as the @throws above documents for any options `Intl` rejects.
-  return memoized(
-    numberFormats,
-    JSON.stringify([locales, options]),
-    () => new Intl.NumberFormat(locales, options as Intl.NumberFormatOptions | undefined)
-  );
-}
-
-/**
- * The process-wide `Intl.DateTimeFormat` for these arguments. The caller sets the zone; none means the host's.
- *
- * @param locales - The locales.
- * @param options - The options, with the zone.
- * @returns The cached formatter.
- * @throws When `Intl` rejects the options (a `RangeError`).
- */
-export function cachedDateTimeFormat(
-  locales: Intl.LocalesArgument,
-  options: Intl.DateTimeFormatOptions | undefined
-): Intl.DateTimeFormat {
-  return memoized(
-    dateTimeFormats,
-    JSON.stringify([locales, options]),
-    () => new Intl.DateTimeFormat(locales, options)
-  );
-}
-
-/** `Intl.RelativeTimeFormat`'s options; ECMA-402 has `numberingSystem`, TypeScript's lib omits it. */
-export type RelativeTimeFormatOptions = Intl.RelativeTimeFormatOptions & {
-  readonly numberingSystem?: string;
-};
-
-/**
- * The process-wide `Intl.RelativeTimeFormat` for these arguments.
- *
- * @param locale - The locale.
- * @param options - The options.
- * @returns The cached formatter.
- * @throws When `Intl` rejects the options (a `RangeError`).
- */
-export function cachedRelativeTimeFormat(
-  locale: string,
-  options: RelativeTimeFormatOptions
-): Intl.RelativeTimeFormat {
-  return memoized(
-    relativeTimeFormats,
-    JSON.stringify([locale, options]),
-    () => new Intl.RelativeTimeFormat(locale, options)
-  );
-}
-
-/**
- * The process-wide `Intl.ListFormat` for these arguments.
- *
- * @param locale - The locale.
- * @param options - The options.
- * @returns The cached formatter.
- * @throws When `Intl` rejects the options (a `RangeError`).
- */
-export function cachedListFormat(
-  locale: string,
-  options: Intl.ListFormatOptions | undefined
-): Intl.ListFormat {
-  return memoized(listFormats, JSON.stringify([locale, options]), () => new Intl.ListFormat(locale, options));
-}
-
-function formattersFor(timeZone: string): Formatters {
-  return memoized(formattersByZone, timeZone, (): Formatters => ({
-    getNumberFormat: cachedNumberFormat,
-    // Every date/time (named styles, plain {d, date}, skeletons) formats in the configured zone, unless its named
-    // style sets its own, as next-intl applies the zone.
-    getDateTimeFormat: (locales, options) =>
-      cachedDateTimeFormat(locales, { ...options, timeZone: options?.timeZone ?? timeZone }),
-    getPluralRules: (locales, options) =>
-      memoized(pluralRules, JSON.stringify([locales, options]), () => new Intl.PluralRules(locales, options)),
-  }));
-}
-
-function memoized<K, V>(
-  cache: { get(key: K): V | undefined; set(key: K, value: V): void },
-  key: K,
-  create: () => V
-): V {
-  const cached = cache.get(key);
-
-  if (cached !== undefined) {
-    return cached;
+// A present `null` or `undefined` (an untyped caller's) reaches Intl's own coercion, as intl-messageformat passes it:
+// `{n, number}` renders `null` as `0`, a plural selects on `Number(null)`.
+function readValueArg<R>(values: RichValues<R>, name: string): MessageValue | null | undefined {
+  if (!Object.hasOwn(values, name)) {
+    throw new MissingValueError(name);
   }
 
-  const created = create();
-  cache.set(key, created);
+  const raw = values[name];
 
-  return created;
+  if (typeof raw === "function") {
+    throw new MissingValueError(name);
+  }
+
+  return raw;
+}
+
+function formatNumberValue(
+  ctx: EvalContext,
+  styleIdx: number | undefined,
+  raw: MessageValue | null | undefined
+): string {
+  // Unscaled, the caller's value reaches Intl as given (ToIntlMathematicalValue keeps a boxed decimal string exact);
+  // only a primitive number takes the integer memo.
+  if (styleIdx === undefined) {
+    return formatDefaultNumber(localeOf(ctx), raw);
+  }
+
+  const { nf, scale } = resolveBoundNumber(ctx, styleIdx);
+
+  if (scale !== undefined) {
+    if (typeof raw === "bigint") {
+      if (!Number.isInteger(scale)) {
+        throw new TypeError(
+          `Cannot apply fractional scale ${scale} to bigint value. Scale must be an integer when formatting bigint.`
+        );
+      }
+
+      return nf.format(raw * BigInt(scale));
+    }
+
+    const numeric = typeof raw === "number" ? raw : Number(raw);
+
+    return nf.format(numeric * scale);
+  }
+
+  // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
+  // converts any value itself, a decimal string (boxed or not) without float64 precision loss.
+  return nf.format(raw as number | bigint);
+}
+
+type SelectExpr = Extract<IrExpr, readonly [typeof OP_SELECT, ...ReadonlyArray<unknown>]>;
+type PluralExpr = Extract<IrExpr, readonly [typeof OP_PLURAL | typeof OP_ORDINAL, ...ReadonlyArray<unknown>]>;
+
+function selectBranch<R>(expr: SelectExpr, values: RichValues<R>, rejectFn: boolean): IrEntry | undefined {
+  const name = expr[1];
+
+  if (!Object.hasOwn(values, name)) {
+    throw new MissingValueError(name);
+  }
+
+  const raw = values[name];
+
+  if (rejectFn && typeof raw === "function") {
+    throw new MissingValueError(name);
+  }
+
+  const key = String(raw);
+  const cases = expr[2];
+
+  return Object.hasOwn(cases, key) ? cases[key] : expr[3];
+}
+
+function selectPluralBranch(
+  expr: PluralExpr,
+  ctx: EvalContext,
+  raw: MessageValue | null | undefined,
+  adjusted: number
+): IrEntry {
+  const exact = expr[2];
+
+  if (exact !== 0) {
+    const exactKey = typeof raw === "number" ? raw : String(raw);
+
+    if (Object.hasOwn(exact, exactKey)) {
+      const hit = exact[exactKey];
+
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
+  }
+
+  const cats = expr[3];
+
+  if (cats === 0) {
+    return expr[4];
+  }
+
+  const cat = selectPluralCategory(localeOf(ctx), adjusted, expr[0] === OP_ORDINAL);
+
+  return (Object.hasOwn(cats, cat) ? cats[cat] : undefined) ?? expr[4];
+}
+
+// Distinguishes zero parts (empty literal `""`, e.g. `<x0></x0>` or `{s, select, a {} ...}`) from an expression that
+// evaluated to `""` (e.g. `<x0>{name}</x0>` with `{ name: "" }`), without colliding with `R` (e.g. `undefined`).
+const EMPTY_PARTS: unique symbol = Symbol("elmera.intl.empty");
+
+type RichTagContext<E, R> = {
+  readonly elements: ReadonlyArray<E> | undefined;
+  readonly renderTag: PositionalTagRenderer<E, R> | undefined;
+};
+
+const NAMED_RICH = { elements: undefined, renderTag: undefined } as const;
+
+// A tag's output is always a list of parts until the outermost boundary (`evalRich`), as intl-messageformat keeps parts:
+// a renderer's `[null]` or `[[a, b]]` is one opaque part, never unwrapped on its way into a parent tag.
+type EvalResult<R> = string | Array<string | R> | typeof EMPTY_PARTS;
+
+function appendPart<R>(out: Array<string | R>, part: string | R): void {
+  if (typeof part === "string") {
+    const lastIndex = out.length - 1;
+
+    if (lastIndex >= 0) {
+      const last = out[lastIndex];
+
+      if (typeof last === "string") {
+        out[lastIndex] = last + part;
+
+        return;
+      }
+    }
+  }
+
+  out.push(part);
+}
+
+function appendParts<R>(chunks: Array<string | R>, parts: ReadonlyArray<string | R>): void {
+  for (const part of parts) {
+    appendPart(chunks, part);
+  }
+}
+
+function evalSeq<R, E>(
+  parts: ReadonlyArray<string | 0 | IrExpr>,
+  ctx: EvalContext,
+  values: RichValues<R>,
+  pluralValue: number | undefined,
+  rich: RichTagContext<E, R> | undefined
+): EvalResult<R> {
+  let text = "";
+  let chunks: Array<string | R> | undefined;
+  let hasPart = false;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+
+    if (typeof part === "string") {
+      if (chunks === undefined) {
+        text += part;
+      } else {
+        appendPart(chunks, part);
+      }
+
+      hasPart = true;
+    } else if (part === 0) {
+      if (pluralValue === undefined) {
+        continue;
+      }
+
+      const formatted = formatDefaultNumber(localeOf(ctx), pluralValue);
+
+      if (chunks === undefined) {
+        text += formatted;
+      } else {
+        appendPart(chunks, formatted);
+      }
+
+      hasPart = true;
+    } else if (part !== undefined) {
+      const res: EvalResult<R> =
+        part[0] === OP_ARG ? readPlainArg(values, part[1]) : evalNode(part, ctx, values, pluralValue, rich);
+
+      if (res === EMPTY_PARTS) {
+        continue;
+      }
+
+      if (typeof res === "string") {
+        if (chunks === undefined) {
+          text += res;
+        } else {
+          appendPart(chunks, res);
+        }
+      } else {
+        chunks ??= hasPart ? [text] : [];
+        appendParts(chunks, res);
+      }
+
+      hasPart = true;
+    }
+  }
+
+  if (!hasPart) {
+    return EMPTY_PARTS;
+  }
+
+  return chunks ?? text;
+}
+
+// A tag body's parts, as the tag's renderer receives them: none for an empty body, one for text, else the list.
+function tagChunks<R, E>(
+  body: IrEntry,
+  ctx: EvalContext,
+  values: RichValues<R>,
+  pluralValue: number | undefined,
+  rich: RichTagContext<E, R>
+): Array<string | R> {
+  const res = evalEntry(body, ctx, values, pluralValue, rich);
+
+  return res === EMPTY_PARTS ? [] : typeof res === "string" ? [res] : res;
+}
+
+function evalEntry<R, E>(
+  entry: IrEntry,
+  ctx: EvalContext,
+  values: RichValues<R>,
+  pluralValue: number | undefined,
+  rich: RichTagContext<E, R> | undefined
+): EvalResult<R> {
+  if (typeof entry === "string") {
+    return entry.length === 0 ? EMPTY_PARTS : entry;
+  }
+
+  return evalNode(entry, ctx, values, pluralValue, rich);
+}
+
+function evalNode<R, E>(
+  expr: IrExpr,
+  ctx: EvalContext,
+  values: RichValues<R>,
+  pluralValue: number | undefined,
+  rich: RichTagContext<E, R> | undefined
+): EvalResult<R> {
+  switch (expr[0]) {
+    case OP_VAR1:
+      return expr[1] + readPlainArg(values, expr[2]) + expr[3];
+
+    case OP_VAR2:
+      return expr[1] + readPlainArg(values, expr[2]) + expr[3] + readPlainArg(values, expr[4]) + expr[5];
+
+    case OP_POUND1:
+      return pluralValue === undefined
+        ? expr[1] + expr[2]
+        : expr[1] + formatDefaultNumber(localeOf(ctx), pluralValue) + expr[2];
+
+    case OP_ARG:
+      return readPlainArg(values, expr[1]);
+
+    case OP_NUM:
+      return formatNumberValue(ctx, expr[2], readValueArg(values, expr[1]));
+
+    case OP_DATE:
+    case OP_TIME: {
+      // SAFETY: TypeScript's lib types `format(date?: Date | number)`; ECMA-402 converts any other value itself (ToNumber,
+      // which throws on a bigint), as intl-messageformat passes it.
+      const raw = readValueArg(values, expr[1]) as Date | number | undefined;
+
+      return resolveBoundDateTime(ctx, expr[2], expr[0] === OP_TIME).format(raw);
+    }
+
+    case OP_SELECT: {
+      const branch = selectBranch(expr, values, rich === undefined);
+
+      // Select resets enclosing `#` plural context, matching ICU / intl-messageformat.
+      return branch === undefined ? EMPTY_PARTS : evalEntry(branch, ctx, values, undefined, rich);
+    }
+
+    case OP_PLURAL:
+    case OP_ORDINAL: {
+      const raw = readValueArg(values, expr[1]);
+      // Exact matching uses the raw value before offset; category selection and `#` use `Number(raw) - offset` to
+      // match intl-messageformat on large BigInt values.
+      const adjusted = (typeof raw === "number" ? raw : Number(raw)) - (expr[5] ?? 0);
+      const branch = selectPluralBranch(expr, ctx, raw, adjusted);
+
+      return evalEntry(branch, ctx, values, adjusted, rich);
+    }
+
+    case OP_TAG: {
+      const tag = expr[1];
+
+      if (rich === undefined) {
+        throw new MissingValueError(typeof tag === "number" ? `x${tag}` : tag);
+      }
+
+      let rendered: string | R | Array<string | R>;
+
+      // The tag's renderer is checked before its body runs, so an invalid outer tag calls none of its children's
+      // renderers, as intl-messageformat rejects it first.
+      if (typeof tag === "number" && rich.elements !== undefined && rich.renderTag !== undefined) {
+        if (rich.elements[tag] === undefined) {
+          throw new MissingValueError(`x${tag}`);
+        }
+
+        rendered = rich.renderTag(rich.elements, tag, tagChunks(expr[2], ctx, values, pluralValue, rich));
+      } else {
+        const tagName = typeof tag === "number" ? `x${tag}` : tag;
+
+        if (!Object.hasOwn(values, tagName)) {
+          throw new MissingValueError(tagName);
+        }
+
+        const fn = values[tagName];
+
+        if (typeof fn !== "function") {
+          throw new InvalidValueTypeError(tagName, "function");
+        }
+
+        rendered = fn(tagChunks(expr[2], ctx, values, pluralValue, rich));
+      }
+
+      const parts: Array<string | R> = [];
+
+      if (Array.isArray(rendered)) {
+        appendParts(parts, rendered);
+      } else {
+        appendPart(parts, rendered);
+      }
+
+      return parts.length === 0 ? EMPTY_PARTS : parts;
+    }
+
+    case OP_SEQ:
+      return evalSeq(expr[1], ctx, values, pluralValue, rich);
+  }
+}
+
+/**
+ * Evaluate a compiled expression to plain text. Never invokes function values and rejects tags with
+ * `MissingValueError`.
+ *
+ * @param expr - The compiled IR expression.
+ * @param ctx - The locale/zone/formats formatting context.
+ * @param values - The caller's argument values.
+ * @returns The formatted string.
+ */
+export function evalText(expr: IrExpr, ctx: EvalContext, values: RichValues<string>): string {
+  const res = evalNode<string, never>(expr, ctx, values, undefined, undefined);
+
+  return typeof res === "string" ? res : "";
+}
+
+/**
+ * Evaluate a compiled expression in rich mode, supporting both `<T>`'s positional elements (zero per-element
+ * closures) and named `FormatXMLElementFn` tag renderers in `values`.
+ *
+ * @template R - Rendered element type (e.g. `ReactNode`).
+ * @template E - Element type stored in `elements` (e.g. `ReactElement`).
+ * @param entry - The compiled IR entry.
+ * @param ctx - The locale/zone/formats formatting context.
+ * @param values - Argument values and optional named tag renderers.
+ * @param elements - Optional positional elements array from `<T>`.
+ * @param renderTag - Optional positional tag renderer paired with `elements`.
+ * @returns A single string, a single `R`, or an array of merged `string | R` chunks.
+ */
+export function evalRich<R, E = never>(
+  entry: IrEntry,
+  ctx: EvalContext,
+  values: RichValues<R>,
+  elements?: ReadonlyArray<E>,
+  renderTag?: PositionalTagRenderer<E, R>
+): string | R | Array<string | R> {
+  if (typeof entry === "string") {
+    return entry;
+  }
+
+  const rich: RichTagContext<E, R> =
+    elements !== undefined && renderTag !== undefined ? { elements, renderTag } : NAMED_RICH;
+  const res = evalNode(entry, ctx, values, undefined, rich);
+
+  if (res === EMPTY_PARTS) {
+    return "";
+  }
+
+  if (typeof res === "string" || res.length !== 1) {
+    return res;
+  }
+
+  // SAFETY: `res` has exactly one element, so index 0 is that part; a renderer's own `undefined` stays one, which a
+  // narrowing check would turn back into the list. intl-messageformat's `format` returns a single part as itself.
+  return res[0] as string | R;
+}
+
+/**
+ * Evaluate a single compiled `IrEntry` against explicit style pools, locale, zone and formats. Used by
+ * `compileCatalog`'s dry-format so build-time validation runs through the runtime's own evaluator.
+ *
+ * @template R - Rendered element type.
+ * @param entry - The JSON-round-tripped IR entry.
+ * @param styles - The JSON-round-tripped typed style pools referenced by `entry`.
+ * @param locale - Locale to format in.
+ * @param timeZone - IANA time zone.
+ * @param formats - Resolved formats.
+ * @param values - Sample values and tag renderers.
+ * @returns The formatted output.
+ */
+export function formatEntry<R>(
+  entry: IrEntry,
+  styles: CatalogStyles | undefined,
+  locale: string,
+  timeZone: string,
+  formats: ResolvedFormats,
+  values: RichValues<R>
+): string | R | Array<string | R> {
+  return evalRich(entry, makeEvalContext(styles, locale, timeZone, formats), values);
 }

@@ -74,6 +74,49 @@ describe("format", () => {
     ]).toEqual(["4 PM", "4\u2009–\u20095 PM"]);
   });
 
+  // Oracle: Intl.DateTimeFormat in the configured zone. The previous release spread the options and read the zone
+  // through `?.`, so an untyped caller's `null` options or `null` zone formatted there, unreported.
+  it("formats in the configured zone when an untyped caller passes null options or a null zone", () => {
+    const reports: Array<string> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error) => reports.push(error.message),
+    });
+    const expected = new Intl.DateTimeFormat("en", { timeZone: OSLO }).format(1704812400000);
+
+    // @ts-expect-error null is no options object; an untyped caller passes it anyway
+    expect(format.dateTime(1704812400000, null)).toBe(expected);
+    // @ts-expect-error null is no zone; an untyped caller passes it anyway
+    expect(format.dateTime(1704812400000, { timeZone: null })).toBe(expected);
+    expect(reports).toEqual([]);
+  });
+
+  // Oracle: Intl.NumberFormat reads `maximumFractionDigits: null` as 0 and rejects `Infinity` (a RangeError), so a
+  // formatter one made must never serve the other, whichever the process built first.
+  it("never serves a formatter built for options Intl tells apart", () => {
+    const reports: Array<string> = [];
+    const intl = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: "UTC",
+      formats: { number: { unbounded: { maximumFractionDigits: Number.POSITIVE_INFINITY } } },
+      onError: (error) => reports.push(error.message),
+    });
+
+    // @ts-expect-error null is no digit count; an untyped caller passes it anyway
+    expect(intl.format.number(1.5, { maximumFractionDigits: null })).toBe(
+      // @ts-expect-error as above, for the oracle
+      new Intl.NumberFormat("en", { maximumFractionDigits: null }).format(1.5)
+    );
+    expect(() => new Intl.NumberFormat("en", { maximumFractionDigits: Number.POSITIVE_INFINITY })).toThrow(
+      RangeError
+    );
+    expect(intl.format.number(1.5, "unbounded")).toBe("1.5");
+    expect(reports).toHaveLength(1);
+  });
+
   it("falls back to String(values) for a list with a missing format", () => {
     const { format } = createIntl({
       locale: "en",
@@ -86,6 +129,55 @@ describe("format", () => {
       "ab",
       "[object Set]",
     ]);
+  });
+
+  // Oracle: a throwing onError on a missing named format propagates once as FormatNotFound, never caught and
+  // re-reported as FormatFailed.
+  it.each([
+    ["number", (format: Format) => format.number(42, "missing"), "format.number"],
+    ["dateTime", (format: Format) => format.dateTime(instant, "missing"), "format.dateTime"],
+    [
+      "dateTimeRange",
+      (format: Format) => format.dateTimeRange(instant, instant, "missing"),
+      "format.dateTimeRange",
+    ],
+    ["list", (format: Format) => format.list(["a", "b"], "missing"), "format.list"],
+  ] as const)("calls a throwing onError once for a missing named format in format.%s", (_name, call, key) => {
+    const seen: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, reportKey) => {
+        seen.push({ tag: "_tag" in error ? String(error._tag) : undefined, key: reportKey });
+        throw error;
+      },
+    });
+
+    expect(() => call(format)).toThrow("Format `missing` is not available");
+    expect(seen).toEqual([{ tag: "FormatNotFound", key }]);
+  });
+
+  // Oracle: next-intl normalizes relativeTime timestamps via `new Date(value).getTime()` (ECMA-262 TimeClip),
+  // truncating fractional ms toward zero and clipping out-of-range values to NaN (RangeError -> FormatFailed).
+  it("applies Date TimeClip normalization in relativeTime for fractional and out-of-range timestamps", () => {
+    const reported: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, key) => {
+        reported.push({ tag: "_tag" in error ? String(error._tag) : undefined, key });
+      },
+    });
+
+    expect(format.relativeTime(499.9, -0.9)).toBe("now");
+    expect(reported).toEqual([]);
+
+    expect(format.relativeTime(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)).toBe(
+      String(Number.MAX_SAFE_INTEGER)
+    );
+    expect(reported).toEqual([{ tag: "FormatFailed", key: "format.relativeTime" }]);
   });
 
   // The server translator is rebuilt from the request config field by field, so a field it drops shows here. The

@@ -3,25 +3,20 @@
 // alike, and nothing is written to disk: the PO is the only checked-in catalog, so no task needs a generate step
 // ordered first.
 //
-// The artifact is validated, not the parse: every emitted entry goes through JSON as it ships, decodes back to the
-// parsed AST, and is dry-formatted from the decoded form through the runtime's own `formatAst` (node pass, then branch
-// pass), so a translation that would throw at runtime fails the compile instead.
+// The artifact is validated, not the parse: every emitted entry and its styles go through JSON as they ship and are
+// dry-formatted through the runtime's own `formatEntry` (node pass, then branch pass), so a translation that would
+// throw at runtime fails the compile instead.
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 
-import type { Catalog, IrNodes } from "@elmeragroup/intl/internal/catalog";
-import {
-  decodeAst,
-  encodeAst,
-  isLiteralSource,
-  makeCatalog,
-  SOURCE_LOCALE,
-} from "@elmeragroup/intl/internal/catalog";
-import type { Formats, MessageFormatElement, RichValues } from "@elmeragroup/intl/internal/icu";
-import { formatAst, fromAst, resolveFormats } from "@elmeragroup/intl/internal/icu";
+import type { Catalog, CatalogStyles, IrEntry } from "@elmeragroup/intl/internal/catalog";
+import { isLiteralSource, makeCatalog, SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
+import type { Formats, ResolvedFormats, RichValues } from "@elmeragroup/intl/internal/icu";
+import { formatEntry, resolveFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
+import { compileEntry, createStyleTable, toCatalogStyles } from "./compile-ir";
+import type { MessageFormatElement } from "./icu-parse";
 import { parseIcu } from "./icu-parse";
 import { parsePo } from "./po";
 
@@ -133,9 +128,11 @@ export function compileCatalog(
 
   const problems: Array<CompileProblem> = [];
   const owners = new Map<string, string>();
-  const entries: Array<readonly [string, IrNodes]> = [];
+  const entries: Array<readonly [string, IrEntry]> = [];
   const english: Array<string> = [];
   const unreachable: Array<UnreachableArm> = [];
+  const styleTable = createStyleTable();
+  const resolvedFormats = resolveFormats(options.formats);
   let omitted = 0;
   let formatted = 0;
   for (const entry of parsed.file.entries) {
@@ -167,15 +164,14 @@ export function compileCatalog(
       continue;
     }
 
-    const ir = encodeAst(ast.ast);
-    const shipped = decodeAst(jsonRoundTrip(ir));
+    const shippedIr = compileEntry(ast.ast, styleTable);
 
-    if (!isDeepStrictEqual(shipped, ast.ast)) {
-      problem("codec", "the emitted entry does not decode to the parsed message");
+    if (shippedIr === undefined) {
+      problem("codec", "the emitted entry does not survive JSON serialization");
       continue;
     }
 
-    const dry = dryFormat(shipped, formatLocale, options.formats);
+    const dry = dryFormat(ast.ast, shippedIr, toCatalogStyles(styleTable), formatLocale, resolvedFormats);
     formatted += dry.formatted;
     // One problem per entry: its other samples usually fail for the same option.
     const [failure] = dry.failures;
@@ -186,12 +182,12 @@ export function compileCatalog(
 
     unreachable.push(...dry.unreachable.map(({ arm, reason }) => ({ locale, key, arm, reason })));
 
-    if (ir === entry.source && isLiteralSource(entry.source)) {
+    if (shippedIr === entry.source && isLiteralSource(entry.source)) {
       omitted += 1;
       continue;
     }
 
-    entries.push([hash, ir]);
+    entries.push([hash, shippedIr]);
 
     if (isEnglish) {
       english.push(hash);
@@ -204,7 +200,7 @@ export function compileCatalog(
 
   return {
     _tag: "Compiled",
-    catalog: makeCatalog(entries, english),
+    catalog: makeCatalog(entries, english, toCatalogStyles(styleTable)),
     keys: owners.size,
     omitted,
     unreachable,
@@ -239,14 +235,6 @@ export function loadCatalog(
   return compileCatalog(po, locale, options);
 }
 
-// What the artifact is after shipping: JSON drops undefined fields and turns -0 into 0, so the codec check compares
-// this, not the in-memory IR.
-function jsonRoundTrip(ir: IrNodes): IrNodes {
-  // SAFETY: JSON.stringify of IR (strings, numbers, arrays and plain objects of them) parses back to the same type;
-  // any value JSON changes is exactly what the deep-equal against the parsed AST is there to catch.
-  return JSON.parse(JSON.stringify(ir)) as IrNodes;
-}
-
 // ---- Dry-format ------------------------------------------------------------------------------------------------
 
 type Failure = { readonly pass: "node" | "branch" | "probe"; readonly reason: string };
@@ -257,7 +245,7 @@ type DryFormat = {
 };
 type Element = MessageFormatElement;
 type ArgKind = "text" | "number" | "date" | "select";
-type Value = string | number | bigint | Date | ((chunks: Array<unknown>) => string);
+type Value = string | number | bigint | Date | ((chunks: Array<string>) => string);
 // Sample values by argument, and tag renderers by tag name.
 type Samples = ReadonlyMap<string, Value>;
 
@@ -289,27 +277,43 @@ const MARKER = "\u0001arm\u0001";
 const NO_MATCH = "\u0002no-match";
 
 /**
- * Dry-format one decoded message. The node pass formats every number, date and time node on its own, in every branch,
- * with each legal value type. The branch pass derives the values that select each plural and select arm with every
- * arm enclosing it, checks through a probe marker that the arm rendered, and formats the message with them; an arm it
- * cannot reach is listed with why.
+ * Dry-format one compiled message through the runtime's own evaluator. The node pass formats every number, date and
+ * time node on its own, in every branch, with each legal value type. The branch pass derives the values that select
+ * each plural and select arm with every arm enclosing it, checks through a probe marker that the arm rendered, and
+ * formats the shipped IR with them; an arm it cannot reach is listed with why.
  *
- * @param ast - The decoded message.
+ * @param ast - The parsed AST (used to enumerate nodes and arms for sampling).
+ * @param shippedIr - The JSON-round-tripped compiled IR entry.
+ * @param shippedStyles - The JSON-round-tripped style table referenced by `shippedIr`.
  * @param locale - The locale it formats in (`en` for an English-marker entry).
- * @param formats - The app's named styles.
+ * @param formats - Resolved named styles.
  * @returns The failures, the arms not reached and the number of format calls.
  */
-function dryFormat(ast: ReadonlyArray<Element>, locale: string, formats: Formats | undefined): DryFormat {
-  const settings = { locale, timeZone: TIME_ZONE, formats: resolveFormats(formats) };
+function dryFormat(
+  ast: ReadonlyArray<Element>,
+  shippedIr: IrEntry,
+  shippedStyles: CatalogStyles,
+  locale: string,
+  formats: ResolvedFormats
+): DryFormat {
   const failures: Array<Failure> = [];
   const unreachable: Array<Pick<UnreachableArm, "arm" | "reason">> = [];
   let formatted = 0;
-  const run = (pass: Failure["pass"], nodes: ReadonlyArray<Element>, values: Samples): string | undefined => {
+
+  const runIr = (
+    pass: Failure["pass"],
+    ir: IrEntry,
+    styles: CatalogStyles,
+    values: Samples
+  ): string | undefined => {
     formatted += 1;
     try {
-      const output = formatAst<string>(
-        fromAst(nodes),
-        settings,
+      const output = formatEntry<string>(
+        ir,
+        styles,
+        locale,
+        TIME_ZONE,
+        formats,
         Object.fromEntries(values) satisfies RichValues<string>
       );
 
@@ -324,11 +328,34 @@ function dryFormat(ast: ReadonlyArray<Element>, locale: string, formats: Formats
     }
   };
 
+  // A probe lowers through the entry's own API; one that would not survive JSON is a failure, never evaluated.
+  const compileProbe = (pass: Failure["pass"], nodes: ReadonlyArray<Element>) => {
+    const localStyles = createStyleTable();
+    const ir = compileEntry(nodes, localStyles);
+
+    if (ir === undefined) {
+      failures.push({ pass, reason: "a probe of the entry does not survive JSON serialization" });
+
+      return undefined;
+    }
+
+    return { ir, styles: toCatalogStyles(localStyles) };
+  };
+
   walk(ast, (element) => {
     if (element.type === 2) {
-      NUMBER_SAMPLES.forEach((sample) => run("node", [element], new Map([[element.value, sample]])));
+      const probe = compileProbe("node", [element]);
+      NUMBER_SAMPLES.forEach((sample) => {
+        if (probe !== undefined) {
+          runIr("node", probe.ir, probe.styles, new Map([[element.value, sample]]));
+        }
+      });
     } else if (element.type === 3 || element.type === 4) {
-      run("node", [element], new Map([[element.value, SAMPLE_DATE]]));
+      const probe = compileProbe("node", [element]);
+
+      if (probe !== undefined) {
+        runIr("node", probe.ir, probe.styles, new Map([[element.value, SAMPLE_DATE]]));
+      }
     }
   });
 
@@ -336,7 +363,7 @@ function dryFormat(ast: ReadonlyArray<Element>, locale: string, formats: Formats
     ...[...argumentKinds(ast)].map(([name, kind]) => [name, sampleOf(kind)] as const),
     ...tagValues(ast),
   ]);
-  run("branch", ast, base);
+  runIr("branch", shippedIr, shippedStyles, base);
   for (const arm of arms(ast)) {
     const label = arm.map((step) => `${step.select.value}:${step.key}`).join(">");
     const last = arm.at(-1);
@@ -352,7 +379,13 @@ function dryFormat(ast: ReadonlyArray<Element>, locale: string, formats: Formats
     }
 
     const values = new Map([...base, ...reach.values]);
-    const probe = run("branch", withMarker(ast, last.select, last.key), values);
+    const markedProbe = compileProbe("probe", withMarker(ast, last.select, last.key));
+
+    if (markedProbe === undefined) {
+      continue;
+    }
+
+    const probe = runIr("branch", markedProbe.ir, markedProbe.styles, values);
 
     if (probe === undefined) {
       continue;
@@ -367,12 +400,12 @@ function dryFormat(ast: ReadonlyArray<Element>, locale: string, formats: Formats
       continue;
     }
 
-    run("branch", ast, values);
+    runIr("branch", shippedIr, shippedStyles, values);
     // A plural also takes a bigint: the same integer sample again as one.
     const count = reach.values.get(last.select.value);
 
     if (last.select.type === 6 && count !== undefined && Number.isInteger(count)) {
-      run("branch", ast, new Map([...values, [last.select.value, BigInt(count)]]));
+      runIr("branch", shippedIr, shippedStyles, new Map([...values, [last.select.value, BigInt(count)]]));
     }
   }
 
@@ -553,9 +586,8 @@ function candidates(steps: ReadonlyArray<Step>): Array<string | number> {
   ];
 }
 
-// Whether the runtime (intl-messageformat) selects the step's arm for `value`: a select takes its key or else `other`;
-// a plural takes `=value`, else the category of value minus offset (coerced to a number, as the runtime does), else
-// `other`.
+// Whether the runtime selects the step's arm for `value`: a select takes its key or else `other`; a plural takes
+// `=value`, else the category of value minus offset (coerced to a number, as the runtime does), else `other`.
 function selects({ select, key }: Step, value: string | number, locale: string): boolean {
   if (select.type === 5) {
     const chosen = Object.hasOwn(select.options, String(value)) ? String(value) : "other";
