@@ -23,6 +23,7 @@ import {
   isStyleKeyed,
   localeOf,
   resolveBoundDateTime,
+  setBounded,
 } from "./icu-cache";
 
 /** Options of `relativeTime`: next-intl's, with `now` required. */
@@ -381,9 +382,13 @@ function runRelativeTime(
   }
 }
 
-// The context keeps the formatters with neither style nor numbering system, and the last one with either, by `numeric`,
-// so a repeated call skips the cache key. Only text (or no) style and numbering system are remembered: `Intl` converts
-// any other value itself on every call, and an untyped caller's array may change between calls.
+// The most `format.relativeTime` formatters with a style or numbering system one context remembers.
+const MAX_STYLED_RELATIVE = 16;
+
+// The context keeps the formatters with neither style nor numbering system by `numeric`, and a few recent ones with
+// either by `numeric`, style and numbering system, so a repeated call skips the process-wide cache key. Only text (or
+// no) style and numbering system are remembered: `Intl` converts any other value itself on every call, and an untyped
+// caller's array may change between calls.
 function relativeTimeFormat(
   ctx: EvalContext,
   numeric: "auto" | "always",
@@ -400,16 +405,30 @@ function relativeTimeFormat(
     return cachedRelativeTimeFormat(ctx.locale, options);
   }
 
-  const last = (ctx.relLast ??= {})[numeric];
+  const styled = (ctx.relStyled ??= new Map<string, Intl.RelativeTimeFormat>());
+  const key = styledRelativeKey(numeric, style, numberingSystem);
+  let rtf = styled.get(key);
 
-  if (last !== undefined && last.style === style && last.numberingSystem === numberingSystem) {
-    return last.rtf;
+  if (rtf === undefined) {
+    rtf = cachedRelativeTimeFormat(ctx.locale, options);
+    setBounded(styled, key, rtf, MAX_STYLED_RELATIVE);
   }
 
-  const rtf = cachedRelativeTimeFormat(ctx.locale, options);
-  ctx.relLast[numeric] = { style, numberingSystem, rtf };
-
   return rtf;
+}
+
+// One key per (numeric, style, numbering system), each text or unset: the style's length ends where it does, and a
+// tag tells an unset value from any text.
+function styledRelativeKey(
+  numeric: "auto" | "always",
+  style: string | undefined,
+  numberingSystem: string | undefined
+): string {
+  const head = numeric === "auto" ? "A" : "L";
+  const styleKey = style === undefined ? "u" : `${String(style.length)}:${style}`;
+  const systemKey = numberingSystem === undefined ? "u" : `s${numberingSystem}`;
+
+  return head + styleKey + systemKey;
 }
 
 function isTextOrUnset(value: string | undefined): boolean {

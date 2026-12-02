@@ -114,7 +114,7 @@ const MAX_LOOKUP_ENTRIES = 16_384;
  * @param value - Its value.
  * @param limit - The most entries the map holds.
  */
-function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
+export function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
   if (cache.size >= limit && !cache.has(key)) {
     let evict = Math.max(1, limit >>> 3);
     for (const oldest of cache.keys()) {
@@ -282,10 +282,15 @@ function frozenCopies<O extends Intl.DateTimeFormatOptions | NumberStyle | Intl.
 type OptionValue = string | number | boolean | null | undefined;
 
 // JSON writes `undefined`, `NaN`, `±Infinity` as `null` and `-0` as `0`, so a JSON key could hide options Intl tells
-// apart (an `Infinity` that throws behind an `undefined` that does not). Each value is tagged by its type instead. Any
-// other value has no key (`undefined`): Intl converts it itself, by rules a key would have to copy (a boxed string's
-// text, an array's `toString`, `null` as 0 or `"null"`), so whatever reads one builds its formatter uncached.
+// apart (an `Infinity` that throws behind an `undefined` that does not). Each value is tagged by its type instead, and
+// `null`, immutable as the primitives are, by its own tag. Any other value has no key (`undefined`): Intl converts it
+// itself, by rules a key would have to copy (a boxed string's text, an array's `toString`), and it may change between
+// calls, so whatever reads one builds its formatter uncached.
 function optionKey(value: OptionValue): string | undefined {
+  if (value === null) {
+    return "z";
+  }
+
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- an option's value is text, a number or a boolean; the tag is which
   switch (typeof value) {
     case "undefined":
@@ -334,17 +339,21 @@ function taggedOptions(options: OwnOptions): Array<[string, string]> | undefined
 // on a miss, build the formatter, so a formatter is shared only by options Intl reads alike: an inherited option is in
 // neither, a getter that changes a sibling option cannot store one formatter under another's key, and options Intl
 // tells apart (an `Infinity` it rejects, a `null` it reads as 0) never share a formatter. Options with a value that has
-// no key (see `optionKey`) build a formatter uncached, and so does an untyped caller's primitive options value, passed
-// to the constructor as given so it applies its own validation (`Intl.ListFormat` rejects `false`, where `{}` from
-// enumerating it would not).
+// no key (see `optionKey`) build a formatter uncached, and so does an untyped caller's `null` or primitive options value,
+// passed to the constructor as given so it applies its own validation in its own order (`Intl.ListFormat` rejects
+// `false`, where `{}` from enumerating it would not, and checks the locale before rejecting `null`). A function is an
+// options object: its own enumerable options are read as any object's.
 function cachedFormatter<O extends IntlOptions, F>(
   cache: Map<string, F>,
   locales: Intl.LocalesArgument,
   options: Readonly<O> | undefined,
   create: (locales: Intl.LocalesArgument, options: O | undefined) => F
 ): F {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- an untyped caller's primitive options reach the constructor as given
-  if (options !== undefined && typeof options !== "object") {
+  // An untyped caller's options, which the types rule out as `null` or a primitive.
+  const given: unknown = options;
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- an untyped caller's null or primitive options reach the constructor as given
+  if (given === null || (given !== undefined && typeof given !== "object" && typeof given !== "function")) {
     return create(locales, options);
   }
 
@@ -630,15 +639,8 @@ export type EvalContext = {
   namedList?: Map<string, Intl.ListFormat>;
   /** Cached `format.relativeTime` formatters with no style or numbering system, by `numeric`. */
   relDef?: { auto?: Intl.RelativeTimeFormat; always?: Intl.RelativeTimeFormat };
-  /** The last `format.relativeTime` formatter with a style or numbering system, by `numeric`. */
-  relLast?: { auto?: RelativeTimeEntry; always?: RelativeTimeEntry };
-};
-
-/** A `format.relativeTime` formatter with the style and numbering system it was built for. */
-export type RelativeTimeEntry = {
-  readonly style: string | undefined;
-  readonly numberingSystem: string | undefined;
-  readonly rtf: Intl.RelativeTimeFormat;
+  /** Recent `format.relativeTime` formatters with a text style or numbering system, by `numeric`, style and system. */
+  relStyled?: Map<string, Intl.RelativeTimeFormat>;
 };
 
 /** Sentinel stored in `bound.table` for a key the catalog lacks that, read as a source, is plain text. */

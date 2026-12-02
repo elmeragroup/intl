@@ -248,6 +248,44 @@ describe("format", () => {
     expect(causes).toEqual([expect.any(TypeError)]);
   });
 
+  // Oracle: Intl.ListFormat checks the locale before the options, so `null` options under a locale that is no BCP 47 tag
+  // reject with a RangeError, which the previous release reported before falling back to String(values).
+  it("passes an untyped caller's null options to Intl, which checks the locale first", () => {
+    const causes: Array<unknown> = [];
+    const { format } = createIntl({
+      locale: "en_US",
+      catalog: english(),
+      timeZone: "UTC",
+      onError: (error) => causes.push(error.cause),
+    });
+
+    // @ts-expect-error null is no options object; the oracle's own rejection
+    expect(() => new Intl.ListFormat("en_US", null)).toThrow(RangeError);
+    // @ts-expect-error null is no options object; an untyped caller passes it anyway
+    expect(format.list(["a", "b"], null)).toBe("a,b");
+    expect(causes).toEqual([expect.any(RangeError)]);
+  });
+
+  // Oracle: Intl.NumberFormat on the class's own enumerable options, none: a class used as an options bag reads alike
+  // inline and as a named style, never through its non-enumerable static getter.
+  it("reads a class used as options by its own enumerable options, inline and by name", () => {
+    // oxlint-disable-next-line typescript/no-extraneous-class, unicorn/no-static-only-class -- a class used as an options bag is the untyped input under test
+    class Percent {
+      static get style(): "percent" {
+        return "percent";
+      }
+    }
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: "UTC",
+      formats: { number: { share: Percent } },
+    });
+    const own = new Intl.NumberFormat("en", Object.fromEntries(Object.entries(Percent))).format(0.25);
+
+    expect([format.number(0.25, Percent), format.number(0.25, "share")]).toEqual([own, own]);
+  });
+
   it("falls back to String(values) for a list with a missing format", () => {
     const { format } = createIntl({
       locale: "en",
