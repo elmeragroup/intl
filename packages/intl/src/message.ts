@@ -33,7 +33,7 @@ const QUOTE_RUN_CHAR = /[{}<>']/u;
  * @returns The serialized ICU source.
  */
 export function serializePlainText(text: string): string {
-  const collapsed = text.replaceAll(/[ \t\n\r]+/gu, " ");
+  const collapsed = collapseWhitespace(text);
   const hasLeading = collapsed.startsWith(" ");
   const hasTrailing = collapsed.endsWith(" ");
   const trimmed =
@@ -173,8 +173,9 @@ export function keyOf(source: string, context: string | undefined): string {
 const HASH_LENGTH = 7;
 const HASH_SPACE = 36 ** HASH_LENGTH;
 const hashes = new Map<string, string>();
-// Bounds the memo against arbitrary strings passed as sources; past it the oldest key is hashed again on its next call.
+// Bounds the memo against arbitrary strings passed as sources; past it the oldest keys are hashed again on their next call.
 const HASHES_LIMIT = 16_384;
+const HASHES_EVICT = HASHES_LIMIT / 8;
 
 /**
  * The wire key of a catalog entry: `keyOf(source, context)` hashed to seven base-36 characters. A compiled catalog is
@@ -186,7 +187,7 @@ const HASHES_LIMIT = 16_384;
  * acceptable because they fail the build, never a render.
  *
  * @param key - `keyOf(source, context)`.
- * @returns The hashed key, memoized per string for the process (the `HASHES_LIMIT` most recent keys).
+ * @returns The hashed key, memoized per string for the process (at most `HASHES_LIMIT` recent keys).
  */
 export function hashKey(key: string): string {
   const cached = hashes.get(key);
@@ -208,11 +209,17 @@ export function hashKey(key: string): string {
   const hash = (4294967296 * (2097151 & h2) + (h1 >>> 0)) % HASH_SPACE;
   const text = hash.toString(36).padStart(HASH_LENGTH, "0");
 
+  // The oldest eighth at once, as icu-cache's `setBounded` evicts (this module imports nothing, so Node loads it from
+  // source for the lint plugin): one iterator per `HASHES_EVICT` new keys, never one that walks every earlier deletion.
   if (hashes.size >= HASHES_LIMIT) {
-    const oldest = hashes.keys().next().value;
-
-    if (oldest !== undefined) {
+    let evict = HASHES_EVICT;
+    for (const oldest of hashes.keys()) {
       hashes.delete(oldest);
+      evict -= 1;
+
+      if (evict === 0) {
+        break;
+      }
     }
   }
 

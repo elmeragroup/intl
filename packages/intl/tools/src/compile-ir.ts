@@ -2,7 +2,6 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type {
-  CatalogStyles,
   IrBranchMap,
   IrDateTimeStyle,
   IrEntry,
@@ -27,6 +26,7 @@ import {
 } from "@elmeragroup/intl/internal/catalog";
 
 import type { MessageFormatElement } from "./icu-parse";
+import { compareText } from "./po";
 
 /** Deduplicated, already JSON-round-tripped typed style pools for a catalog compilation. */
 export type StyleTable = {
@@ -58,16 +58,6 @@ export function createStyleTable(): StyleTable {
     tsIndex: new Map<string, number>(),
     codecFailures: 0,
   };
-}
-
-/**
- * Project a `StyleTable` onto the read-only `CatalogStyles` view consumed by `makeCatalog` and `formatEntry`.
- *
- * @param table - The style table.
- * @returns The typed style pools.
- */
-export function toCatalogStyles(table: StyleTable): CatalogStyles {
-  return { ns: table.ns, ds: table.ds, ts: table.ts };
 }
 
 /**
@@ -104,7 +94,7 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- style is either a named style string or a plain options object
     typeof style === "string"
       ? `s:${style}`
-      : `o:${JSON.stringify(Object.entries(style).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
+      : `o:${JSON.stringify(Object.entries(style).toSorted(([a], [b]) => compareText(a, b)))}`;
   const existing = indices.get(key);
 
   if (existing !== undefined) {
@@ -167,7 +157,7 @@ function mergeLiterals(elements: ReadonlyArray<MessageFormatElement>): Array<Mes
 // evaluator runs without a sequence loop. One pass splits the literals at each placeholder.
 function trySpecialize(merged: ReadonlyArray<MessageFormatElement>): IrExpr | undefined {
   const literals = [""];
-  const holes: Array<MessageFormatElement> = [];
+  const holes: Array<Extract<MessageFormatElement, { readonly type: 1 | 7 }>> = [];
   for (const el of merged) {
     if (el.type === 0) {
       literals[literals.length - 1] += el.value;
@@ -191,11 +181,7 @@ function trySpecialize(merged: ReadonlyArray<MessageFormatElement>): IrExpr | un
       return [OP_POUND1, l0, l1];
     }
 
-    if (first.type === 1) {
-      return l0 === "" && l1 === "" ? [OP_ARG, first.value] : [OP_VAR1, l0, first.value, l1];
-    }
-
-    return undefined;
+    return l0 === "" && l1 === "" ? [OP_ARG, first.value] : [OP_VAR1, l0, first.value, l1];
   }
 
   return first.type === 1 && second?.type === 1

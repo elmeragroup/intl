@@ -85,7 +85,7 @@ pnpm turbo run test:run --filter=@elmeragroup/intl -- conformance   # one packag
 pnpm bench                                  # runtime cost, client formatter size, and the tools' cost to their hosts
 ```
 
-Tests that read `dist` (public surface, the formatter as it ships) depend on `build` in the
+Tests that read `dist` (public surface, the client bundle boundary) depend on `build` in the
 package's `turbo.json`. Run them through turbo, as above, which builds first; `pnpm --filter`
 skips the build and reads a stale `dist`. For documentation-only changes, check formatting with
 `pnpm exec oxfmt --check <changed-files>`.

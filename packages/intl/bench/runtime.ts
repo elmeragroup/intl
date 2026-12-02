@@ -66,7 +66,8 @@ if (result._tag !== "Compiled") {
 const { catalog } = result;
 
 // One request: a fresh translator, as the server builds per request, rendering every message once. The catalog object
-// is the process's, as an app's imported catalog module is, so its decoded entries are shared after the first request.
+// is the process's, as an app's imported catalog module is, so its binding (lookup table and formatter caches) is
+// shared after the first request.
 function request(): number {
   const start = performance.now();
   const { t } = createIntl({ locale: "nb", catalog, timeZone: ZONE });
@@ -148,7 +149,7 @@ const sizes = [
   ...(existsSync(reactEntry)
     ? [
         [
-          "/react (parser-free runtime + React), min+gzip",
+          "/react (React external), min+gzip",
           await gzipBytes(reactEntry, ["react", "react/jsx-runtime"]),
         ] as const,
       ]

@@ -1,5 +1,5 @@
 // The formatter: next-intl's `createFormatter` (v4.14.9) for one IntlInstance, on the process-wide Intl caches in
-// icu.ts. Same methods, overloads, fallbacks and relative-time units; `relativeTime` takes its `now` explicitly.
+// icu-cache.ts. Same methods, overloads, fallbacks and relative-time units; `relativeTime` takes its `now` explicitly.
 //
 // The relative-time unit thresholds and rounding are copied from next-intl's createFormatter.tsx.
 // MIT License. Copyright (c) 2024 Jan Amann. Permission is hereby granted, free of charge, to any person obtaining a
@@ -179,7 +179,8 @@ export class FormatFailed extends Error {
   }
 }
 
-type Report = (error: Error, key: string) => void;
+/** An instance's error reporter: its `onError`, or the default. */
+export type Report = (error: Error, key: string) => void;
 
 // Spread and read through `?.`, so an untyped caller's `null` options or `null` zone format in the configured zone, as
 // the previous release did.
@@ -235,8 +236,10 @@ function formatted<O extends object, F>(
   }
 
   try {
+    // Spread even with no base, as the previous release did: the formatter reads the overrides' own options as they
+    // are now, never an inherited one, and an untyped caller's `null` overrides as none.
     if (overrides !== undefined) {
-      return call.apply(call.build(base === undefined ? overrides : { ...base, ...overrides }));
+      return call.apply(call.build({ ...base, ...overrides }));
     }
 
     if (named !== undefined) {
@@ -267,12 +270,6 @@ function zonedDateTime(
   return (options) => cachedDateTimeFormat(ctx.locale, zonedOptions(options, ctx.timeZone));
 }
 
-function namedDateTimes(ctx: EvalContext): Map<string, Intl.DateTimeFormat> {
-  ctx.namedDate ??= new Map<string, Intl.DateTimeFormat>();
-
-  return ctx.namedDate;
-}
-
 function runDateTime(
   ctx: EvalContext,
   report: Report,
@@ -285,7 +282,7 @@ function runDateTime(
       method: "dateTime",
       kind: "dateTime",
       styles: ctx.formats.named.dateTime,
-      cache: () => namedDateTimes(ctx),
+      cache: () => (ctx.namedDate ??= new Map<string, Intl.DateTimeFormat>()),
       build: zonedDateTime(ctx),
       apply: (dtf) => dtf.format(value),
       formatDefault: () => resolveBoundDateTime(ctx, undefined, false).format(value),
@@ -310,7 +307,7 @@ function runDateTimeRange(
       method: "dateTimeRange",
       kind: "dateTime",
       styles: ctx.formats.named.dateTime,
-      cache: () => namedDateTimes(ctx),
+      cache: () => (ctx.namedDate ??= new Map<string, Intl.DateTimeFormat>()),
       build: zonedDateTime(ctx),
       apply: (dtf) => dtf.formatRange(start, end),
       formatDefault: () => resolveBoundDateTime(ctx, undefined, false).formatRange(start, end),
@@ -363,16 +360,15 @@ function runRelativeTime(
     const resolvedUnit = unit ?? unitFor(seconds);
     // `numeric: "auto"` says "yesterday" only for whole days, so a rounded value across a day boundary would lie;
     // next-intl keeps "auto" for seconds alone, where it gives "now".
-    const options: RelativeTimeFormatOptions = {
-      style,
-      numberingSystem,
-      numeric: resolvedUnit === "second" ? "auto" : "always",
-    };
+    const numeric = resolvedUnit === "second" ? "auto" : "always";
+    const options: RelativeTimeFormatOptions = { style, numberingSystem, numeric };
+    // The call with neither style nor numbering system keeps its two formatters on the context, skipping the cache key.
+    const rtf =
+      style === undefined && numberingSystem === undefined
+        ? ((ctx.relDef ??= {})[numeric] ??= cachedRelativeTimeFormat(ctx.locale, options))
+        : cachedRelativeTimeFormat(ctx.locale, options);
 
-    return cachedRelativeTimeFormat(ctx.locale, options).format(
-      Math.round(seconds / UNIT_SECONDS[resolvedUnit]),
-      resolvedUnit
-    );
+    return rtf.format(Math.round(seconds / UNIT_SECONDS[resolvedUnit]), resolvedUnit);
   } catch (error) {
     report(new FormatFailed("relativeTime", error), "format.relativeTime");
 

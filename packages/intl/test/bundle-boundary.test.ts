@@ -84,7 +84,7 @@ it("keeps parsers, PO and Node built-ins out of the browser bundle of /react", a
   expect(packages.filter((id) => isToolsDependency(id) || EFFECT.test(id))).toEqual([]);
 });
 
-// ErrorKind names only the parser's own module contains; no-parser.js has none of them.
+// ErrorKind names only the parser's own module contains; the parser-free runtime has none of them.
 const PARSER_ERROR_CODES = ["EXPECT_ARGUMENT_CLOSING_BRACE", "MALFORMED_ARGUMENT", "UNCLOSED_TAG"];
 // The peers an app provides; everything else a built entry reaches is bundled, as an app's bundler would.
 const PEERS = /^(?:react|react-dom|next|@tanstack\/react-router|effect)(?:\/|$)/u;

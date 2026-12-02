@@ -270,6 +270,20 @@ describe("evaluator differential parity against IntlMessageFormat", () => {
     );
   });
 
+  // Oracle: Intl.NumberFormat accepts `useGrouping: true` and rejects `useGrouping: ["typo"]` (a RangeError), which
+  // IntlMessageFormat then throws formatting the style; the build's dry-format must reject it however the other formats.
+  it("rejects a style whose array option Intl rejects, beside one with a boolean option", () => {
+    const message = "{n, number, valid} and {n, number, invalid}";
+    // @ts-expect-error an array is no grouping; an untyped formats file passes it anyway
+    const formats: Formats = { number: { valid: { useGrouping: true }, invalid: { useGrouping: ["typo"] } } };
+    const po = `msgid ""\nmsgstr ""\n\nmsgid ${JSON.stringify(message)}\nmsgstr ""\n`;
+
+    expect(() => new Intl.NumberFormat("en", { useGrouping: true })).not.toThrow();
+    // @ts-expect-error as above, for the oracle
+    expect(() => new Intl.NumberFormat("en", { useGrouping: ["typo"] })).toThrow(RangeError);
+    expect(compileCatalog(po, "en", { formats })._tag).toBe("CatalogCompileError");
+  });
+
   it("keeps exact string tag names for x-prefixed integers above MAX_SAFE_INTEGER", () => {
     // Widened: `t` takes no values for a message of tags alone; the runtime's tag check is what this test reaches.
     const descriptor: Descriptor = msg("<x9007199254740993>text</x9007199254740993>");
@@ -294,7 +308,11 @@ describe("evaluator differential parity against IntlMessageFormat", () => {
         reported.push(error);
       },
     });
-    expect(() => intl.t.from(descriptor, {})).toThrow('Missing value for argument "toString"');
+    // The prototype's `toString` is text, so a lookup that read inherited keys would format it rather than throw.
+    // SAFETY: Object.create returns `any`; this record has no own key, and its prototype's one value is text.
+    const values = Object.create({ toString: "inherited text" }) as Readonly<Record<string, MessageValue>>;
+
+    expect(() => intl.t.from(descriptor, values)).toThrow('Missing value for argument "toString"');
     expect(reported).toHaveLength(1);
     expect(reported[0]).toMatchObject({
       _tag: "MissingValueError",
@@ -349,6 +367,50 @@ describe("evaluator parity on untyped values and memoized plural operands", () =
     });
     expect(() => oracleFormat(date.message, "en", { d: 0n }, "UTC")).toThrow(TypeError);
     expect(() => intl.t.from(date, { d: 0n })).toThrow(TypeError);
+  });
+
+  // A boxed bigint unboxes to a bigint, which `*` and `-` refuse to mix with a number, where a `Number` conversion would
+  // round away its last digit.
+  it("rejects a boxed bigint under ::scale and as a plural operand, as IntlMessageFormat does", () => {
+    const cases: ReadonlyArray<Descriptor> = [
+      msg("{n, number, ::scale/2}"),
+      msg("{n, plural, one {# item} other {# items}}"),
+    ];
+    // oxlint-disable-next-line unicorn/new-for-builtins -- the boxed bigint is the untyped input under test
+    const boxed: unknown = Object(9_007_199_254_740_993n);
+
+    for (const descriptor of cases) {
+      const intl = createIntl({
+        locale: "en",
+        catalog: compileOne("en", descriptor.message),
+        timeZone: "UTC",
+        onError: () => undefined,
+      });
+
+      // @ts-expect-error a BigInt object is no message value; an untyped JavaScript caller passes it anyway
+      expect(() => oracleFormat(descriptor.message, "en", { n: boxed }, "UTC")).toThrow(TypeError);
+      // @ts-expect-error as above
+      expect(() => intl.t.from(descriptor, { n: boxed })).toThrow(TypeError);
+    }
+  });
+
+  // `t` renders no tag. A tag's value that is supplied but no function is the wrong type, one that is absent is missing.
+  it("reports a tag's value in t by IntlMessageFormat's error code", () => {
+    const descriptor: Descriptor = msg("<b>Pay</b>");
+    const intl = createIntl({
+      locale: "en",
+      catalog: compileOne("en", descriptor.message),
+      timeZone: "UTC",
+      onError: () => undefined,
+    });
+    const oracle = new IntlMessageFormat(descriptor.message, "en");
+
+    expect(() => oracle.format({ b: "bold" })).toThrow(expect.objectContaining({ code: "INVALID_VALUE" }));
+    expect(() => intl.t.from(descriptor, { b: "bold" })).toThrow(
+      expect.objectContaining({ code: "INVALID_VALUE" })
+    );
+    expect(() => oracle.format({})).toThrow(expect.objectContaining({ code: "MISSING_VALUE" }));
+    expect(() => intl.t.from(descriptor, {})).toThrow(expect.objectContaining({ code: "MISSING_VALUE" }));
   });
 
   it("selects plural categories past the dense memo, twice each, as IntlMessageFormat does", () => {

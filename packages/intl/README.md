@@ -48,8 +48,8 @@ those declarations let through on any native iterator.
 
 Neither gate sees `DataView`'s float16 methods, a built-in reached through `globalThis`, the Node globals `@types/node`
 declares, the DOM's APIs, or the `Intl.NumberFormat` options later than ES2022 a number style passes through as written
-(`roundingMode`, `useGrouping: "always"`; `cachedNumberFormat` in `src/icu.ts` says what an ES2022 engine does with
-them).
+(`roundingMode`, `useGrouping: "always"`; `cachedNumberFormat` in `src/icu-cache.ts` says what an ES2022 engine does
+with them).
 
 ## API
 

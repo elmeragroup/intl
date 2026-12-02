@@ -2,7 +2,7 @@
 import type { ReactElement, ReactNode } from "react";
 import { cloneElement, Fragment, isValidElement } from "react";
 
-import { EMPTY_VALUES, MissingValueError } from "./icu";
+import { EMPTY_VALUES } from "./icu";
 import type { IntlInstance, RichValues } from "./intl";
 import { FORMAT, REPORT, sourceMessage } from "./intl";
 import type { ArgProblem, MessageNode, SelectProp } from "./message";
@@ -118,16 +118,10 @@ type ElementProps = { readonly children?: ReactNode };
 // Module-level positional tag renderer shared across all `<T>` renders: zero per-element closures.
 // `children: undefined` first: with no chunks (`<x0></x0>`) cloneElement would keep the English children.
 function cloneTagElement(
-  elements: ReadonlyArray<ReactElement<ElementProps>>,
+  element: ReactElement<ElementProps>,
   index: number,
   chunks: ReadonlyArray<ReactNode>
 ): ReactNode {
-  const element = elements[index];
-
-  if (element === undefined) {
-    throw new MissingValueError(`x${index}`);
-  }
-
   if (chunks.length === 0) {
     return cloneElement(element, { key: index, children: undefined });
   }

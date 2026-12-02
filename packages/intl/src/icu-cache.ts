@@ -95,13 +95,27 @@ const SMALL_PLURAL_LIMIT = 100;
 const PLURAL_MEMO_LIMIT = 256;
 const MAX_LOOKUP_ENTRIES = 16_384;
 
-// Inserts `key`, evicting the oldest entry first when the map is full and `key` is new (replacing never evicts).
+/**
+ * Insert `key`, first dropping the oldest eighth of the map (at least one entry) when it is full and `key` is new;
+ * replacing never evicts. One eviction pass serves the next `limit / 8` insertions, so a key stream past the bound costs
+ * amortized O(1) per insertion: a `Map` keeps a deleted entry's slot until it rehashes, so a fresh iterator per
+ * insertion would walk every earlier deletion to reach the oldest live key.
+ *
+ * @param cache - The map.
+ * @param key - The key.
+ * @param value - Its value.
+ * @param limit - The most entries the map holds.
+ */
 function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
   if (cache.size >= limit && !cache.has(key)) {
-    const oldest = cache.keys().next().value;
-
-    if (oldest !== undefined) {
+    let evict = Math.max(1, limit >>> 3);
+    for (const oldest of cache.keys()) {
       cache.delete(oldest);
+      evict -= 1;
+
+      if (evict === 0) {
+        break;
+      }
     }
   }
 
@@ -113,31 +127,31 @@ let nextFormatsId = 1;
 
 /**
  * Prepare formats for evaluation and formatting: next-intl's `dateTime` merges over built-in `date` and `time` styles
- * key by key, and `number` over built-in `number` styles. Keyed structurally from current option values so mutating a
- * caller's `formats` object before a later `createIntl` call never returns stale styles.
+ * key by key, and `number` over built-in `number` styles. Keyed structurally from the styles' own option values as
+ * copied, so mutating a caller's `formats` object before a later `createIntl` call never returns stale styles. Styles
+ * with an option value no key stands for (see `optionKey`) are prepared afresh, uncached.
  *
- * @param formats - The app's formats, if any.
+ * @param formats - The app's formats, if any; an untyped caller's `null` is none, as `undefined` is.
  * @returns The prepared formats.
  */
-export function resolveFormats(formats: Formats | undefined): ResolvedFormats {
+export function resolveFormats(formats: Formats | null | undefined): ResolvedFormats {
   if (
     formats === undefined ||
+    formats === null ||
     (formats.dateTime === undefined && formats.number === undefined && formats.list === undefined)
   ) {
     return EMPTY_FORMATS;
   }
 
-  const key = JSON.stringify([
-    styleEntries(formats.dateTime),
-    styleEntries(formats.number),
-    styleEntries(formats.list),
-  ]);
-  const byKey = resolvedByKey.get(key);
+  const entries = [styleEntries(formats.dateTime), styleEntries(formats.number), styleEntries(formats.list)];
+  const key = entries.includes(undefined) ? undefined : JSON.stringify(entries);
+  const byKey = key === undefined ? undefined : resolvedByKey.get(key);
 
   if (byKey !== undefined) {
     return byKey;
   }
 
+  // Own options, as the key reads them.
   const dateTime = frozenCopies(formats.dateTime);
   const number = frozenCopies(formats.number);
   const list = frozenCopies(formats.list);
@@ -150,7 +164,9 @@ export function resolveFormats(formats: Formats | undefined): ResolvedFormats {
     messageNumber: mergeBuiltins(BUILTIN_NUMBER, number),
     named: { dateTime, number, list },
   };
-  setBounded(resolvedByKey, key, resolved, MAX_RESOLVED_FORMATS);
+  if (key !== undefined) {
+    setBounded(resolvedByKey, key, resolved, MAX_RESOLVED_FORMATS);
+  }
 
   return resolved;
 }
@@ -188,31 +204,30 @@ function frozenCopies<O extends Intl.DateTimeFormatOptions | NumberStyle | Intl.
     : Object.fromEntries(entries.map(([name, options]) => [name, Object.freeze<O>({ ...options })]));
 }
 
-/** A style option's value: every `Intl` date, number and list option is text, a number or a boolean. */
+/**
+ * A style option's value: every `Intl` date, number and list option is text, a number or a boolean. An untyped caller
+ * may pass anything else (`null`, a boxed string, an array).
+ */
 type OptionValue = string | number | boolean | null | undefined;
 
 // JSON writes `undefined`, `NaN`, `±Infinity` as `null` and `-0` as `0`, so a JSON key could hide options Intl tells
-// apart (an `Infinity` that throws behind an `undefined` that does not). Each value is tagged by its type instead.
-function optionKey(value: OptionValue): string {
-  if (value === undefined) {
-    return "u";
-  }
-
-  if (value === null) {
-    return "z";
-  }
-
+// apart (an `Infinity` that throws behind an `undefined` that does not). Each value is tagged by its type instead. Any
+// other value has no key (`undefined`): Intl converts it itself, by rules a key would have to copy (a boxed string's
+// text, an array's `toString`, `null` as 0 or `"null"`), so whatever reads one builds its formatter uncached.
+function optionKey(value: OptionValue): string | undefined {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- an option's value is text, a number or a boolean; the tag is which
-  if (typeof value === "string") {
-    return `s${value}`;
+  switch (typeof value) {
+    case "undefined":
+      return "u";
+    case "string":
+      return `s${value}`;
+    case "number":
+      return Object.is(value, -0) ? "n-0" : `n${String(value)}`;
+    case "boolean":
+      return value ? "T" : "F";
+    default:
+      return undefined;
   }
-
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- an option value that is a number tags its sign of zero
-  if (typeof value === "number") {
-    return Object.is(value, -0) ? "n-0" : `n${String(value)}`;
-  }
-
-  return value ? "T" : "F";
 }
 
 type IntlOptions =
@@ -221,23 +236,69 @@ type IntlOptions =
   | Intl.ListFormatOptions
   | Intl.RelativeTimeFormatOptions;
 
-// One options object, losslessly: each option paired with its type-tagged value.
-function optionEntries(options: Readonly<IntlOptions>): Array<[string, string]> {
-  return Object.entries(options).map(([option, value]: [string, OptionValue]) => [option, optionKey(value)]);
+// One options object's own enumerable options, losslessly: each paired with its type-tagged value. `undefined` when a
+// value has no key. Throws on an untyped caller's `null` options, as `Intl` does.
+function optionEntries(options: Readonly<IntlOptions>): Array<[string, string]> | undefined {
+  const entries: Array<[string, string]> = [];
+  const keyed = Object.entries(options).every(([option, value]: [string, OptionValue]) => {
+    const key = optionKey(value);
+
+    if (key !== undefined) {
+      entries.push([option, key]);
+    }
+
+    return key !== undefined;
+  });
+
+  return keyed ? entries : undefined;
 }
 
 function styleEntries<O extends IntlOptions>(
-  styles: Readonly<Record<string, O>> | undefined
-): Array<[string, Array<[string, string]>]> {
-  return styles === undefined
-    ? []
-    : Object.entries(styles).map(([name, options]) => [name, optionEntries(options)]);
+  styles: Readonly<Record<string, Readonly<O>>> | undefined
+): Array<[string, Array<[string, string]>]> | undefined {
+  if (styles === undefined) {
+    return [];
+  }
+
+  const entries: Array<[string, Array<[string, string]>]> = [];
+  const keyed = Object.entries(styles).every(([name, options]) => {
+    const optionKeys = optionEntries(options);
+
+    if (optionKeys !== undefined) {
+      entries.push([name, optionKeys]);
+    }
+
+    return optionKeys !== undefined;
+  });
+
+  return keyed ? entries : undefined;
 }
 
-// A native formatter cache key: the locales and the options as `optionEntries` writes them, so options Intl tells
-// apart (an `Infinity` it rejects, a `null` it reads as 0) never share a formatter.
-function formatterKey(locales: Intl.LocalesArgument, options: Readonly<IntlOptions> | undefined): string {
-  return JSON.stringify([locales, options === undefined ? "u" : optionEntries(options)]);
+// The process-wide formatter for `locales` and `options`' own options, which both key the cache and build the formatter
+// (a copy of them, made only when one is built), so a formatter is shared only by options Intl reads alike: an inherited
+// option is in neither, and options Intl tells apart (an `Infinity` it rejects, a `null` it reads as 0) never share a
+// formatter. Options with a value that has no key (see `optionKey`) build a formatter uncached.
+function cachedFormatter<O extends IntlOptions, F>(
+  cache: Map<string, F>,
+  locales: Intl.LocalesArgument,
+  options: Readonly<O> | undefined,
+  create: (locales: Intl.LocalesArgument, options: O | undefined) => F
+): F {
+  const entries = options === undefined ? "u" : optionEntries(options);
+  const key = entries === undefined ? undefined : JSON.stringify([locales, entries]);
+  const cached = key === undefined ? undefined : cache.get(key);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const created = create(locales, options === undefined ? undefined : { ...options });
+
+  if (key !== undefined) {
+    setBounded(cache, key, created, MAX_INTL_FORMATS);
+  }
+
+  return created;
 }
 
 /** Process-wide lazy Intl cache for a single locale tag. */
@@ -250,18 +311,19 @@ export type LocaleCache = {
   numSmall?: Array<string | undefined>;
   /** Bounded memo map of `numDef.format(n)` for other finite integers (excluding `-0`). */
   numMemo?: Map<number, string>;
-  /** Lazily constructed cardinal `Intl.PluralRules(locale)`. */
-  prCard?: Intl.PluralRules;
-  /** Lazily constructed ordinal `Intl.PluralRules(locale, { type: "ordinal" })`. */
-  prOrd?: Intl.PluralRules;
-  /** Lazy memo table of `prCard.select(n)` for integers `0..100`. */
-  cardSmall?: Array<string | undefined>;
-  /** Lazy memo table of `prOrd.select(n)` for integers `0..100`. */
-  ordSmall?: Array<string | undefined>;
-  /** Bounded memo of `prCard.select(n)` for other numbers (`-0` takes the dense table's 0, as Intl selects alike). */
-  cardMemo?: Map<number, string>;
-  /** Bounded memo of `prOrd.select(n)` for other numbers. */
-  ordMemo?: Map<number, string>;
+  /** Lazily constructed cardinal (`plural`) rules and memos. */
+  cardinal?: PluralCache;
+  /** Lazily constructed ordinal (`selectordinal`) rules and memos. */
+  ordinal?: PluralCache;
+};
+
+/** One plural type's `Intl.PluralRules` for a locale, with its memos of `rules.select(n)`. */
+type PluralCache = {
+  readonly rules: Intl.PluralRules;
+  /** Memo table for integers `0..100` (`-0` takes 0's slot, as Intl selects alike). */
+  readonly small: Array<string | undefined>;
+  /** Bounded memo for other numbers. */
+  readonly memo: Map<number, string>;
 };
 
 const localeCaches = new Map<string, LocaleCache>();
@@ -285,14 +347,7 @@ export function localeCacheOf(locale: string): LocaleCache {
 }
 
 function defaultNumberFormat(loc: LocaleCache): Intl.NumberFormat {
-  let nf = loc.numDef;
-
-  if (nf === undefined) {
-    nf = new Intl.NumberFormat(loc.locale);
-    loc.numDef = nf;
-  }
-
-  return nf;
+  return (loc.numDef ??= new Intl.NumberFormat(loc.locale));
 }
 
 /**
@@ -311,30 +366,12 @@ export function formatDefaultNumber(
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only a primitive number takes the integer memo; the discriminant for integer memoization
   if (typeof value === "number" && Number.isInteger(value) && (value !== 0 || 1 / value > 0)) {
     if (value >= 0 && value <= SMALL_NUM_LIMIT) {
-      let small = loc.numSmall;
+      const small = (loc.numSmall ??= Array.from<string | undefined>({ length: SMALL_NUM_LIMIT + 1 }));
 
-      if (small === undefined) {
-        small = Array.from<string | undefined>({ length: SMALL_NUM_LIMIT + 1 });
-        loc.numSmall = small;
-      }
-
-      let formatted = small[value];
-
-      if (formatted === undefined) {
-        formatted = defaultNumberFormat(loc).format(value);
-        small[value] = formatted;
-      }
-
-      return formatted;
+      return (small[value] ??= defaultNumberFormat(loc).format(value));
     }
 
-    let memo = loc.numMemo;
-
-    if (memo === undefined) {
-      memo = new Map<number, string>();
-      loc.numMemo = memo;
-    }
-
+    const memo = (loc.numMemo ??= new Map<number, string>());
     let formatted = memo.get(value);
 
     if (formatted === undefined) {
@@ -360,71 +397,30 @@ export function formatDefaultNumber(
  * @returns The CLDR plural category.
  */
 export function selectPluralCategory(loc: LocaleCache, n: number, isOrdinal: boolean): string {
+  const plural = isOrdinal
+    ? (loc.ordinal ??= newPluralCache(loc.locale, "ordinal"))
+    : (loc.cardinal ??= newPluralCache(loc.locale, "cardinal"));
+
   if (n >= 0 && n <= SMALL_PLURAL_LIMIT && Number.isInteger(n)) {
-    let cache = isOrdinal ? loc.ordSmall : loc.cardSmall;
-
-    if (cache === undefined) {
-      cache = Array.from<string | undefined>({ length: SMALL_PLURAL_LIMIT + 1 });
-
-      if (isOrdinal) {
-        loc.ordSmall = cache;
-      } else {
-        loc.cardSmall = cache;
-      }
-    }
-
-    let cat = cache[n];
-
-    if (cat === undefined) {
-      cat = pluralRulesOf(loc, isOrdinal).select(n);
-      cache[n] = cat;
-    }
-
-    return cat;
+    return (plural.small[n] ??= plural.rules.select(n));
   }
 
-  let memo = isOrdinal ? loc.ordMemo : loc.cardMemo;
-
-  if (memo === undefined) {
-    memo = new Map<number, string>();
-
-    if (isOrdinal) {
-      loc.ordMemo = memo;
-    } else {
-      loc.cardMemo = memo;
-    }
-  }
-
-  let cat = memo.get(n);
+  let cat = plural.memo.get(n);
 
   if (cat === undefined) {
-    cat = pluralRulesOf(loc, isOrdinal).select(n);
-    setBounded(memo, n, cat, PLURAL_MEMO_LIMIT);
+    cat = plural.rules.select(n);
+    setBounded(plural.memo, n, cat, PLURAL_MEMO_LIMIT);
   }
 
   return cat;
 }
 
-function pluralRulesOf(loc: LocaleCache, isOrdinal: boolean): Intl.PluralRules {
-  if (isOrdinal) {
-    let pr = loc.prOrd;
-
-    if (pr === undefined) {
-      pr = new Intl.PluralRules(loc.locale, { type: "ordinal" });
-      loc.prOrd = pr;
-    }
-
-    return pr;
-  }
-
-  let pr = loc.prCard;
-
-  if (pr === undefined) {
-    pr = new Intl.PluralRules(loc.locale);
-    loc.prCard = pr;
-  }
-
-  return pr;
+function newPluralCache(locale: string, type: Intl.PluralRuleType): PluralCache {
+  return {
+    rules: new Intl.PluralRules(locale, { type }),
+    small: Array.from<string | undefined>({ length: SMALL_PLURAL_LIMIT + 1 }),
+    memo: new Map<number, string>(),
+  };
 }
 
 const numberFormats = new Map<string, Intl.NumberFormat>();
@@ -450,11 +446,19 @@ export function cachedNumberFormat(
   // GetOption type "boolean", so ToBoolean makes every non-empty string (`"always"`, `"min2"`) `true`, the locale's
   // ordinary grouping; and throws a RangeError on a value outside an enumeration it reads (`signDisplay: "negative"`),
   // as the @throws above documents for any options `Intl` rejects.
-  return memoized(
+  return cachedFormatter(
     numberFormats,
-    formatterKey(locales, options),
-    () => new Intl.NumberFormat(locales, options as Intl.NumberFormatOptions | undefined)
+    locales,
+    options as Readonly<Intl.NumberFormatOptions> | undefined,
+    newNumberFormat
   );
+}
+
+function newNumberFormat(
+  locales: Intl.LocalesArgument,
+  options: Intl.NumberFormatOptions | undefined
+): Intl.NumberFormat {
+  return new Intl.NumberFormat(locales, options);
 }
 
 /**
@@ -469,11 +473,14 @@ export function cachedDateTimeFormat(
   locales: Intl.LocalesArgument,
   options: Intl.DateTimeFormatOptions | undefined
 ): Intl.DateTimeFormat {
-  return memoized(
-    dateTimeFormats,
-    formatterKey(locales, options),
-    () => new Intl.DateTimeFormat(locales, options)
-  );
+  return cachedFormatter(dateTimeFormats, locales, options, newDateTimeFormat);
+}
+
+function newDateTimeFormat(
+  locales: Intl.LocalesArgument,
+  options: Intl.DateTimeFormatOptions | undefined
+): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(locales, options);
 }
 
 /** `Intl.RelativeTimeFormat`'s options; ECMA-402 has `numberingSystem`, TypeScript's lib omits it. */
@@ -493,11 +500,14 @@ export function cachedRelativeTimeFormat(
   locale: string,
   options: RelativeTimeFormatOptions
 ): Intl.RelativeTimeFormat {
-  return memoized(
-    relativeTimeFormats,
-    formatterKey(locale, options),
-    () => new Intl.RelativeTimeFormat(locale, options)
-  );
+  return cachedFormatter(relativeTimeFormats, locale, options, newRelativeTimeFormat);
+}
+
+function newRelativeTimeFormat(
+  locales: Intl.LocalesArgument,
+  options: RelativeTimeFormatOptions | undefined
+): Intl.RelativeTimeFormat {
+  return new Intl.RelativeTimeFormat(locales, options);
 }
 
 /**
@@ -512,20 +522,14 @@ export function cachedListFormat(
   locale: string,
   options: Intl.ListFormatOptions | undefined
 ): Intl.ListFormat {
-  return memoized(listFormats, formatterKey(locale, options), () => new Intl.ListFormat(locale, options));
+  return cachedFormatter(listFormats, locale, options, newListFormat);
 }
 
-function memoized<K, V>(cache: Map<K, V>, key: K, create: () => V): V {
-  const cached = cache.get(key);
-
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  const created = create();
-  setBounded(cache, key, created, MAX_INTL_FORMATS);
-
-  return created;
+function newListFormat(
+  locales: Intl.LocalesArgument,
+  options: Intl.ListFormatOptions | undefined
+): Intl.ListFormat {
+  return new Intl.ListFormat(locales, options);
 }
 
 /** Resolved `OP_NUM` slot: its `Intl.NumberFormat` plus optional `::scale/N` multiplier. */
@@ -558,6 +562,8 @@ export type EvalContext = {
   namedNum?: Map<string, Intl.NumberFormat>;
   namedDate?: Map<string, Intl.DateTimeFormat>;
   namedList?: Map<string, Intl.ListFormat>;
+  /** Cached `format.relativeTime` formatters with no style or numbering system, by `numeric`. */
+  relDef?: { auto?: Intl.RelativeTimeFormat; always?: Intl.RelativeTimeFormat };
 };
 
 /** Sentinel stored in `bound.table` for a key the catalog lacks that, read as a source, is plain text. */
@@ -609,14 +615,7 @@ const boundByCatalog = new WeakMap<Catalog, CatalogSlot>();
  * @returns The locale cache.
  */
 export function localeOf(ctx: EvalContext): LocaleCache {
-  let { loc } = ctx;
-
-  if (loc === undefined) {
-    loc = localeCacheOf(ctx.locale);
-    ctx.loc = loc;
-  }
-
-  return loc;
+  return (ctx.loc ??= localeCacheOf(ctx.locale));
 }
 
 /**
@@ -702,13 +701,7 @@ export function bindCatalog(
   }
 
   const key = JSON.stringify([locale, timeZone, resolved.id]);
-  let { more } = slot;
-
-  if (more === undefined) {
-    more = new Map<string, LocaleBound>();
-    slot.more = more;
-  }
-
+  const more = (slot.more ??= new Map<string, LocaleBound>());
   let bound = more.get(key);
 
   if (bound === undefined) {
@@ -773,14 +766,7 @@ export function rememberEntry(
  * @returns The English fallback context sharing `styles`, `timeZone` and `formats`.
  */
 export function englishContextOf(bound: LocaleBound): EvalContext {
-  let { en } = bound;
-
-  if (en === undefined) {
-    en = makeEvalContext(bound, SOURCE_LOCALE, bound.timeZone, bound.formats);
-    bound.en = en;
-  }
-
-  return en;
+  return (bound.en ??= makeEvalContext(bound, SOURCE_LOCALE, bound.timeZone, bound.formats));
 }
 
 /**
@@ -791,27 +777,14 @@ export function englishContextOf(bound: LocaleBound): EvalContext {
  * @returns The cached number formatter and optional scale.
  */
 export function resolveBoundNumber(ctx: EvalContext, styleIdx: number): CachedNumberFormat {
-  let { numFmt } = ctx;
-
-  if (numFmt === undefined) {
-    numFmt = [];
-    ctx.numFmt = numFmt;
-  }
-
+  const numFmt = (ctx.numFmt ??= []);
   const cached = numFmt[styleIdx];
 
   if (cached !== undefined) {
     return cached;
   }
 
-  const rawStyle = ctx.ns?.[styleIdx];
-  const opts: Readonly<IrNumberOptions> | undefined =
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IrNumberStyle is a named style string or stripped options object
-    typeof rawStyle === "string"
-      ? Object.hasOwn(ctx.formats.messageNumber, rawStyle)
-        ? ctx.formats.messageNumber[rawStyle]
-        : undefined
-      : rawStyle;
+  const opts = styleOptions(ctx.formats.messageNumber, ctx.ns?.[styleIdx]);
   const nf = opts === undefined ? defaultNumberFormat(localeOf(ctx)) : cachedNumberFormat(ctx.locale, opts);
   const entry: CachedNumberFormat = {
     nf,
@@ -820,6 +793,15 @@ export function resolveBoundNumber(ctx: EvalContext, styleIdx: number): CachedNu
   numFmt[styleIdx] = entry;
 
   return entry;
+}
+
+// A style slot's options: a named style from the merged table (own names only), or the options written inline.
+function styleOptions<O extends object>(
+  table: Readonly<Record<string, Readonly<O>>>,
+  style: string | Readonly<O> | undefined
+): Readonly<O> | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a style slot is a named style string or stripped options object
+  return typeof style === "string" ? (Object.hasOwn(table, style) ? table[style] : undefined) : style;
 }
 
 function withIcuTimeZone(
@@ -845,50 +827,24 @@ export function resolveBoundDateTime(
   isTime: boolean
 ): Intl.DateTimeFormat {
   if (styleIdx === undefined) {
-    if (isTime) {
-      let dtf = ctx.timeDef;
-
-      if (dtf === undefined) {
-        dtf = cachedDateTimeFormat(ctx.locale, withIcuTimeZone(ctx.formats.messageTime.medium, ctx.timeZone));
-        ctx.timeDef = dtf;
-      }
-
-      return dtf;
-    }
-
-    let dtf = ctx.dateDef;
-
-    if (dtf === undefined) {
-      dtf = cachedDateTimeFormat(ctx.locale, { timeZone: ctx.timeZone });
-      ctx.dateDef = dtf;
-    }
-
-    return dtf;
+    return isTime
+      ? (ctx.timeDef ??= cachedDateTimeFormat(
+          ctx.locale,
+          withIcuTimeZone(ctx.formats.messageTime.medium, ctx.timeZone)
+        ))
+      : (ctx.dateDef ??= cachedDateTimeFormat(ctx.locale, { timeZone: ctx.timeZone }));
   }
 
-  let pool = isTime ? ctx.timeFmt : ctx.dateFmt;
-
-  if (pool === undefined) {
-    pool = [];
-
-    if (isTime) {
-      ctx.timeFmt = pool;
-    } else {
-      ctx.dateFmt = pool;
-    }
-  }
-
+  const pool = isTime ? (ctx.timeFmt ??= []) : (ctx.dateFmt ??= []);
   const cached = pool[styleIdx];
 
   if (cached !== undefined) {
     return cached;
   }
 
-  const rawStyle = (isTime ? ctx.ts : ctx.ds)?.[styleIdx];
-  const table = isTime ? ctx.formats.messageTime : ctx.formats.messageDate;
-  const opts: Readonly<Intl.DateTimeFormatOptions> | undefined =
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IrDateTimeStyle is a named style string or stripped options object
-    typeof rawStyle === "string" ? (Object.hasOwn(table, rawStyle) ? table[rawStyle] : undefined) : rawStyle;
+  const opts = isTime
+    ? styleOptions(ctx.formats.messageTime, ctx.ts?.[styleIdx])
+    : styleOptions(ctx.formats.messageDate, ctx.ds?.[styleIdx]);
   const dtf = cachedDateTimeFormat(ctx.locale, withIcuTimeZone(opts, ctx.timeZone));
   pool[styleIdx] = dtf;
 

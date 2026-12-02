@@ -3,33 +3,26 @@ import type { GetICUArgs } from "@schummar/icu-type-parser";
 
 import type { Catalog } from "./catalog";
 import { isLiteralSource, readCatalogEntry } from "./catalog";
-import type { Format } from "./format";
+import type { Format, Report } from "./format";
 import { createFormat } from "./format";
-import type {
-  Formats,
-  LocaleBound,
-  MessageValue,
-  PositionalTagRenderer,
-  ResolvedEntry,
-  RichValues,
-} from "./icu";
+import type { MessageValue, PositionalTagRenderer, RichValues } from "./icu";
+import { EMPTY_VALUES, evalRich, evalText } from "./icu";
+import type { Formats, LocaleBound, ResolvedEntry } from "./icu-cache";
 import {
+  assertBoundLocale,
   bindCatalog,
-  EMPTY_VALUES,
   englishContextOf,
-  evalRich,
-  evalText,
+  isBoundLocaleValid,
   isEnglishFallback,
   LITERAL_SOURCE,
   rememberEntry,
-  assertBoundLocale,
-  isBoundLocaleValid,
-} from "./icu";
+} from "./icu-cache";
 import { hashKey, keyOf } from "./message";
 
 export type { Catalog } from "./catalog";
 export type { Format, RelativeTimeOptions } from "./format";
-export type { Formats, MessageValue, RichValues } from "./icu";
+export type { MessageValue, RichValues } from "./icu";
+export type { Formats } from "./icu-cache";
 
 /**
  * What an `IntlInstance` is built from. Serializable, so a server can hand it to a client provider. A field takes
@@ -163,8 +156,6 @@ export type CreateIntlOptions = IntlConfig & {
   readonly onError?: (error: Error, key: string) => void;
 };
 
-type Report = (error: Error, key: string) => void;
-
 // Each (key, message) pair the default has logged in this loaded copy of the runtime, so a problem a page or request
 // hits on every render logs once. Cleared at REPORTED_LIMIT, which bounds the memory a long-lived server keeps: past
 // it a pair may log again.
@@ -248,36 +239,39 @@ function resolveKey(bound: LocaleBound, key: string): ResolvedEntry | undefined 
     return undefined;
   }
 
-  // A hit is remembered only under a valid locale, so an invalid one reaches `assertBoundLocale` on every call.
-  if (typeof ir === "string") {
-    if (isBoundLocaleValid(bound)) {
-      rememberEntry(bound, key, ir);
-    }
+  const isEnglish = isEnglishHash(bound, hash);
+  // An English text entry stays text, so a remembered one takes the warm path; the cold path asks `isEnglishHash` again.
+  const resolved: ResolvedEntry = isEnglish && typeof ir !== "string" ? { _en: true, expr: ir } : ir;
 
-    return ir;
-  }
-
-  const englishList = bound.catalog.e;
-  let isEnglish = false;
-
-  if (englishList !== undefined && englishList.length > 0) {
-    let englishSet = bound.english;
-
-    if (englishSet === undefined) {
-      englishSet = new Set(englishList);
-      bound.english = englishSet;
-    }
-
-    isEnglish = englishSet.has(hash);
-  }
-
-  const resolved: ResolvedEntry = isEnglish ? { _en: true, expr: ir } : ir;
-
-  if (isEnglish || isBoundLocaleValid(bound)) {
+  // An English entry formats in `en`, so it is remembered under any locale; any other hit only under a valid one, so an
+  // invalid locale reaches `assertBoundLocale` on every call. The locale is checked first, so a binding whose hits are
+  // all English still marks a valid locale, which `assertTextLocale` then reads without hashing.
+  if (isBoundLocaleValid(bound) || isEnglish) {
     rememberEntry(bound, key, resolved);
   }
 
   return resolved;
+}
+
+// Whether the catalog compiled this wire key from the English source for want of a translation.
+function isEnglishHash(bound: LocaleBound, hash: string): boolean {
+  const list = bound.catalog.e;
+
+  if (list === undefined || list.length === 0) {
+    return false;
+  }
+
+  bound.english ??= new Set(list);
+
+  return bound.english.has(hash);
+}
+
+// A text hit checks the locale as every catalog hit does, unless it is an English one, which formats in `en` (as the
+// previous release formatted it). Under a valid locale, checked once per binding, no key is hashed.
+function assertTextLocale(bound: LocaleBound, key: string): void {
+  if (bound.localeValid !== true && !isEnglishHash(bound, hashKey(key))) {
+    assertBoundLocale(bound);
+  }
 }
 
 // The catalog's entry for `key`, or `undefined` when the catalog lacks it (the binding remembers a plain-text miss).
@@ -328,13 +322,19 @@ function translateMiss(
   // locale: report it, then `t` throws. The report runs in the catch clause, inside no try, so a throwing onError
   // propagates. An English-fallback entry formats in `en`, so the locale is not its concern.
   try {
-    if (typeof hit !== "string" && isEnglishFallback(hit)) {
+    if (typeof hit === "string") {
+      assertTextLocale(bound, key);
+
+      return hit;
+    }
+
+    if (isEnglishFallback(hit)) {
       return evalText(hit.expr, englishContextOf(bound), values ?? EMPTY_VALUES);
     }
 
     assertBoundLocale(bound);
 
-    return typeof hit === "string" ? hit : evalText(hit, bound, values ?? EMPTY_VALUES);
+    return evalText(hit, bound, values ?? EMPTY_VALUES);
   } catch (error) {
     report(error instanceof Error ? error : new Error(String(error)), key);
     throw error;
@@ -358,7 +358,13 @@ function formatRich<R, E>(
   }
 
   try {
-    if (typeof hit !== "string" && isEnglishFallback(hit)) {
+    if (typeof hit === "string") {
+      assertTextLocale(bound, message.key);
+
+      return { _tag: "Formatted", value: hit };
+    }
+
+    if (isEnglishFallback(hit)) {
       return {
         _tag: "Formatted",
         value: evalRich(hit.expr, englishContextOf(bound), values, elements, renderTag),
@@ -367,10 +373,7 @@ function formatRich<R, E>(
 
     assertBoundLocale(bound);
 
-    return {
-      _tag: "Formatted",
-      value: typeof hit === "string" ? hit : evalRich(hit, bound, values, elements, renderTag),
-    };
+    return { _tag: "Formatted", value: evalRich(hit, bound, values, elements, renderTag) };
   } catch (error) {
     report(error instanceof Error ? error : new Error(String(error)), message.key);
 
@@ -413,7 +416,7 @@ class IntlRuntime implements IntlInstance {
   readonly timeZone: string;
   readonly formats: Formats | undefined;
   readonly #bound: LocaleBound;
-  readonly #onError: Report | undefined;
+  readonly #report: Report;
   #t: Translate | undefined;
   #format: Format | undefined;
   #rich: RichFormat | undefined;
@@ -424,26 +427,24 @@ class IntlRuntime implements IntlInstance {
     timeZone: string,
     formats: Formats | undefined,
     bound: LocaleBound,
-    onError: Report | undefined
+    report: Report
   ) {
     this.locale = locale;
     this.catalog = catalog;
     this.timeZone = timeZone;
     this.formats = formats;
     this.#bound = bound;
-    // By nullishness: a JavaScript app passes `onError: enabled ? report : null`, which gets the default as an absent
-    // handler does, not a TypeError in place of the fallback.
-    this.#onError = onError ?? undefined;
+    this.#report = report;
   }
 
   get t(): Translate {
-    this.#t ??= makeTranslate(this.#bound, this.#onError ?? reportToConsole);
+    this.#t ??= makeTranslate(this.#bound, this.#report);
 
     return this.#t;
   }
 
   get format(): Format {
-    this.#format ??= createFormat(this.#bound, this.#onError ?? reportToConsole);
+    this.#format ??= createFormat(this.#bound, this.#report);
 
     return this.#format;
   }
@@ -451,7 +452,7 @@ class IntlRuntime implements IntlInstance {
   get [FORMAT](): RichFormat {
     if (this.#rich === undefined) {
       const bound = this.#bound;
-      const report = this.#onError ?? reportToConsole;
+      const report = this.#report;
       this.#rich = (message, values, elements, renderTag) =>
         formatRich(bound, report, message, values, elements, renderTag);
     }
@@ -460,8 +461,18 @@ class IntlRuntime implements IntlInstance {
   }
 
   get [REPORT](): Report {
-    return this.#onError ?? reportToConsole;
+    return this.#report;
   }
+}
+
+// By truthiness, as the previous release reported: a JavaScript app passes `onError: enabled ? report : null` (or
+// `false`), which gets the default as an absent handler does, not a TypeError in place of the fallback.
+function reporterOf(onError: Report | undefined): Report {
+  if (onError) {
+    return onError;
+  }
+
+  return reportToConsole;
 }
 
 /**
@@ -478,5 +489,5 @@ export function createIntl(options: CreateIntlOptions): IntlInstance {
   const { locale, catalog, timeZone, formats, onError } = options;
   const bound = bindCatalog(catalog, locale, timeZone, formats);
 
-  return new IntlRuntime(locale, catalog, timeZone, formats, bound, onError);
+  return new IntlRuntime(locale, catalog, timeZone, formats, bound, reporterOf(onError));
 }

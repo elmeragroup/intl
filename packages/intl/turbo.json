@@ -2,9 +2,8 @@
   "$schema": "https://turbo.build/schema.json",
   "extends": ["//"],
   "tasks": {
-    // The parser-free formatter exists only in dist, and the tests read it there; the public-surface tests and the
-    // tools' CLI and watch tests (through tools/bin/elmera-intl.js) read dist too. An override replaces the root's
-    // dependsOn, so ^build is listed again.
+    // The public-surface and bundle-boundary tests and the tools' CLI and watch tests (through tools/bin/elmera-intl.js)
+    // read dist. An override replaces the root's dependsOn, so ^build is listed again.
     "test": {
       "dependsOn": ["build", "^build"]
     },

@@ -117,6 +117,74 @@ describe("format", () => {
     expect(reports).toHaveLength(1);
   });
 
+  // Oracle: Intl.NumberFormat on each options object as given. Intl converts a boxed string to its text and an array
+  // through `toString` (`["min2"]` is `"min2"`), so a formatter one of them built must never serve another, in either
+  // order.
+  it("formats boxed and array option values as Intl converts them, never with another's formatter", () => {
+    const { format } = createIntl({ locale: "en", catalog: english(), timeZone: "UTC" });
+    // oxlint-disable-next-line unicorn/new-for-builtins -- the boxed string is the untyped input under test
+    const sek: unknown = Object("SEK");
+    // oxlint-disable-next-line unicorn/new-for-builtins -- the second boxed currency under test
+    const nok: unknown = Object("NOK");
+    const calls = [
+      { style: "currency", currency: sek },
+      { style: "currency", currency: nok },
+      { useGrouping: ["min2"] },
+      { useGrouping: true },
+      { useGrouping: ["min2"] },
+    ];
+
+    for (const options of calls) {
+      // @ts-expect-error a boxed string or an array is no option value; an untyped caller passes it anyway
+      expect(format.number(1234, options)).toBe(new Intl.NumberFormat("en", options).format(1234));
+    }
+  });
+
+  // Oracle: Intl.NumberFormat on the overrides' own options, which the previous release spread with or without a base
+  // (`{ ...base, ...overrides }`): an inherited option is no override, no later call gets a formatter built with it, and
+  // `null` overrides are none.
+  it("reads only the overrides' own options when no base precedes them", () => {
+    class Inherited {
+      readonly minimumIntegerDigits = 3;
+
+      get style(): "percent" {
+        return "percent";
+      }
+    }
+    const { format } = createIntl({ locale: "en", catalog: english(), timeZone: "UTC" });
+    const own = new Intl.NumberFormat("en", { minimumIntegerDigits: 3 }).format(0.125);
+
+    expect([
+      format.number(0.125, undefined, new Inherited()),
+      format.number(0.125, { minimumIntegerDigits: 3 }),
+    ]).toEqual([own, own]);
+    // An untyped caller's null overrides spread to none, so the default options format.
+    // @ts-expect-error null is no overrides object; an untyped caller passes it anyway
+    expect(format.number(1234, undefined, null)).toBe(new Intl.NumberFormat("en").format(1234));
+  });
+
+  // Oracle: Intl.NumberFormat on each instance's own style. Two formats objects whose styles differ only in a boxed
+  // value must not share prepared styles.
+  it("prepares each instance's styles from its own boxed option values", () => {
+    const intlFor = (currency: string) => {
+      // oxlint-disable-next-line unicorn/new-for-builtins -- the boxed string is the untyped input under test
+      const boxed: unknown = Object(currency);
+
+      return createIntl({
+        locale: "en",
+        catalog: english(),
+        timeZone: "UTC",
+        // @ts-expect-error a boxed string is no currency; an untyped caller passes it anyway
+        formats: { number: { money: { style: "currency", currency: boxed } } },
+      });
+    };
+
+    expect([intlFor("DKK").format.number(1, "money"), intlFor("ISK").format.number(1, "money")]).toEqual([
+      new Intl.NumberFormat("en", { style: "currency", currency: "DKK" }).format(1),
+      new Intl.NumberFormat("en", { style: "currency", currency: "ISK" }).format(1),
+    ]);
+  });
+
   it("falls back to String(values) for a list with a missing format", () => {
     const { format } = createIntl({
       locale: "en",

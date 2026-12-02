@@ -163,6 +163,40 @@ describe("translations", () => {
     ]);
   });
 
+  // Oracle: the previous release formatted an entry compiled from the English source for want of a translation in `en`
+  // (`entry.english ? sourceSettings : settings`), so the target locale's check never reached it, as text or as a
+  // message, on a first call or a later one; a translated entry still reports and throws.
+  it("renders an English entry under an invalid locale as the previous release did, text or message", () => {
+    const reports: Array<string> = [];
+    const intl = createIntl({
+      locale: "en_US",
+      catalog: compiled("nb", { "x < y": "", "Hi {name}, x < y": "", Hello: "Hei" }),
+      timeZone: "UTC",
+      onError: (error, key) => reports.push(`${key}: ${error.name}`),
+    });
+
+    for (let call = 0; call < 2; call += 1) {
+      expect(intl.t("x < y")).toBe("x < y");
+      expect(intl.t("Hi {name}, x < y", { name: "Ada" })).toBe("Hi Ada, x < y");
+    }
+    expect(() => intl.t("Hello")).toThrow(RangeError);
+    expect(reports).toEqual(["Hello: RangeError"]);
+
+    // The component reaches an English text entry through the rich path: rendered, unreported.
+    const richReports: Array<string> = [];
+    const html = renderToStaticMarkup(
+      <IntlProvider
+        locale="en_US"
+        catalog={compiled("nb", { "x '<' y": "" })}
+        timeZone="UTC"
+        onError={(error, key) => richReports.push(`${key}: ${error.name}`)}>
+        <T>{"x < y"}</T>
+      </IntlProvider>
+    );
+
+    expect([html, richReports]).toEqual(["x &lt; y", []]);
+  });
+
   // Oracle: a key the catalog lacks renders its own caller's source. `t.from` with a context and `t` with that
   // context's `\u0004` key share a key, never a fallback, in either order.
   it("renders each caller's own source for a key the catalog lacks, in either call order", () => {
@@ -224,6 +258,22 @@ describe("translations", () => {
     );
     expect(mutatedIntl.format.number(1.5, "precise")).toBe("1.5");
     expect(reports).toHaveLength(1);
+  });
+
+  // An untyped caller's `formats: null`, which the types rule out. Oracle: the previous release read it as no formats
+  // (`formats?.number`), so a built-in style formats as Intl's own percent does.
+  it("formats with the built-in styles when an untyped caller passes formats: null", () => {
+    const options: CreateIntlOptions = {
+      locale: "en",
+      catalog: compiled("en", { "{n, number, percent} done": "" }),
+      timeZone: "UTC",
+    };
+    // A JavaScript caller's null, set past the option's type, which rules it out.
+    Reflect.set(options, "formats", null);
+
+    expect(createIntl(options).t("{n, number, percent} done", { n: 0.5 })).toBe(
+      `${new Intl.NumberFormat("en", { style: "percent" }).format(0.5)} done`
+    );
   });
 
   it("looks up by context", () => {
@@ -740,6 +790,21 @@ describe("reports with no onError", () => {
     ]).toEqual(["Null onError {who} falls back", "Null onError {who} falls back"]);
     expect(consoleError.mock.calls.map((call: ReadonlyArray<unknown>) => call.slice(0, 2))).toEqual([
       ["@elmeragroup/intl:", '"Null onError {who} falls back"'],
+    ]);
+  });
+
+  // Oracle: the previous release chose the default by truthiness (`if (onError)`), so a JavaScript app's `false`
+  // logs through it as `null` does.
+  it("renders the fallback and logs through the default when onError is false", () => {
+    const consoleError = spyConsoleError(() => undefined);
+    const options: CreateIntlOptions = { locale: "en", catalog: nowhere, timeZone: OSLO };
+    // A JavaScript caller's false, set past the option's type, which rules it out.
+    Reflect.set(options, "onError", false);
+    const intl = createIntl(options);
+
+    expect(intl.t("False onError {who} falls back", { who: "Ada" })).toBe("False onError {who} falls back");
+    expect(consoleError.mock.calls.map((call: ReadonlyArray<unknown>) => call.slice(0, 2))).toEqual([
+      ["@elmeragroup/intl:", '"False onError {who} falls back"'],
     ]);
   });
 

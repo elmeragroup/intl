@@ -172,14 +172,8 @@ export function readCatalogEntry(catalog: Catalog, hash: string): IrEntry | unde
   return m[hash] as IrEntry | undefined;
 }
 
-type CatalogPayload = {
-  v: number;
-  m: Readonly<Record<string, IrWireEntry>>;
-  ns?: ReadonlyArray<IrNumberStyle>;
-  ds?: ReadonlyArray<IrDateTimeStyle>;
-  ts?: ReadonlyArray<IrDateTimeStyle>;
-  e?: ReadonlyArray<string>;
-};
+// `Catalog` without its brand, writable while `makeCatalog` fills in the optional fields.
+type CatalogPayload = { -readonly [K in keyof Omit<Catalog, typeof COMPILED>]: Catalog[K] };
 
 /**
  * Make a catalog from compiled entries. For `compileCatalog` only: the entries must be its validated output.
@@ -192,20 +186,20 @@ type CatalogPayload = {
 export function makeCatalog(
   entries: ReadonlyArray<readonly [string, IrEntry]>,
   english: ReadonlyArray<string>,
-  styles?: CatalogStyles
+  styles: CatalogStyles
 ): Catalog {
   const m = Object.fromEntries(entries);
   const catalog: CatalogPayload = { v: CATALOG_VERSION, m };
 
-  if (styles?.ns !== undefined && styles.ns.length > 0) {
+  if (styles.ns !== undefined && styles.ns.length > 0) {
     catalog.ns = styles.ns;
   }
 
-  if (styles?.ds !== undefined && styles.ds.length > 0) {
+  if (styles.ds !== undefined && styles.ds.length > 0) {
     catalog.ds = styles.ds;
   }
 
-  if (styles?.ts !== undefined && styles.ts.length > 0) {
+  if (styles.ts !== undefined && styles.ts.length > 0) {
     catalog.ts = styles.ts;
   }
 

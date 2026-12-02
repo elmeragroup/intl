@@ -25,37 +25,9 @@ import {
   selectPluralCategory,
 } from "./icu-cache";
 
-export type { CatalogStyles, NumberStyle } from "./catalog";
-export type {
-  CachedNumberFormat,
-  EnglishFallbackEntry,
-  EvalContext,
-  Formats,
-  LocaleBound,
-  LocaleCache,
-  RelativeTimeFormatOptions,
-  ResolvedEntry,
-  ResolvedFormats,
-} from "./icu-cache";
-export {
-  bindCatalog,
-  cachedDateTimeFormat,
-  cachedListFormat,
-  cachedNumberFormat,
-  cachedRelativeTimeFormat,
-  EMPTY_FORMATS,
-  englishContextOf,
-  formatDefaultNumber,
-  isEnglishFallback,
-  localeCacheOf,
-  localeOf,
-  makeEvalContext,
-  LITERAL_SOURCE,
-  rememberEntry,
-  assertBoundLocale,
-  isBoundLocaleValid,
-  resolveFormats,
-} from "./icu-cache";
+// What `/internal/icu` serves the tools beside the evaluator; the runtime's own modules import `./icu-cache` directly.
+export type { Formats, ResolvedFormats } from "./icu-cache";
+export { resolveFormats } from "./icu-cache";
 
 /**
  * A value a message argument accepts: text for a plain `{x}` or a select, a number for `{x, number}`, plural and
@@ -74,12 +46,11 @@ export type RichValues<R> = Readonly<
   Record<string, MessageValue | null | undefined | FormatXMLElementFn<R, R | string | Array<R | string>>>
 >;
 
-/** Positional tag renderer passed by `<T>` alongside its elements array to avoid per-element closures. */
-export type PositionalTagRenderer<E, R> = (
-  elements: ReadonlyArray<E>,
-  index: number,
-  chunks: ReadonlyArray<string | R>
-) => R;
+/**
+ * Positional tag renderer passed by `<T>` alongside its elements array to avoid per-element closures. The evaluator
+ * hands it the tag's element, already checked present.
+ */
+export type PositionalTagRenderer<E, R> = (element: E, index: number, chunks: ReadonlyArray<string | R>) => R;
 
 /** Shared frozen empty values record, avoiding per-call `{}` allocations on argument-free messages. */
 export const EMPTY_VALUES: Readonly<Record<string, MessageValue>> = /* @__PURE__ */ Object.freeze({});
@@ -216,9 +187,9 @@ function formatNumberValue(
       return nf.format(raw * BigInt(scale));
     }
 
-    const numeric = typeof raw === "number" ? raw : Number(raw);
-
-    return nf.format(numeric * scale);
+    // SAFETY: TypeScript types `*` on numbers; ECMA-262 applies ToNumeric to any operand, as intl-messageformat
+    // multiplies the value as given: a boxed bigint unboxes to a bigint and throws mixing it with the number scale.
+    return nf.format((raw as number) * scale);
   }
 
   // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
@@ -454,9 +425,12 @@ function evalNode<R, E>(
     case OP_PLURAL:
     case OP_ORDINAL: {
       const raw = readValueArg(values, expr[1]);
-      // Exact matching uses the raw value before offset; category selection and `#` use `Number(raw) - offset` to
-      // match intl-messageformat on large BigInt values.
-      const adjusted = (typeof raw === "number" ? raw : Number(raw)) - (expr[5] ?? 0);
+      // Exact matching uses the raw value before offset; category selection and `#` use `value - offset`, a primitive
+      // bigint converted by `Number` first, as intl-messageformat does: any other value meets `-`'s own ToNumeric, so a
+      // boxed bigint throws.
+      // SAFETY: TypeScript types `-` on numbers; ECMA-262 converts any other operand itself, as intl-messageformat
+      // subtracts it.
+      const adjusted = (typeof raw === "bigint" ? Number(raw) : (raw as number)) - (expr[5] ?? 0);
       const branch = selectPluralBranch(expr, ctx, raw, adjusted);
 
       return evalEntry(branch, ctx, values, adjusted, rich);
@@ -466,7 +440,15 @@ function evalNode<R, E>(
       const tag = expr[1];
 
       if (rich === undefined) {
-        throw new MissingValueError(typeof tag === "number" ? `x${tag}` : tag);
+        const tagName = typeof tag === "number" ? `x${tag}` : tag;
+
+        // Text mode calls no renderer: an absent one, or a function it filtered out, is missing; any other supplied
+        // value is the wrong type, as intl-messageformat reports it.
+        if (Object.hasOwn(values, tagName) && typeof values[tagName] !== "function") {
+          throw new InvalidValueTypeError(tagName, "function");
+        }
+
+        throw new MissingValueError(tagName);
       }
 
       let rendered: string | R | Array<string | R>;
@@ -474,11 +456,13 @@ function evalNode<R, E>(
       // The tag's renderer is checked before its body runs, so an invalid outer tag calls none of its children's
       // renderers, as intl-messageformat rejects it first.
       if (typeof tag === "number" && rich.elements !== undefined && rich.renderTag !== undefined) {
-        if (rich.elements[tag] === undefined) {
+        const element = rich.elements[tag];
+
+        if (element === undefined) {
           throw new MissingValueError(`x${tag}`);
         }
 
-        rendered = rich.renderTag(rich.elements, tag, tagChunks(expr[2], ctx, values, pluralValue, rich));
+        rendered = rich.renderTag(element, tag, tagChunks(expr[2], ctx, values, pluralValue, rich));
       } else {
         const tagName = typeof tag === "number" ? `x${tag}` : tag;
 

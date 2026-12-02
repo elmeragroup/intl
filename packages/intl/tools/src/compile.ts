@@ -15,7 +15,7 @@ import type { Formats, ResolvedFormats, RichValues } from "@elmeragroup/intl/int
 import { formatEntry, resolveFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
-import { compileEntry, createStyleTable, toCatalogStyles } from "./compile-ir";
+import { compileEntry, createStyleTable } from "./compile-ir";
 import type { MessageFormatElement } from "./icu-parse";
 import { parseIcu } from "./icu-parse";
 import { parsePo } from "./po";
@@ -171,7 +171,7 @@ export function compileCatalog(
       continue;
     }
 
-    const dry = dryFormat(ast.ast, shippedIr, toCatalogStyles(styleTable), formatLocale, resolvedFormats);
+    const dry = dryFormat(ast.ast, shippedIr, styleTable, formatLocale, resolvedFormats);
     formatted += dry.formatted;
     // One problem per entry: its other samples usually fail for the same option.
     const [failure] = dry.failures;
@@ -200,7 +200,7 @@ export function compileCatalog(
 
   return {
     _tag: "Compiled",
-    catalog: makeCatalog(entries, english, toCatalogStyles(styleTable)),
+    catalog: makeCatalog(entries, english, styleTable),
     keys: owners.size,
     omitted,
     unreachable,
@@ -339,7 +339,7 @@ function dryFormat(
       return undefined;
     }
 
-    return { ir, styles: toCatalogStyles(localStyles) };
+    return { ir, styles: localStyles };
   };
 
   walk(ast, (element) => {
