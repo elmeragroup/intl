@@ -185,6 +185,69 @@ describe("format", () => {
     ]);
   });
 
+  // Oracle: Intl.NumberFormat on a plain EUR options object. A getter that flips a sibling option while the options are
+  // read must not leave a USD formatter under the EUR options' key for the next caller.
+  it("never stores a formatter under options a getter changed while they were read", () => {
+    const { format } = createIntl({ locale: "en", catalog: english(), timeZone: "UTC" });
+    const flipping = {
+      get minimumIntegerDigits(): number {
+        this.currency = this.currency === "USD" ? "EUR" : "USD";
+
+        return 2;
+      },
+      style: "currency" as const,
+      currency: "USD",
+    };
+    const plain = { minimumIntegerDigits: 2, style: "currency", currency: "EUR" } as const;
+
+    format.number(10, flipping);
+    expect(format.number(10, plain)).toBe(new Intl.NumberFormat("en", plain).format(10));
+  });
+
+  // Oracle: Intl.NumberFormat on the style's options as they are at each call. The previous release read a named style
+  // anew on every call, so an untyped caller's array value that changes shows in the next call, by name and in a message.
+  it("reads a named style with an array value anew on every call, by name and in a message", () => {
+    const source = "{n, number, money}";
+    const currency = ["CHF"];
+    const { format, t } = createIntl({
+      locale: "en",
+      catalog: english(source),
+      timeZone: "UTC",
+      // @ts-expect-error an array is no currency; an untyped caller passes it anyway
+      formats: { number: { money: { style: "currency", currency } } },
+    });
+    const outputs = () => [format.number(1, "money"), t(source, { n: 1 })];
+    const before = outputs();
+    currency[0] = "JPY";
+
+    expect([...before, ...outputs()]).toEqual([
+      ...Array.from({ length: 2 }, () =>
+        new Intl.NumberFormat("en", { style: "currency", currency: "CHF" }).format(1)
+      ),
+      ...Array.from({ length: 2 }, () =>
+        new Intl.NumberFormat("en", { style: "currency", currency: "JPY" }).format(1)
+      ),
+    ]);
+  });
+
+  // Oracle: Intl.ListFormat rejects `false` options (a TypeError), which the previous release reported before falling
+  // back to String(values); enumerating `false` as no options would format the list instead.
+  it("passes an untyped caller's primitive options to Intl, which rejects them", () => {
+    const causes: Array<unknown> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: "UTC",
+      onError: (error) => causes.push(error.cause),
+    });
+
+    // @ts-expect-error false is no options object; the oracle's own rejection
+    expect(() => new Intl.ListFormat("en", false)).toThrow(TypeError);
+    // @ts-expect-error false is no options object; an untyped caller passes it anyway
+    expect(format.list(["a", "b"], false)).toBe("a,b");
+    expect(causes).toEqual([expect.any(TypeError)]);
+  });
+
   it("falls back to String(values) for a list with a missing format", () => {
     const { format } = createIntl({
       locale: "en",

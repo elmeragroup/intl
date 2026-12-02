@@ -243,10 +243,9 @@ function resolveKey(bound: LocaleBound, key: string): ResolvedEntry | undefined 
   // An English text entry stays text, so a remembered one takes the warm path; the cold path asks `isEnglishHash` again.
   const resolved: ResolvedEntry = isEnglish && typeof ir !== "string" ? { _en: true, expr: ir } : ir;
 
-  // An English entry formats in `en`, so it is remembered under any locale; any other hit only under a valid one, so an
-  // invalid locale reaches `assertBoundLocale` on every call. The locale is checked first, so a binding whose hits are
-  // all English still marks a valid locale, which `assertTextLocale` then reads without hashing.
-  if (isBoundLocaleValid(bound) || isEnglish) {
+  // An English entry formats in `en`, so it is remembered under any locale without checking it; any other hit only
+  // under a valid one, so an invalid locale reaches `assertBoundLocale` on every call.
+  if (isEnglish || isBoundLocaleValid(bound)) {
     rememberEntry(bound, key, resolved);
   }
 

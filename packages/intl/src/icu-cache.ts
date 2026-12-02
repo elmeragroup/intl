@@ -43,7 +43,15 @@ export type ResolvedFormats = {
     readonly number: Readonly<Record<string, Readonly<NumberStyle>>>;
     readonly list: Readonly<Record<string, Readonly<Intl.ListFormatOptions>>>;
   };
+  /**
+   * The app's styles with an option value no cache key stands for (see `optionKey`), by name: their formatters are
+   * built afresh on every use, never remembered by name or slot. Absent when every style has a key.
+   */
+  readonly unkeyed?: Readonly<Record<StyleKind, ReadonlySet<string>>>;
 };
+
+/** A kind of the app's `formats`. */
+export type StyleKind = "dateTime" | "number" | "list";
 
 // Built-in ICU styles, matching IntlMessageFormat.formats (internal only; never mutated or exposed to callers).
 const BUILTIN_NUMBER = {
@@ -129,32 +137,47 @@ let nextFormatsId = 1;
  * Prepare formats for evaluation and formatting: next-intl's `dateTime` merges over built-in `date` and `time` styles
  * key by key, and `number` over built-in `number` styles. Keyed structurally from the styles' own option values as
  * copied, so mutating a caller's `formats` object before a later `createIntl` call never returns stale styles. Styles
- * with an option value no key stands for (see `optionKey`) are prepared afresh, uncached.
+ * with an option value no key stands for (see `optionKey`) are prepared afresh, uncached, and listed in `unkeyed`, so
+ * their formatters are built afresh on every use.
  *
  * @param formats - The app's formats, if any; an untyped caller's `null` is none, as `undefined` is.
  * @returns The prepared formats.
  */
 export function resolveFormats(formats: Formats | null | undefined): ResolvedFormats {
-  if (
-    formats === undefined ||
-    formats === null ||
-    (formats.dateTime === undefined && formats.number === undefined && formats.list === undefined)
-  ) {
+  if (formats === undefined || formats === null) {
     return EMPTY_FORMATS;
   }
 
-  const entries = [styleEntries(formats.dateTime), styleEntries(formats.number), styleEntries(formats.list)];
-  const key = entries.includes(undefined) ? undefined : JSON.stringify(entries);
+  const { dateTime: dateTimeIn, number: numberIn, list: listIn } = formats;
+
+  if (dateTimeIn === undefined && numberIn === undefined && listIn === undefined) {
+    return EMPTY_FORMATS;
+  }
+
+  // Each style's own options are read once: the key and the frozen copies come from the same values.
+  const dateTimeStyles = ownStyles(dateTimeIn);
+  const numberStyles = ownStyles(numberIn);
+  const listStyles = ownStyles(listIn);
+  const dateTimeKeys = styleKeys(dateTimeStyles);
+  const numberKeys = styleKeys(numberStyles);
+  const listKeys = styleKeys(listStyles);
+  const unkeyed =
+    dateTimeKeys.unkeyed.size > 0 || numberKeys.unkeyed.size > 0 || listKeys.unkeyed.size > 0
+      ? { dateTime: dateTimeKeys.unkeyed, number: numberKeys.unkeyed, list: listKeys.unkeyed }
+      : undefined;
+  const key =
+    unkeyed === undefined
+      ? JSON.stringify([dateTimeKeys.entries, numberKeys.entries, listKeys.entries])
+      : undefined;
   const byKey = key === undefined ? undefined : resolvedByKey.get(key);
 
   if (byKey !== undefined) {
     return byKey;
   }
 
-  // Own options, as the key reads them.
-  const dateTime = frozenCopies(formats.dateTime);
-  const number = frozenCopies(formats.number);
-  const list = frozenCopies(formats.list);
+  const dateTime = frozenCopies<Intl.DateTimeFormatOptions>(dateTimeStyles);
+  const number = frozenCopies<NumberStyle>(numberStyles);
+  const list = frozenCopies<Intl.ListFormatOptions>(listStyles);
   const id = nextFormatsId;
   nextFormatsId += 1;
   const resolved: ResolvedFormats = {
@@ -163,6 +186,7 @@ export function resolveFormats(formats: Formats | null | undefined): ResolvedFor
     messageTime: mergeBuiltins(BUILTIN_TIME, dateTime),
     messageNumber: mergeBuiltins(BUILTIN_NUMBER, number),
     named: { dateTime, number, list },
+    unkeyed,
   };
   if (key !== undefined) {
     setBounded(resolvedByKey, key, resolved, MAX_RESOLVED_FORMATS);
@@ -190,18 +214,65 @@ function mergeBuiltins<O extends object>(
   ]);
 }
 
-function frozenCopies<O extends Intl.DateTimeFormatOptions | NumberStyle | Intl.ListFormatOptions>(
-  styles: Readonly<Record<string, O>> | undefined
-): Readonly<Record<string, Readonly<O>>> {
-  if (styles === undefined) {
-    return EMPTY_RECORD;
+/**
+ * Whether a formatter built from the app's style `name` of `kind` may be remembered: every one of its option values has
+ * a key (see `optionKey`), so it reads alike on every use.
+ *
+ * @param formats - The prepared formats.
+ * @param kind - The style's kind.
+ * @param name - The style's name.
+ * @returns `false` for a style whose formatter must be built afresh on each use.
+ */
+export function isStyleKeyed(formats: ResolvedFormats, kind: StyleKind, name: string): boolean {
+  return formats.unkeyed === undefined || !formats.unkeyed[kind].has(name);
+}
+
+// A style's own enumerable options, each read once.
+type OwnOptions = ReadonlyArray<readonly [string, OptionValue]>;
+
+function ownStyles(
+  styles: Readonly<Record<string, Readonly<IntlOptions>>> | undefined
+): ReadonlyArray<readonly [string, OwnOptions]> {
+  return styles === undefined
+    ? []
+    : Object.entries(styles).map(([name, options]): readonly [string, OwnOptions] => [
+        name,
+        ownOptions(options),
+      ]);
+}
+
+// One kind's styles as a cache key reads them: the keyed ones' tagged options, and the names of those without a key.
+type StyleKeys = {
+  readonly entries: Array<[string, Array<[string, string]>]>;
+  readonly unkeyed: Set<string>;
+};
+
+function styleKeys(styles: ReadonlyArray<readonly [string, OwnOptions]>): StyleKeys {
+  const entries: Array<[string, Array<[string, string]>]> = [];
+  const unkeyed = new Set<string>();
+
+  for (const [name, options] of styles) {
+    const keyed = taggedOptions(options);
+
+    if (keyed === undefined) {
+      unkeyed.add(name);
+    } else {
+      entries.push([name, keyed]);
+    }
   }
 
-  const entries = Object.entries(styles);
+  return { entries, unkeyed };
+}
 
-  return entries.length === 0
+function frozenCopies<O extends Intl.DateTimeFormatOptions | NumberStyle | Intl.ListFormatOptions>(
+  styles: ReadonlyArray<readonly [string, OwnOptions]>
+): Readonly<Record<string, Readonly<O>>> {
+  return styles.length === 0
     ? EMPTY_RECORD
-    : Object.fromEntries(entries.map(([name, options]) => [name, Object.freeze<O>({ ...options })]));
+    : Object.fromEntries(
+        // SAFETY: the entries are an `O`'s own options, read once; an object of them has the same options and values.
+        styles.map(([name, options]) => [name, Object.freeze(Object.fromEntries(options) as O)])
+      );
 }
 
 /**
@@ -236,63 +307,58 @@ type IntlOptions =
   | Intl.ListFormatOptions
   | Intl.RelativeTimeFormatOptions;
 
-// One options object's own enumerable options, losslessly: each paired with its type-tagged value. `undefined` when a
-// value has no key. Throws on an untyped caller's `null` options, as `Intl` does.
-function optionEntries(options: Readonly<IntlOptions>): Array<[string, string]> | undefined {
-  const entries: Array<[string, string]> = [];
-  const keyed = Object.entries(options).every(([option, value]: [string, OptionValue]) => {
+// One options object's own enumerable options, each value read once. Throws on an untyped caller's `null` options, as
+// `Intl` does.
+function ownOptions(options: Readonly<IntlOptions>): OwnOptions {
+  return Object.entries(options);
+}
+
+// Own options losslessly: each paired with its type-tagged value. `undefined` when a value has no key.
+function taggedOptions(options: OwnOptions): Array<[string, string]> | undefined {
+  const tagged: Array<[string, string]> = [];
+
+  for (const [option, value] of options) {
     const key = optionKey(value);
 
-    if (key !== undefined) {
-      entries.push([option, key]);
+    if (key === undefined) {
+      return undefined;
     }
 
-    return key !== undefined;
-  });
-
-  return keyed ? entries : undefined;
-}
-
-function styleEntries<O extends IntlOptions>(
-  styles: Readonly<Record<string, Readonly<O>>> | undefined
-): Array<[string, Array<[string, string]>]> | undefined {
-  if (styles === undefined) {
-    return [];
+    tagged.push([option, key]);
   }
 
-  const entries: Array<[string, Array<[string, string]>]> = [];
-  const keyed = Object.entries(styles).every(([name, options]) => {
-    const optionKeys = optionEntries(options);
-
-    if (optionKeys !== undefined) {
-      entries.push([name, optionKeys]);
-    }
-
-    return optionKeys !== undefined;
-  });
-
-  return keyed ? entries : undefined;
+  return tagged;
 }
 
-// The process-wide formatter for `locales` and `options`' own options, which both key the cache and build the formatter
-// (a copy of them, made only when one is built), so a formatter is shared only by options Intl reads alike: an inherited
-// option is in neither, and options Intl tells apart (an `Infinity` it rejects, a `null` it reads as 0) never share a
-// formatter. Options with a value that has no key (see `optionKey`) build a formatter uncached.
+// The process-wide formatter for `locales` and `options`' own options, read once: the same values key the cache and,
+// on a miss, build the formatter, so a formatter is shared only by options Intl reads alike: an inherited option is in
+// neither, a getter that changes a sibling option cannot store one formatter under another's key, and options Intl
+// tells apart (an `Infinity` it rejects, a `null` it reads as 0) never share a formatter. Options with a value that has
+// no key (see `optionKey`) build a formatter uncached, and so does an untyped caller's primitive options value, passed
+// to the constructor as given so it applies its own validation (`Intl.ListFormat` rejects `false`, where `{}` from
+// enumerating it would not).
 function cachedFormatter<O extends IntlOptions, F>(
   cache: Map<string, F>,
   locales: Intl.LocalesArgument,
   options: Readonly<O> | undefined,
   create: (locales: Intl.LocalesArgument, options: O | undefined) => F
 ): F {
-  const entries = options === undefined ? "u" : optionEntries(options);
-  const key = entries === undefined ? undefined : JSON.stringify([locales, entries]);
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- an untyped caller's primitive options reach the constructor as given
+  if (options !== undefined && typeof options !== "object") {
+    return create(locales, options);
+  }
+
+  const own = options === undefined ? undefined : ownOptions(options);
+  const tagged = own === undefined ? "u" : taggedOptions(own);
+  const key = tagged === undefined ? undefined : JSON.stringify([locales, tagged]);
   const cached = key === undefined ? undefined : cache.get(key);
 
   if (cached !== undefined) {
     return cached;
   }
 
-  const created = create(locales, options === undefined ? undefined : { ...options });
+  // SAFETY: the entries are an `O`'s own options, read once; an object of them has the same options and values.
+  const created = create(locales, own === undefined ? undefined : (Object.fromEntries(own) as O));
 
   if (key !== undefined) {
     setBounded(cache, key, created, MAX_INTL_FORMATS);
@@ -564,6 +630,15 @@ export type EvalContext = {
   namedList?: Map<string, Intl.ListFormat>;
   /** Cached `format.relativeTime` formatters with no style or numbering system, by `numeric`. */
   relDef?: { auto?: Intl.RelativeTimeFormat; always?: Intl.RelativeTimeFormat };
+  /** The last `format.relativeTime` formatter with a style or numbering system, by `numeric`. */
+  relLast?: { auto?: RelativeTimeEntry; always?: RelativeTimeEntry };
+};
+
+/** A `format.relativeTime` formatter with the style and numbering system it was built for. */
+export type RelativeTimeEntry = {
+  readonly style: string | undefined;
+  readonly numberingSystem: string | undefined;
+  readonly rtf: Intl.RelativeTimeFormat;
 };
 
 /** Sentinel stored in `bound.table` for a key the catalog lacks that, read as a source, is plain text. */
@@ -784,15 +859,30 @@ export function resolveBoundNumber(ctx: EvalContext, styleIdx: number): CachedNu
     return cached;
   }
 
-  const opts = styleOptions(ctx.formats.messageNumber, ctx.ns?.[styleIdx]);
+  const style = ctx.ns?.[styleIdx];
+  const opts = styleOptions(ctx.formats.messageNumber, style);
   const nf = opts === undefined ? defaultNumberFormat(localeOf(ctx)) : cachedNumberFormat(ctx.locale, opts);
   const entry: CachedNumberFormat = {
     nf,
-    scale: opts?.scale !== undefined && opts.scale !== 0 ? opts.scale : undefined,
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing, typescript/strict-boolean-expressions -- intl-messageformat scales only by a truthy `scale`: `null`, `0` and `NaN` leave the value as is
+    scale: opts?.scale || undefined,
   };
-  numFmt[styleIdx] = entry;
+
+  if (isSlotKeyed(ctx, "number", style)) {
+    numFmt[styleIdx] = entry;
+  }
 
   return entry;
+}
+
+// Whether a slot's formatter may be remembered: an inline style always, a named one when it has a key.
+function isSlotKeyed(
+  ctx: EvalContext,
+  kind: StyleKind,
+  style: IrNumberStyle | IrDateTimeStyle | undefined
+): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a style slot is a named style string or stripped options object
+  return typeof style !== "string" || isStyleKeyed(ctx.formats, kind, style);
 }
 
 // A style slot's options: a named style from the merged table (own names only), or the options written inline.
@@ -827,12 +917,25 @@ export function resolveBoundDateTime(
   isTime: boolean
 ): Intl.DateTimeFormat {
   if (styleIdx === undefined) {
-    return isTime
-      ? (ctx.timeDef ??= cachedDateTimeFormat(
-          ctx.locale,
-          withIcuTimeZone(ctx.formats.messageTime.medium, ctx.timeZone)
-        ))
-      : (ctx.dateDef ??= cachedDateTimeFormat(ctx.locale, { timeZone: ctx.timeZone }));
+    if (!isTime) {
+      return (ctx.dateDef ??= cachedDateTimeFormat(ctx.locale, { timeZone: ctx.timeZone }));
+    }
+
+    if (ctx.timeDef !== undefined) {
+      return ctx.timeDef;
+    }
+
+    // `{t, time}` is `time.medium`, which the app's own `medium` style may override.
+    const dtf = cachedDateTimeFormat(
+      ctx.locale,
+      withIcuTimeZone(ctx.formats.messageTime.medium, ctx.timeZone)
+    );
+
+    if (isStyleKeyed(ctx.formats, "dateTime", "medium")) {
+      ctx.timeDef = dtf;
+    }
+
+    return dtf;
   }
 
   const pool = isTime ? (ctx.timeFmt ??= []) : (ctx.dateFmt ??= []);
@@ -842,11 +945,13 @@ export function resolveBoundDateTime(
     return cached;
   }
 
-  const opts = isTime
-    ? styleOptions(ctx.formats.messageTime, ctx.ts?.[styleIdx])
-    : styleOptions(ctx.formats.messageDate, ctx.ds?.[styleIdx]);
+  const style = isTime ? ctx.ts?.[styleIdx] : ctx.ds?.[styleIdx];
+  const opts = styleOptions(isTime ? ctx.formats.messageTime : ctx.formats.messageDate, style);
   const dtf = cachedDateTimeFormat(ctx.locale, withIcuTimeZone(opts, ctx.timeZone));
-  pool[styleIdx] = dtf;
+
+  if (isSlotKeyed(ctx, "dateTime", style)) {
+    pool[styleIdx] = dtf;
+  }
 
   return dtf;
 }

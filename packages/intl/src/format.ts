@@ -13,13 +13,14 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 import type { NumberStyle } from "./catalog";
-import type { EvalContext, RelativeTimeFormatOptions } from "./icu-cache";
+import type { EvalContext, RelativeTimeFormatOptions, ResolvedFormats } from "./icu-cache";
 import {
   cachedDateTimeFormat,
   cachedListFormat,
   cachedNumberFormat,
   cachedRelativeTimeFormat,
   formatDefaultNumber,
+  isStyleKeyed,
   localeOf,
   resolveBoundDateTime,
 } from "./icu-cache";
@@ -202,6 +203,8 @@ function zonedOptions(
 type FormatCall<O extends object, F> = {
   readonly method: keyof Format;
   readonly kind: FormatNotFound["kind"];
+  /** The instance's formats, which say whether a named style's formatter may be remembered. */
+  readonly formats: ResolvedFormats;
   readonly styles: Readonly<Record<string, Readonly<O>>>;
   readonly cache: () => Map<string, F>;
   readonly build: (options: Readonly<O> | undefined) => F;
@@ -248,7 +251,11 @@ function formatted<O extends object, F>(
 
       if (formatter === undefined) {
         formatter = call.build(base);
-        cache.set(named, formatter);
+
+        // A style with an option value no key stands for (an untyped caller's array) is read afresh on every call.
+        if (isStyleKeyed(call.formats, call.kind, named)) {
+          cache.set(named, formatter);
+        }
       }
 
       return call.apply(formatter);
@@ -281,6 +288,7 @@ function runDateTime(
     {
       method: "dateTime",
       kind: "dateTime",
+      formats: ctx.formats,
       styles: ctx.formats.named.dateTime,
       cache: () => (ctx.namedDate ??= new Map<string, Intl.DateTimeFormat>()),
       build: zonedDateTime(ctx),
@@ -306,6 +314,7 @@ function runDateTimeRange(
     {
       method: "dateTimeRange",
       kind: "dateTime",
+      formats: ctx.formats,
       styles: ctx.formats.named.dateTime,
       cache: () => (ctx.namedDate ??= new Map<string, Intl.DateTimeFormat>()),
       build: zonedDateTime(ctx),
@@ -331,6 +340,7 @@ function runNumber(
     {
       method: "number",
       kind: "number",
+      formats: ctx.formats,
       styles: ctx.formats.named.number,
       cache: () => (ctx.namedNum ??= new Map<string, Intl.NumberFormat>()),
       build: (opts) => cachedNumberFormat(ctx.locale, opts),
@@ -361,12 +371,7 @@ function runRelativeTime(
     // `numeric: "auto"` says "yesterday" only for whole days, so a rounded value across a day boundary would lie;
     // next-intl keeps "auto" for seconds alone, where it gives "now".
     const numeric = resolvedUnit === "second" ? "auto" : "always";
-    const options: RelativeTimeFormatOptions = { style, numberingSystem, numeric };
-    // The call with neither style nor numbering system keeps its two formatters on the context, skipping the cache key.
-    const rtf =
-      style === undefined && numberingSystem === undefined
-        ? ((ctx.relDef ??= {})[numeric] ??= cachedRelativeTimeFormat(ctx.locale, options))
-        : cachedRelativeTimeFormat(ctx.locale, options);
+    const rtf = relativeTimeFormat(ctx, numeric, style, numberingSystem);
 
     return rtf.format(Math.round(seconds / UNIT_SECONDS[resolvedUnit]), resolvedUnit);
   } catch (error) {
@@ -374,6 +379,41 @@ function runRelativeTime(
 
     return String(date);
   }
+}
+
+// The context keeps the formatters with neither style nor numbering system, and the last one with either, by `numeric`,
+// so a repeated call skips the cache key. Only text (or no) style and numbering system are remembered: `Intl` converts
+// any other value itself on every call, and an untyped caller's array may change between calls.
+function relativeTimeFormat(
+  ctx: EvalContext,
+  numeric: "auto" | "always",
+  style: Intl.RelativeTimeFormatStyle | undefined,
+  numberingSystem: string | undefined
+): Intl.RelativeTimeFormat {
+  if (style === undefined && numberingSystem === undefined) {
+    return ((ctx.relDef ??= {})[numeric] ??= cachedRelativeTimeFormat(ctx.locale, { numeric }));
+  }
+
+  const options: RelativeTimeFormatOptions = { style, numberingSystem, numeric };
+
+  if (!isTextOrUnset(style) || !isTextOrUnset(numberingSystem)) {
+    return cachedRelativeTimeFormat(ctx.locale, options);
+  }
+
+  const last = (ctx.relLast ??= {})[numeric];
+
+  if (last !== undefined && last.style === style && last.numberingSystem === numberingSystem) {
+    return last.rtf;
+  }
+
+  const rtf = cachedRelativeTimeFormat(ctx.locale, options);
+  ctx.relLast[numeric] = { style, numberingSystem, rtf };
+
+  return rtf;
+}
+
+function isTextOrUnset(value: string | undefined): boolean {
+  return value === undefined || typeof value === "string";
 }
 
 function runList(
@@ -389,6 +429,7 @@ function runList(
     {
       method: "list",
       kind: "list",
+      formats: ctx.formats,
       styles: ctx.formats.named.list,
       cache: () => (ctx.namedList ??= new Map<string, Intl.ListFormat>()),
       build: (opts) => cachedListFormat(ctx.locale, opts),

@@ -413,6 +413,85 @@ describe("evaluator parity on untyped values and memoized plural operands", () =
     expect(() => intl.t.from(descriptor, {})).toThrow(expect.objectContaining({ code: "MISSING_VALUE" }));
   });
 
+  // The previous release passed `t`'s values to IntlMessageFormat as a copy of their own enumerable properties. Oracle:
+  // IntlMessageFormat on that copy, which an `Error`'s `message` and a non-enumerable tag value are not in.
+  it("reads t's values from their own enumerable properties, as the previous release copied them", () => {
+    const error = new Error("details");
+    const hidden = Object.defineProperty({}, "b", { value: "bold" });
+    const tag: Descriptor = msg("<b>Pay</b>");
+    const intl = createIntl({
+      locale: "en",
+      catalog: compileOne("en", "Error: {message}"),
+      timeZone: "UTC",
+      onError: () => undefined,
+    });
+    const tagIntl = createIntl({
+      locale: "en",
+      catalog: compileOne("en", tag.message),
+      timeZone: "UTC",
+      onError: () => undefined,
+    });
+    // The previous release's copy, `Object.fromEntries(Object.entries(values))`, of either is empty.
+    expect([Object.entries(error), Object.entries(hidden)]).toEqual([[], []]);
+    expect(() => new IntlMessageFormat("Error: {message}", "en").format({})).toThrow(
+      expect.objectContaining({ code: "MISSING_VALUE" })
+    );
+    expect(() => intl.t("Error: {message}", error)).toThrow(
+      expect.objectContaining({ code: "MISSING_VALUE" })
+    );
+    expect(() => new IntlMessageFormat(tag.message, "en").format({})).toThrow(
+      expect.objectContaining({ code: "MISSING_VALUE" })
+    );
+    expect(() => tagIntl.t.from(tag, hidden)).toThrow(expect.objectContaining({ code: "MISSING_VALUE" }));
+  });
+
+  // The previous release's rich path passed IntlMessageFormat a spread of the values, but read a plain `{x}` from any
+  // own property. Oracle: IntlMessageFormat on the values (`in` sees a non-enumerable own one) for the plain argument,
+  // and on their spread for the number.
+  it("reads a rich plain argument from any own property and a number from an own enumerable one", () => {
+    const values = Object.defineProperties({}, { x: { value: "seen" }, n: { value: 5 } });
+    const entryOf = (message: string) => {
+      const catalog = compileOne("en", message);
+      const entry = readCatalogEntry(catalog, hashKey(message));
+
+      if (entry === undefined) {
+        throw new Error(`no entry for ${message}`);
+      }
+
+      return () => formatEntry(entry, catalog, "en", "UTC", resolveFormats(undefined), values);
+    };
+
+    expect(entryOf("{x}")()).toBe(new IntlMessageFormat("{x}", "en").format(values));
+    expect(() => new IntlMessageFormat("{n, number}", "en").format({ ...values })).toThrow(
+      expect.objectContaining({ code: "MISSING_VALUE" })
+    );
+    expect(entryOf("{n, number}")).toThrow(expect.objectContaining({ code: "MISSING_VALUE" }));
+  });
+
+  // IntlMessageFormat scales only by a truthy `scale`, so a `null` or `NaN` one leaves the value, a bigint included, as
+  // is. Oracle: IntlMessageFormat on the same style; the build's dry-format compiles it, as the previous release did.
+  it.each([null, Number.NaN])(
+    "leaves the value unscaled for a %s scale, as IntlMessageFormat does",
+    (scale) => {
+      const message = "{n, number, actual}";
+      // @ts-expect-error null is no scale; an untyped formats file passes it anyway
+      const formats: Formats = { number: { actual: { style: "decimal", scale } } };
+      const po = `msgid ""\nmsgstr ""\n\nmsgid ${JSON.stringify(message)}\nmsgstr ""\n`;
+      const result = compileCatalog(po, "en", { formats });
+
+      if (result._tag !== "Compiled") {
+        throw result;
+      }
+
+      const intl = createIntl({ locale: "en", catalog: result.catalog, timeZone: "UTC", formats });
+
+      expect([intl.t.from(msg(message), { n: 7 }), intl.t.from(msg(message), { n: 7n })]).toEqual([
+        oracleFormat(message, "en", { n: 7 }, "UTC", formats),
+        oracleFormat(message, "en", { n: 7n }, "UTC", formats),
+      ]);
+    }
+  );
+
   it("selects plural categories past the dense memo, twice each, as IntlMessageFormat does", () => {
     const cases: ReadonlyArray<{ readonly locale: string; readonly descriptor: Descriptor }> = [
       {

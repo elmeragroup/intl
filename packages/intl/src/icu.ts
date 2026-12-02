@@ -125,8 +125,15 @@ export class InvalidValueTypeError extends Error {
   }
 }
 
-function readPlainArg<R>(values: RichValues<R>, name: string): string {
-  if (!Object.hasOwn(values, name)) {
+// Which of the caller's values a message sees, as the previous release passed them to intl-messageformat: an own
+// enumerable property, except that rich mode (`<T>`) reads a plain `{x}` from any own property. A non-enumerable one
+// (an `Error`'s `message`) is missing otherwise. The bag is never copied.
+function isEnumerable<R>(values: RichValues<R>, name: string): boolean {
+  return Object.prototype.propertyIsEnumerable.call(values, name);
+}
+
+function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): string {
+  if (rich ? !Object.hasOwn(values, name) : !isEnumerable(values, name)) {
     throw new MissingValueError(name);
   }
 
@@ -150,7 +157,7 @@ function readPlainArg<R>(values: RichValues<R>, name: string): string {
 // A present `null` or `undefined` (an untyped caller's) reaches Intl's own coercion, as intl-messageformat passes it:
 // `{n, number}` renders `null` as `0`, a plural selects on `Number(null)`.
 function readValueArg<R>(values: RichValues<R>, name: string): MessageValue | null | undefined {
-  if (!Object.hasOwn(values, name)) {
+  if (!isEnumerable(values, name)) {
     throw new MissingValueError(name);
   }
 
@@ -203,7 +210,7 @@ type PluralExpr = Extract<IrExpr, readonly [typeof OP_PLURAL | typeof OP_ORDINAL
 function selectBranch<R>(expr: SelectExpr, values: RichValues<R>, rejectFn: boolean): IrEntry | undefined {
   const name = expr[1];
 
-  if (!Object.hasOwn(values, name)) {
+  if (!isEnumerable(values, name)) {
     throw new MissingValueError(name);
   }
 
@@ -326,7 +333,9 @@ function evalSeq<R, E>(
       hasPart = true;
     } else if (part !== undefined) {
       const res: EvalResult<R> =
-        part[0] === OP_ARG ? readPlainArg(values, part[1]) : evalNode(part, ctx, values, pluralValue, rich);
+        part[0] === OP_ARG
+          ? readPlainArg(values, part[1], rich !== undefined)
+          : evalNode(part, ctx, values, pluralValue, rich);
 
       if (res === EMPTY_PARTS) {
         continue;
@@ -390,10 +399,16 @@ function evalNode<R, E>(
 ): EvalResult<R> {
   switch (expr[0]) {
     case OP_VAR1:
-      return expr[1] + readPlainArg(values, expr[2]) + expr[3];
+      return expr[1] + readPlainArg(values, expr[2], rich !== undefined) + expr[3];
 
     case OP_VAR2:
-      return expr[1] + readPlainArg(values, expr[2]) + expr[3] + readPlainArg(values, expr[4]) + expr[5];
+      return (
+        expr[1] +
+        readPlainArg(values, expr[2], rich !== undefined) +
+        expr[3] +
+        readPlainArg(values, expr[4], rich !== undefined) +
+        expr[5]
+      );
 
     case OP_POUND1:
       return pluralValue === undefined
@@ -401,7 +416,7 @@ function evalNode<R, E>(
         : expr[1] + formatDefaultNumber(localeOf(ctx), pluralValue) + expr[2];
 
     case OP_ARG:
-      return readPlainArg(values, expr[1]);
+      return readPlainArg(values, expr[1], rich !== undefined);
 
     case OP_NUM:
       return formatNumberValue(ctx, expr[2], readValueArg(values, expr[1]));
@@ -444,7 +459,7 @@ function evalNode<R, E>(
 
         // Text mode calls no renderer: an absent one, or a function it filtered out, is missing; any other supplied
         // value is the wrong type, as intl-messageformat reports it.
-        if (Object.hasOwn(values, tagName) && typeof values[tagName] !== "function") {
+        if (isEnumerable(values, tagName) && typeof values[tagName] !== "function") {
           throw new InvalidValueTypeError(tagName, "function");
         }
 
@@ -466,7 +481,7 @@ function evalNode<R, E>(
       } else {
         const tagName = typeof tag === "number" ? `x${tag}` : tag;
 
-        if (!Object.hasOwn(values, tagName)) {
+        if (!isEnumerable(values, tagName)) {
           throw new MissingValueError(tagName);
         }
 
