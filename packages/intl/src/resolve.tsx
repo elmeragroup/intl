@@ -2,7 +2,8 @@
 import type { ReactElement, ReactNode } from "react";
 import { cloneElement, Fragment, isValidElement } from "react";
 
-import type { IntlInstance } from "./intl";
+import { EMPTY_VALUES } from "./icu";
+import type { IntlInstance, RichValues } from "./intl";
 import { FORMAT, REPORT, sourceMessage } from "./intl";
 import type { ArgProblem, MessageNode, SelectProp } from "./message";
 import {
@@ -12,6 +13,7 @@ import {
   recordArg,
   selectProp,
   serialize,
+  serializePlainText,
 } from "./message";
 
 type Primitive = string | number;
@@ -113,6 +115,24 @@ function textsOf(entries: ReadonlyArray<[string, unknown]>): Map<string, string>
 
 type ElementProps = { readonly children?: ReactNode };
 
+// Module-level positional tag renderer shared across all `<T>` renders: zero per-element closures.
+// `children: undefined` first: with no chunks (`<x0></x0>`) cloneElement would keep the English children.
+function cloneTagElement(
+  element: ReactElement<ElementProps>,
+  index: number,
+  chunks: ReadonlyArray<ReactNode>
+): ReactNode {
+  if (chunks.length === 0) {
+    return cloneElement(element, { key: index, children: undefined });
+  }
+
+  if (chunks.length === 1) {
+    return cloneElement(element, { key: index, children: undefined }, chunks[0]);
+  }
+
+  return cloneElement(element, { key: index, children: undefined }, ...chunks);
+}
+
 /**
  * Render `<T>` children as the translated message.
  *
@@ -134,6 +154,13 @@ export function renderT(
   context: string | undefined,
   self: ReactElement["type"]
 ): ReactNode {
+  if (typeof children === "string") {
+    const message = sourceMessage(serializePlainText(children), context);
+    const outcome = intl[FORMAT]<ReactNode>(message, EMPTY_VALUES);
+
+    return outcome._tag === "Formatted" ? outcome.value : children;
+  }
+
   const seen: Walk["seen"] = new Map();
   const elements: Array<ReactElement<ElementProps>> = [];
   const problems: Array<Problem> = [];
@@ -147,18 +174,16 @@ export function renderT(
     return <>{children}</>;
   }
 
-  // `children: undefined` first: with no chunks (`<x0></x0>`) cloneElement would keep the English children.
-  const tags = Object.fromEntries(
-    elements.map((element, i) => [
-      `x${i}`,
-      (chunks: Array<ReactNode>) => cloneElement(element, { key: i, children: undefined }, ...chunks),
-    ])
-  );
-  // Object.fromEntries, then a spread: both define own properties, so an argument named `__proto__` reaches the
-  // formatter as one. A failed format was reported by FORMAT, outside any try here, so a throwing onError propagates.
-  const outcome = intl[FORMAT]<ReactNode>(message, { ...Object.fromEntries(seen), ...tags });
+  // Object.fromEntries defines own properties, so an argument named `__proto__` reaches the evaluator as one.
+  // Positional elements pass straight to `evalRich` via `cloneTagElement`, avoiding a `tags` object and per-element
+  // closures. A failed format was reported by FORMAT, outside any try here, so a throwing onError propagates.
+  const values: RichValues<ReactNode> = seen.size === 0 ? EMPTY_VALUES : Object.fromEntries(seen);
+  const outcome =
+    elements.length === 0
+      ? intl[FORMAT]<ReactNode>(message, values)
+      : intl[FORMAT]<ReactNode, ReactElement<ElementProps>>(message, values, elements, cloneTagElement);
 
-  return outcome._tag === "Formatted" ? <>{outcome.value}</> : <>{children}</>;
+  return outcome._tag === "Formatted" ? outcome.value : <>{children}</>;
 }
 
 /**
@@ -238,61 +263,74 @@ function toNodes(
   elements: Array<ReactElement<ElementProps>>
 ): Array<MessageNode> {
   const nodes: Array<MessageNode> = [];
-  const list: ReadonlyArray<ReactNode> = Array.isArray(children) ? children : [children];
-  for (const child of list) {
-    if (child === null || child === undefined || child === true || child === false) {
-      continue;
-    }
-
-    if (typeof child === "string" || typeof child === "number") {
-      nodes.push({ kind: "text", text: String(child) });
-      continue;
-    }
-
-    if (Array.isArray(child)) {
-      nodes.push(...toNodes(child, walk, elements));
-      continue;
-    }
-
-    if (!isValidElement<ElementProps>(child)) {
-      throw new Error(
-        `<T> child is not text, an element, <Val>, <Plural> or <Select>: ${Object.prototype.toString.call(child)}`
-      );
-    }
-
-    // Read on as a tag, so the message (and its key) stays the one the walk computes; renderT reports it.
-    if (child.type === walk.self) {
-      walk.problems.push({ _tag: "NestedT" });
-    }
-
-    if (child.type === Fragment) {
-      nodes.push(...toNodes(child.props.children, walk, elements));
-      continue;
-    }
-
-    const component: ValueComponent | undefined =
-      child.type === Val
-        ? "Val"
-        : child.type === Plural
-          ? "Plural"
-          : child.type === Select
-            ? "Select"
-            : undefined;
-
-    if (component === undefined) {
-      const index = elements.push(child) - 1;
-      nodes.push({ kind: "el", index, children: toNodes(child.props.children, walk, elements) });
-      continue;
-    }
-
-    const node = valueNode(child, component, walk);
-
-    if (node) {
-      nodes.push(node);
-    }
-  }
+  appendChildNodes(children, walk, elements, nodes);
 
   return nodes;
+}
+
+function appendChildNodes(
+  child: ReactNode,
+  walk: Walk,
+  elements: Array<ReactElement<ElementProps>>,
+  nodes: Array<MessageNode>
+): void {
+  if (child === null || child === undefined || child === true || child === false) {
+    return;
+  }
+
+  if (typeof child === "string" || typeof child === "number") {
+    nodes.push({ kind: "text", text: String(child) });
+
+    return;
+  }
+
+  if (Array.isArray(child)) {
+    const list: ReadonlyArray<ReactNode> = child;
+    for (let i = 0; i < list.length; i += 1) {
+      appendChildNodes(list[i], walk, elements, nodes);
+    }
+
+    return;
+  }
+
+  if (!isValidElement<ElementProps>(child)) {
+    throw new Error(
+      `<T> child is not text, an element, <Val>, <Plural> or <Select>: ${Object.prototype.toString.call(child)}`
+    );
+  }
+
+  // Read on as a tag, so the message (and its key) stays the one the walk computes; renderT reports it.
+  if (child.type === walk.self) {
+    walk.problems.push({ _tag: "NestedT" });
+  }
+
+  if (child.type === Fragment) {
+    appendChildNodes(child.props.children, walk, elements, nodes);
+
+    return;
+  }
+
+  const component: ValueComponent | undefined =
+    child.type === Val
+      ? "Val"
+      : child.type === Plural
+        ? "Plural"
+        : child.type === Select
+          ? "Select"
+          : undefined;
+
+  if (component === undefined) {
+    const index = elements.push(child) - 1;
+    nodes.push({ kind: "el", index, children: toNodes(child.props.children, walk, elements) });
+
+    return;
+  }
+
+  const node = valueNode(child, component, walk);
+
+  if (node) {
+    nodes.push(node);
+  }
 }
 
 /**

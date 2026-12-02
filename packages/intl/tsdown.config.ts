@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import type { UserConfig } from "tsdown";
 import { defineConfig } from "tsdown";
 
@@ -15,12 +14,6 @@ const shared: UserConfig = {
 // The package's own subpaths stay imports: react-server reaches the "use client" provider through one, and the tools
 // reach the runtime through `/internal/*`, so their declarations share the runtime's `Catalog` brand.
 const SELF = /^@elmeragroup\/intl\//u;
-
-// intl-messageformat's own parser dependency (pnpm keeps it out of this package's reach), swapped for its
-// parser-free build: formatting a compiled AST needs only the parser package's type guards.
-const noParser = createRequire(createRequire(import.meta.url).resolve("intl-messageformat")).resolve(
-  "@formatjs/icu-messageformat-parser/no-parser.js"
-);
 
 export default defineConfig([
   {
@@ -43,15 +36,6 @@ export default defineConfig([
     dts: { sourcemap: true },
     clean: true,
     deps: { neverBundle: [SELF] },
-  },
-  {
-    ...shared,
-    // The runtime's only formatter: intl-messageformat bundled without its parser, so no runtime path can parse.
-    entry: { "internal/formatter": "src/formatter.ts" },
-    dts: { sourcemap: true },
-    clean: false,
-    deps: { alwaysBundle: ["intl-messageformat", /^@formatjs\//u] },
-    alias: { "@formatjs/icu-messageformat-parser": noParser },
   },
   {
     ...shared,

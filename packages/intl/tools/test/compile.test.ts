@@ -78,6 +78,23 @@ describe("dry-format", () => {
     expect(problem?.reason).toMatch(/fractional scale 0.5 to bigint/u);
   });
 
+  // Oracle: Intl.DateTimeFormat rejects an empty timeZone string (`RangeError`), and ICU named styles forward
+  // `options.timeZone ?? timeZone` without treating `""` as unset.
+  it("rejects a configured dateTime style with an empty timeZone during compileCatalog validation", () => {
+    const source = "On {d, date, short}";
+    const compiled = compileCatalog(po("en", [{ source, translation: "" }]), "en", {
+      formats: { dateTime: { short: { timeZone: "" } } },
+    });
+
+    expect(compiled._tag).toBe("CatalogCompileError");
+
+    if (compiled._tag === "CatalogCompileError") {
+      expect(compiled.problems).toHaveLength(1);
+      expect(compiled.problems[0]?.pass).toBe("node");
+      expect(compiled.problems[0]?.reason).toMatch(/Invalid time zone/u);
+    }
+  });
+
   // Every fixed sample selects `other` here; only a value whose offset difference is `one` in Finnish reaches the arm.
   // The node pass formats the arm's node whether or not a value reaches it; the branch pass reaches it too.
   it("fails a currency in an arm only an offset selects, and reaches that arm", () => {
@@ -189,6 +206,20 @@ describe("codec", () => {
       t(ordinal, { n: 22 }),
       t(mixed, { d: new Date(Date.UTC(2026, 2, 5)), s: "x" }),
     ]).toEqual(["you and 2 others", "22nd", "Mar 5, 2026 x"]);
+  });
+
+  // Oracle: JSON writes `-0` as `0`, so a `::scale/-0` style cannot reach a browser as written, and the codec check
+  // must fail its entry even when the `::scale/0` entry it shares a style key with was compiled first (the compiler
+  // visits entries in key order, so "A" goes before "B" whatever order the file lists them in).
+  it("fails a style JSON changes after an equal-keyed style already compiled", () => {
+    const zero = "A {n, number, ::scale/0}";
+    const negativeZero = "B {n, number, ::scale/-0}";
+    const found = problems(
+      "en",
+      [negativeZero, zero].map((source) => ({ source, translation: "" }))
+    );
+
+    expect(found.map(({ key, pass }) => [key, pass])).toEqual([[negativeZero, "codec"]]);
   });
 });
 

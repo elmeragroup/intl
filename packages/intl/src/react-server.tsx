@@ -31,8 +31,8 @@ export function IntlProvider(props: IntlProviderProps): ReactNode {
  * @param props - The message as children and an optional literal context.
  * @returns The translated content.
  */
-export async function T({ children, context }: TProps): Promise<ReactNode> {
-  return renderT(await getIntl(), children, context, T);
+export function T({ children, context }: TProps): ReactNode {
+  return renderT(use(getIntl()), children, context, T);
 }
 
 /**

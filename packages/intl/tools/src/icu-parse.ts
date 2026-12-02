@@ -2,7 +2,8 @@
 // with no parser of its own.
 import { IntlMessageFormat } from "intl-messageformat";
 
-import type { MessageFormatElement } from "@elmeragroup/intl/internal/icu";
+/** One node of a parsed ICU message, as intl-messageformat's parser returns it. */
+export type MessageFormatElement = ReturnType<IntlMessageFormat["getAst"]>[number];
 
 /** A message that does not parse as ICU. */
 export type IcuSyntaxError = { readonly _tag: "IcuSyntaxError"; readonly reason: string };

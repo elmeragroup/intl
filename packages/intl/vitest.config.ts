@@ -4,15 +4,12 @@ import { defineConfig } from "vitest/config";
 const path = (file: string) => fileURLToPath(new URL(`./${file}`, import.meta.url));
 
 // Both trees' tests import the runtime by name, as an app would (the extractor keys off the specifier): its source, so
-// the keys the tools extract and the keys the runtime looks up come from the code under test without a build. The
-// formatter is the one exception: every test formats through the build that reaches browsers, which cannot parse
-// (turbo.json builds before tests).
+// the keys the tools extract and the keys the runtime looks up come from the code under test without a build.
 const runtimeAliases = [
   { find: /^@elmeragroup\/intl\/core$/u, replacement: path("src/core.ts") },
   { find: /^@elmeragroup\/intl\/internal\/message$/u, replacement: path("src/message.ts") },
   { find: /^@elmeragroup\/intl\/internal\/icu$/u, replacement: path("src/icu.ts") },
   { find: /^@elmeragroup\/intl\/internal\/catalog$/u, replacement: path("src/catalog.ts") },
-  { find: /^@elmeragroup\/intl\/internal\/formatter$/u, replacement: path("dist/internal/formatter.js") },
   { find: /^@elmeragroup\/intl\/(react|internal\/react-client)$/u, replacement: path("src/react.tsx") },
   { find: /^@elmeragroup\/intl\/server$/u, replacement: path("src/server.ts") },
   { find: /^@elmeragroup\/intl\/effect$/u, replacement: path("src/effect.ts") },
@@ -49,6 +46,8 @@ export default defineConfig({
           name: "tools",
           environment: "node",
           include: ["tools/test/**/*.test.{ts,tsx}"],
+          // Date differential tests prove the configured zone wins, so the host zone must differ from UTC and Oslo.
+          env: { TZ: "America/Los_Angeles" },
         },
       },
     ],

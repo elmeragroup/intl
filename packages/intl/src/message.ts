@@ -23,9 +23,24 @@ export const SERIALIZER_VERSION = "1";
 
 const PLURAL_CATEGORIES = new Set(["zero", "one", "two", "few", "many", "other"]);
 const EXACT_PLURAL_FORM = /^_\d+$/u;
-const SYNTAX_CHAR = /[{}<>]/u;
 const QUOTE_RUN_CHAR = /[{}<>']/u;
-const QUOTE_OPENER = /['{}<>#|]/u;
+
+/**
+ * Serialize a single plain string child of `<T>` with the same whitespace normalization, trimming and ICU escaping as
+ * `serialize([{ kind: "text", text }])`, without intermediate `MessageNode` arrays.
+ *
+ * @param text - The string child.
+ * @returns The serialized ICU source.
+ */
+export function serializePlainText(text: string): string {
+  const collapsed = collapseWhitespace(text);
+  const hasLeading = collapsed.startsWith(" ");
+  const hasTrailing = collapsed.endsWith(" ");
+  const trimmed =
+    hasLeading || hasTrailing ? collapsed.slice(hasLeading ? 1 : 0, hasTrailing ? -1 : undefined) : collapsed;
+
+  return trimmed.length === 0 ? "" : escapeText(trimmed, "");
+}
 
 /**
  * Whether a `<Plural>` prop name is a plural form: a CLDR category, or `_<n>` for an exact match (`_0` is `=0`).
@@ -158,6 +173,9 @@ export function keyOf(source: string, context: string | undefined): string {
 const HASH_LENGTH = 7;
 const HASH_SPACE = 36 ** HASH_LENGTH;
 const hashes = new Map<string, string>();
+// Bounds the memo against arbitrary strings passed as sources; past it the oldest keys are hashed again on their next call.
+const HASHES_LIMIT = 16_384;
+const HASHES_EVICT = HASHES_LIMIT / 8;
 
 /**
  * The wire key of a catalog entry: `keyOf(source, context)` hashed to seven base-36 characters. A compiled catalog is
@@ -169,7 +187,7 @@ const hashes = new Map<string, string>();
  * acceptable because they fail the build, never a render.
  *
  * @param key - `keyOf(source, context)`.
- * @returns The hashed key, memoized per string for the process (bounded by the messages that render).
+ * @returns The hashed key, memoized per string for the process (at most `HASHES_LIMIT` recent keys).
  */
 export function hashKey(key: string): string {
   const cached = hashes.get(key);
@@ -190,6 +208,21 @@ export function hashKey(key: string): string {
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   const hash = (4294967296 * (2097151 & h2) + (h1 >>> 0)) % HASH_SPACE;
   const text = hash.toString(36).padStart(HASH_LENGTH, "0");
+
+  // The oldest eighth at once, as icu-cache's `setBounded` evicts (this module imports nothing, so Node loads it from
+  // source for the lint plugin): one iterator per `HASHES_EVICT` new keys, never one that walks every earlier deletion.
+  if (hashes.size >= HASHES_LIMIT) {
+    let evict = HASHES_EVICT;
+    for (const oldest of hashes.keys()) {
+      hashes.delete(oldest);
+      evict -= 1;
+
+      if (evict === 0) {
+        break;
+      }
+    }
+  }
+
   hashes.set(key, text);
 
   return text;
@@ -198,44 +231,69 @@ export function hashKey(key: string): string {
 type MutableText = { kind: "text"; text: string };
 type Normalized = MutableText | Exclude<MessageNode, { kind: "text" }>;
 
+const WS_COLLAPSE = /[ \t\n\r]{2}|[\t\n\r]/u;
+
+function collapseWhitespace(text: string): string {
+  return WS_COLLAPSE.test(text) ? text.replaceAll(/[ \t\n\r]+/gu, " ") : text;
+}
+
 // Whitespace is normalized here, not by JSX compilers, so every compiler yields the same key.
 function normalize(nodes: ReadonlyArray<MessageNode>): Array<Normalized> {
   const merged: Array<Normalized> = [];
-  for (const node of nodes) {
-    const last = merged.at(-1);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
 
-    if (node.kind === "text" && last?.kind === "text") {
-      last.text += node.text;
-    } else if (node.kind === "text") {
-      merged.push({ kind: "text", text: node.text });
+    if (node === undefined) {
+      continue;
+    }
+
+    if (node.kind === "text") {
+      const last = merged.at(-1);
+
+      if (last?.kind === "text") {
+        last.text += node.text;
+      } else if (node.text.length > 0) {
+        merged.push({ kind: "text", text: node.text });
+      }
     } else if (node.kind === "el") {
-      merged.push({ ...node, children: normalize(node.children) });
+      merged.push({ kind: "el", index: node.index, children: normalize(node.children) });
     } else {
       merged.push(node);
     }
   }
-  for (const node of merged) {
-    if (node.kind === "text") {
-      node.text = node.text.replaceAll(/[ \t\n\r]+/gu, " ");
+
+  for (let i = 0; i < merged.length; i += 1) {
+    const node = merged[i];
+
+    if (node?.kind === "text") {
+      node.text = collapseWhitespace(node.text);
     }
   }
 
-  return merged.filter((node) => node.kind !== "text" || node.text !== "");
+  return merged;
 }
 
 function trimEnds(nodes: Array<Normalized>): Array<Normalized> {
   const first = nodes[0];
+
+  if (first?.kind === "text" && first.text.startsWith(" ")) {
+    first.text = first.text.slice(1);
+  }
+
   const last = nodes.at(-1);
 
-  if (first?.kind === "text") {
-    first.text = first.text.replace(/^[ \t\n\r]+/u, "");
+  if (last?.kind === "text" && last.text.endsWith(" ")) {
+    last.text = last.text.slice(0, -1);
   }
 
-  if (last?.kind === "text") {
-    last.text = last.text.replace(/[ \t\n\r]+$/u, "");
+  if (
+    (first?.kind === "text" && first.text.length === 0) ||
+    (last?.kind === "text" && last.text.length === 0)
+  ) {
+    return nodes.filter((node) => node.kind !== "text" || node.text !== "");
   }
 
-  return nodes.filter((node) => node.kind !== "text" || node.text !== "");
+  return nodes;
 }
 
 function firstChar(node: MessageNode | undefined): string {
@@ -254,23 +312,52 @@ function firstChar(node: MessageNode | undefined): string {
 // - a run that starts with a syntax char ({}<>) is quoted whole, its apostrophes doubled;
 // - any other apostrophe is doubled only when the next char could open or continue a quote, so "Don't" stays readable.
 function escapeText(text: string, next: string): string {
+  if (!QUOTE_RUN_CHAR.test(text)) {
+    return text;
+  }
+
   let out = "";
   let i = 0;
-  while (i < text.length) {
-    const char = text.charAt(i);
+  const len = text.length;
+  while (i < len) {
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII ICU syntax characters sit in single BMP code units
+    const code = text.charCodeAt(i);
 
-    if (SYNTAX_CHAR.test(char)) {
-      let run = char;
-      while (i + 1 < text.length && QUOTE_RUN_CHAR.test(text.charAt(i + 1))) {
-        i += 1;
-        run += text.charAt(i);
+    if (code === 123 || code === 125 || code === 60 || code === 62) {
+      let run = text.charAt(i);
+      while (i + 1 < len) {
+        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII ICU syntax characters sit in single BMP code units
+        const nextCode = text.charCodeAt(i + 1);
+
+        if (nextCode === 123 || nextCode === 125 || nextCode === 60 || nextCode === 62 || nextCode === 39) {
+          i += 1;
+          run += text.charAt(i);
+        } else {
+          break;
+        }
       }
       out += `'${run.replaceAll("'", "''")}'`;
-    } else if (char === "'") {
-      const following = i + 1 < text.length ? text.charAt(i + 1) : next;
-      out += QUOTE_OPENER.test(following) ? "''" : "'";
+    } else if (code === 39) {
+      const following =
+        i + 1 < len
+          ? // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII ICU syntax characters sit in single BMP code units
+            text.charCodeAt(i + 1)
+          : next.length > 0
+            ? // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII ICU syntax characters sit in single BMP code units
+              next.charCodeAt(0)
+            : -1;
+      out +=
+        following === 39 ||
+        following === 123 ||
+        following === 125 ||
+        following === 60 ||
+        following === 62 ||
+        following === 35 ||
+        following === 124
+          ? "''"
+          : "'";
     } else {
-      out += char;
+      out += text.charAt(i);
     }
 
     i += 1;
@@ -296,38 +383,48 @@ function compareForms(a: string, b: string): number {
 
 // `after` is the char that follows this node list: "<" inside a tag, whose closing tag comes next.
 function emit(nodes: ReadonlyArray<MessageNode>, after: string): string {
-  return nodes
-    .map((node, i) => {
-      switch (node.kind) {
-        case "text":
-          return escapeText(node.text, i + 1 < nodes.length ? firstChar(nodes[i + 1]) : after);
-        case "arg":
-          return `{${node.name}}`;
-        case "el":
-          return `<x${node.index}>${emit(node.children, "<")}</x${node.index}>`;
-        case "plural": {
-          // `sort` on the fresh array `Object.entries` returns: the runtime's floor is ES2022, which has no `toSorted`.
-          const forms = Object.entries(node.forms)
-            .sort(([a], [b]) => compareForms(a, b))
-            .map(
-              ([form, text]) => `${form.startsWith("_") ? `=${form.slice(1)}` : form} {${escapeForm(text)}}`
-            );
+  let out = "";
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
 
-          return `{${node.name}, plural, ${forms.join(" ")}}`;
-        }
-        case "select": {
-          const branches = [...node.cases, ["other", node.other] as const].map(
-            ([key, text]) => `${key} {${escapeText(text, "}")}}`
+    if (node === undefined) {
+      continue;
+    }
+
+    switch (node.kind) {
+      case "text":
+        out += escapeText(node.text, i + 1 < nodes.length ? firstChar(nodes[i + 1]) : after);
+        break;
+      case "arg":
+        out += `{${node.name}}`;
+        break;
+      case "el":
+        out += `<x${node.index}>${emit(node.children, "<")}</x${node.index}>`;
+        break;
+      case "plural": {
+        // `sort` on the fresh array `Object.entries` returns: the runtime's floor is ES2022, which has no `toSorted`.
+        const forms = Object.entries(node.forms)
+          .sort(([a], [b]) => compareForms(a, b))
+          .map(
+            ([form, text]) => `${form.startsWith("_") ? `=${form.slice(1)}` : form} {${escapeForm(text)}}`
           );
-
-          return `{${node.name}, select, ${branches.join(" ")}}`;
-        }
-        default: {
-          const unhandled: never = node;
-
-          return unhandled;
-        }
+        out += `{${node.name}, plural, ${forms.join(" ")}}`;
+        break;
       }
-    })
-    .join("");
+      case "select": {
+        const branches = [...node.cases, ["other", node.other] as const].map(
+          ([key, text]) => `${key} {${escapeText(text, "}")}}`
+        );
+        out += `{${node.name}, select, ${branches.join(" ")}}`;
+        break;
+      }
+      default: {
+        const unhandled: never = node;
+
+        return unhandled;
+      }
+    }
+  }
+
+  return out;
 }

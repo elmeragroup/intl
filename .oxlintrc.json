@@ -366,22 +366,10 @@
         "elmera-workspace/side-effect-free": "off"
       }
     },
-    // The compiled catalog's IR uses the JS type as its tag (a literal is a plain string, `#` the number 0, structure
-    // a tuple), so typeof is how a node is decoded; the compiler's dry-format proves every entry decodes.
+    // The compiler reads intl-messageformat's parsed AST element TYPE values as plain numbers (0 for literal through 8
+    // for tag) and compares them against the parser's enum.
     {
-      "files": ["packages/intl/src/catalog.ts"],
-      "rules": {
-        "anti-slop/no-runtime-typeof": "off"
-      }
-    },
-    // The IR's tags are intl-messageformat's element TYPE values as plain numbers (catalog.ts's LITERAL = 0 and on), so
-    // the codec, the formatter and the compiler's dry-format compare and build those numbers against the enum.
-    {
-      "files": [
-        "packages/intl/src/catalog.ts",
-        "packages/intl/src/icu.ts",
-        "packages/intl/tools/src/compile.ts"
-      ],
+      "files": ["packages/intl/tools/src/compile.ts", "packages/intl/tools/src/compile-ir.ts"],
       "rules": {
         "typescript/no-unsafe-enum-comparison": "off",
         "typescript/no-unsafe-enum-assignment": "off"

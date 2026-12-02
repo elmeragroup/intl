@@ -57,7 +57,7 @@ See [AGENTS.md](AGENTS.md#setup-and-checks) for the full list of commands, and r
 ## License
 
 [MIT](LICENSE). `@elmeragroup/intl` ships a [NOTICE](packages/intl/NOTICE) with the licenses of the
-third-party code in its build (from next-intl, intl-messageformat and `@formatjs` in the runtime; effect, po-parser
+third-party code in its build (from next-intl and cyrb53 in the runtime; effect, po-parser
 and the inlined lint plugin declarations in the tools), and its next-intl
 conformance tests carry next-intl's license beside them
 ([LICENSE-next-intl](packages/intl/test/conformance/LICENSE-next-intl)).

@@ -66,7 +66,8 @@ if (result._tag !== "Compiled") {
 const { catalog } = result;
 
 // One request: a fresh translator, as the server builds per request, rendering every message once. The catalog object
-// is the process's, as an app's imported catalog module is, so its decoded entries are shared after the first request.
+// is the process's, as an app's imported catalog module is, so its binding (lookup table and formatter caches) is
+// shared after the first request.
 function request(): number {
   const start = performance.now();
   const { t } = createIntl({ locale: "nb", catalog, timeZone: ZONE });
@@ -85,8 +86,13 @@ function median(samples: ReadonlyArray<number>): number {
   return sorted[Math.floor(sorted.length / 2)] ?? Number.NaN;
 }
 
-async function gzipBytes(entry: string): Promise<number> {
-  const bundle = await rolldown({ input: entry, platform: "browser", logLevel: "silent" });
+async function gzipBytes(entry: string, external: ReadonlyArray<string> = []): Promise<number> {
+  const bundle = await rolldown({
+    input: entry,
+    platform: "browser",
+    logLevel: "silent",
+    external: [...external],
+  });
   const { output } = await bundle.generate({ format: "esm", minify: true });
   await bundle.close();
 
@@ -133,11 +139,20 @@ const hostile = HOSTILE_SUBTAGS.map((subtags) => {
 
   return { subtags, perCall };
 });
-const formatter = fileURLToPath(new URL("../dist/internal/formatter.js", import.meta.url));
+const coreEntry = fileURLToPath(new URL("../dist/core.js", import.meta.url));
+const reactEntry = fileURLToPath(new URL("../dist/react.js", import.meta.url));
 const sizes = [
   ["intl-messageformat (with parser), min+gzip", await gzipBytes("intl-messageformat")],
-  ...(existsSync(formatter)
-    ? [["/internal/formatter (no parser), min+gzip", await gzipBytes(formatter)] as const]
+  ...(existsSync(coreEntry)
+    ? [["/core (parser-free runtime), min+gzip", await gzipBytes(coreEntry)] as const]
+    : []),
+  ...(existsSync(reactEntry)
+    ? [
+        [
+          "/react (React external), min+gzip",
+          await gzipBytes(reactEntry, ["react", "react/jsx-runtime"]),
+        ] as const,
+      ]
     : []),
 ] as const;
 
