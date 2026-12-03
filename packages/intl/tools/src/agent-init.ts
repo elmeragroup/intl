@@ -49,17 +49,24 @@ type BlockPlan =
   | { readonly _tag: "Write"; readonly action: InitAction; readonly text: string }
   | { readonly _tag: "Invalid"; readonly reason: string };
 
-// Every index the marker starts at, in order.
-function occurrences(text: string, marker: string): ReadonlyArray<number> {
+// Where each line that is a marker standing alone sits: the marker's own index in the text. A marker counts only as a
+// whole line, ignoring the whitespace around it and the line ending; one mentioned inside other text (a backticked
+// `<!-- elmera-intl:start -->` in prose) is ordinary text.
+function standaloneMarkers(text: string, marker: string): ReadonlyArray<number> {
   const found: Array<number> = [];
-  for (let at = text.indexOf(marker); at !== -1; at = text.indexOf(marker, at + marker.length)) {
-    found.push(at);
+  let lineStart = 0;
+  for (const line of text.split("\n")) {
+    if (line.trim() === marker) {
+      found.push(lineStart + line.indexOf(marker));
+    }
+
+    lineStart += line.length + 1;
   }
 
   return found;
 }
 
-// What is wrong with a marker layout that is neither none nor one start before one end.
+// What is wrong with a marker layout that is neither none nor one start line before one end line.
 function layoutProblem(starts: number, ends: number): string {
   if (starts > 1 || ends > 1) {
     return `holds ${starts} start and ${ends} end markers`;
@@ -72,9 +79,11 @@ function layoutProblem(starts: number, ends: number): string {
 
 /**
  * The file's next text: the block alone for a file that does not exist; the file, a blank line, then the block for
- * one without markers (an empty file gets the block alone); and, for exactly one start marker before exactly one end
- * marker, the file with only that span replaced. Any other layout is `Invalid`. A file whose first line break is CRLF
- * gets the block with CRLF line breaks. The action is `unchanged` when the text would be the file's own.
+ * one without marker lines (an empty file gets the block alone); and, for exactly one start marker line before exactly
+ * one end marker line, the file with only the span from the one marker to the other replaced. A marker counts only as
+ * a line of its own (`standaloneMarkers`). Any other layout is `Invalid`. A file whose first line break is CRLF gets
+ * the block with CRLF line breaks, and a byte order mark at the file's start stays there. The action is `unchanged`
+ * when the text would be the file's own.
  *
  * @param existing - The file's text; undefined when it does not exist.
  * @returns The next text and what it does, or why the markers are refused.
@@ -84,11 +93,13 @@ function planBlock(existing: string | undefined): BlockPlan {
     return { _tag: "Write", action: "created", text: `${BLOCK}\n` };
   }
 
+  // A byte order mark needs no case of its own: an append keeps it as the file's first character, and `trim` reads it
+  // as whitespace before a marker on the first line, which the replacement keeps as it keeps an indent.
   const firstBreak = existing.indexOf("\n");
   const eol = firstBreak > 0 && existing[firstBreak - 1] === "\r" ? "\r\n" : "\n";
   const block = BLOCK.replaceAll("\n", eol);
-  const starts = occurrences(existing, START);
-  const ends = occurrences(existing, END);
+  const starts = standaloneMarkers(existing, START);
+  const ends = standaloneMarkers(existing, END);
   const [start] = starts;
   const [end] = ends;
   let text: string;
@@ -96,11 +107,7 @@ function planBlock(existing: string | undefined): BlockPlan {
   if (start === undefined && end === undefined) {
     // After a blank line: as many line breaks as the file's end lacks for one.
     const separator =
-      existing === "" || existing.endsWith(`${eol}${eol}`)
-        ? ""
-        : existing.endsWith(eol)
-          ? eol
-          : `${eol}${eol}`;
+      existing === "" || existing.endsWith(`${eol}${eol}`) ? "" : existing.endsWith(eol) ? eol : `${eol}${eol}`;
     text = `${existing}${separator}${block}${eol}`;
   } else if (starts.length === 1 && ends.length === 1 && start !== undefined && end !== undefined) {
     if (end < start) {

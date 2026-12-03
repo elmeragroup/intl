@@ -225,6 +225,34 @@ describe("init --agent", () => {
     });
   });
 
+  // A marker counts only as a line of its own: mentions inside prose (here backticked, around a publishing section) are
+  // ordinary text, so the file has no block, gets one appended, and keeps every original byte.
+  it("appends the block to a file that only mentions the markers inline", async ({ project }) => {
+    const before = [
+      "# Project",
+      "",
+      "Generated sections sit between `<!-- elmera-intl:start -->` and `<!-- elmera-intl:end -->`; never edit them.",
+      "",
+      "## Publishing",
+      "",
+      "Run `pnpm release`. The text after `<!-- elmera-intl:start -->` is regenerated.",
+      "Stop at `<!-- elmera-intl:end -->`.",
+      "",
+    ].join("\n");
+    project.write("AGENTS.md", before);
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+    expect(project.read("AGENTS.md")).toBe(`${before}\n${LF_BLOCK}\n`);
+  });
+
+  // Marker lines indented or with trailing spaces still stand alone, and the block replaces the span between them.
+  it("reads an indented marker line as a marker", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\n  <!-- elmera-intl:start -->  \nOld.\n\t<!-- elmera-intl:end -->\nAfter.\n");
+    expect((await cli(project, "init", "--agent")).code).toBe(0);
+    expect(project.read("AGENTS.md")).toBe(`# Project\n  ${LF_BLOCK}\nAfter.\n`);
+  });
+
   // Every command the block names is one the CLI runs, with `--config` where the block says to pass it: with its
   // placeholders filled in, none is a usage error (exit 2).
   it("names only commands and flags the CLI parses", async ({ project }) => {
