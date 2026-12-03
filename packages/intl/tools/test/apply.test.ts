@@ -619,6 +619,37 @@ export function Order() {
     });
   });
 
+  // ja.po a copy of nb's extracted catalog, and nb.po replaced by a link to it once the write's own identity checks
+  // passed, before its bytes are staged: both byte checks pass on ja.po's bytes. Oracle: the contract by hand: the
+  // rename would put nb's fill in ja's catalog, so the write is refused as shared with ja's, nothing is applied, and
+  // ja.po keeps its bytes.
+  it("refuses a catalog that starts naming another locale's before its rename", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const extracted = project.read("messages/nb.po");
+    project.write("messages/ja.po", extracted);
+    const nb = project.path("messages/nb.po");
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, check) => {
+        renameSync(nb, project.path("messages/old-nb.po"));
+        symlinkSync("ja.po", nb);
+
+        return NODE_CATALOG_FILES.write(path, text, check);
+      },
+    };
+
+    expect({
+      result: await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files }),
+      ja: project.read("messages/ja.po"),
+    }).toMatchObject({
+      result: {
+        code: 1,
+        document: { ok: false, applied: [], problems: [{ code: "CatalogShared", locale: "nb" }] },
+      },
+      ja: extracted,
+    });
+  });
+
   // One save after the first write's temporary file is flushed, through Node's own write operations, that changes only
   // bytes the lenient decoding reads alike: a literal U+FFFD (EF BF BD) in OK's msgstr becomes a Windows-1252 `é`
   // (E9). Only a byte comparison sees it, so nothing is renamed over it; the retry's preflight then refuses bytes that
