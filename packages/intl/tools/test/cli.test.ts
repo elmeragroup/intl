@@ -147,6 +147,7 @@ type CheckReport = {
     readonly file?: string;
     readonly line?: number;
     readonly column?: number;
+    readonly locale?: string;
   }>;
   readonly messages: number;
   readonly unreachable: ReadonlyArray<object>;
