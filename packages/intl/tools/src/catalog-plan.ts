@@ -1,5 +1,6 @@
 // What `extract` would write, decided from what it read: each locale's PO, as read, merged with the scanned messages.
 // Pure: the reads and the writes are `catalog-sync.ts`'s, so this decides the same way whatever the file system is.
+import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import { SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
 
 import type { PoFile, UnusedEntries } from "./po";
@@ -10,6 +11,30 @@ import type { ProjectMessage } from "./project";
 /** The fix every catalog drifted from its sources names. */
 export const RUN_EXTRACT = "run `elmera-intl extract`";
 
+/**
+ * Whether a configured locale's catalog is the source catalog: `en`, whose text is the msgids. The compiler renders it
+ * from them and ignores its msgstrs, so nothing translates into it: the to-do list counts no work for it, `apply`
+ * refuses it, and `check` judges no translation in it, only its integrity and its sync with the sources.
+ *
+ * @param locale - The locale, as configured or given.
+ * @returns Whether it is the source locale.
+ */
+export function isSourceLocale(locale: string): boolean {
+  return locale === SOURCE_LOCALE;
+}
+
+/**
+ * A file's content as read: its bytes, and its text as `readFileSync(path, "utf8")` decodes them. A guarded write
+ * compares the bytes, since the decoding is lossy: every byte that is not UTF-8 becomes U+FFFD, as a literal U+FFFD
+ * does.
+ */
+export type CatalogContent = {
+  /** The file's bytes, exactly as read. */
+  readonly bytes: Uint8Array;
+  /** Its text, decoded leniently, a byte order mark kept. */
+  readonly text: string;
+};
+
 /** One locale's PO as read. */
 export type CatalogText = {
   readonly locale: string;
@@ -17,11 +42,62 @@ export type CatalogText = {
   readonly path: string;
   /** The path as problems show it: relative to the project root. */
   readonly shown: string;
-  /** The PO's text; undefined when it does not exist. */
-  readonly text: string | undefined;
+  /** The PO's content; undefined when it does not exist. */
+  readonly content: CatalogContent | undefined;
   /** When the PO does not exist, the directory that does not either that its path climbs out of (`..`), as shown. */
   readonly climbsOutOf: string | undefined;
 };
+
+/**
+ * The problem with an entry a catalog holds a second time (the same msgid and msgctxt), as `check` and the `todo`/`apply`
+ * preflight report it: `extract` keeps only the last of them, and the compiler rejects the catalog.
+ *
+ * @param key - The message's key.
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `CatalogDuplicateEntry` problem.
+ */
+export function duplicateEntryProblem(
+  key: string,
+  at: { readonly file: string; readonly locale: string }
+): Problem {
+  return {
+    code: "CatalogDuplicateEntry",
+    message: "the catalog holds this message more than once",
+    fix: `delete all but one of its entries in ${at.file}, keeping the msgstr you want`,
+    ...at,
+    key,
+  };
+}
+
+/**
+ * The problem that a configured catalog does not exist, as `check` and the `todo`/`apply` preflight report it.
+ *
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `CatalogMissing` problem.
+ */
+export function catalogMissingProblem(at: { readonly file: string; readonly locale: string }): Problem {
+  return { code: "CatalogMissing", message: `${at.file} does not exist`, fix: RUN_EXTRACT, ...at };
+}
+
+/**
+ * The problem that a catalog lacks a message a source declares, as `check` and the to-do list report it.
+ *
+ * @param key - The message's key.
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `CatalogOutOfSync` problem.
+ */
+export function missingMessageProblem(
+  key: string,
+  at: { readonly file: string; readonly locale: string }
+): Problem {
+  return {
+    code: "CatalogOutOfSync",
+    message: "message missing from the catalog",
+    fix: RUN_EXTRACT,
+    ...at,
+    key,
+  };
+}
 
 /** A catalog file with the exact text written to it. */
 export type WrittenCatalog = { readonly locale: string; readonly path: string; readonly text: string };
@@ -31,11 +107,11 @@ export type CatalogPlan = {
   readonly problems: ReadonlyArray<Problem>;
   readonly messages: number;
   /**
-   * Each distinct catalog path's text as read once (undefined: absent), by the exact path read and written (never
+   * Each distinct catalog path's content as read once (undefined: absent), by the exact path read and written (never
    * resolved: `<link>/..` leads where the kernel says, not where the string does): the snapshot the outputs to that
    * path were merged from.
    */
-  readonly read: ReadonlyMap<string, string | undefined>;
+  readonly read: ReadonlyMap<string, CatalogContent | undefined>;
   /**
    * In the config's order of locales, each at its configured path. A plan with problems has none, so it writes
    * nothing.
@@ -55,13 +131,13 @@ export type ParsedCatalog =
  * @returns Its entries, or a `CatalogUnreadable` or `CatalogClimbsMissing` problem naming the PO.
  */
 export function parseCatalog(catalog: CatalogText): ParsedCatalog {
-  if (catalog.text === undefined) {
+  if (catalog.content === undefined) {
     return catalog.climbsOutOf === undefined
       ? { _tag: "Read", file: undefined }
       : { _tag: "Problem", problem: climbsMissing(catalog.climbsOutOf, catalog) };
   }
 
-  const parsed = parsePo(catalog.text);
+  const parsed = parsePo(catalog.content.text);
 
   if (parsed._tag === "PoParseError") {
     return {
@@ -142,6 +218,34 @@ export function serializerMismatch(
 }
 
 /**
+ * The problem with a catalog's serializer header, as `check` and the `todo`/`apply` preflight read it: a catalog with
+ * no header, or one keyed by another serializer.
+ *
+ * @param file - The parsed PO.
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `SerializerMismatch` problem, or undefined when the header names this package's serializer.
+ */
+export function serializerHeaderProblem(
+  file: PoFile,
+  at: { readonly file: string; readonly locale: string }
+): Problem | undefined {
+  const version = file.meta[SERIALIZER_HEADER];
+
+  if (version === SERIALIZER_VERSION) {
+    return undefined;
+  }
+
+  return version === undefined
+    ? {
+        code: "SerializerMismatch",
+        message: `catalog has no ${SERIALIZER_HEADER} header`,
+        fix: RUN_EXTRACT,
+        ...at,
+      }
+    : serializerMismatch(version, at);
+}
+
+/**
  * Merge the scanned messages into each locale's PO: every catalog `extract` would write. A plan with problems writes
  * nothing.
  *
@@ -156,7 +260,7 @@ export function mergeCatalogs(
   messages: ReadonlyArray<ProjectMessage>,
   unused: UnusedEntries
 ): CatalogPlan {
-  const read = new Map<string, string | undefined>();
+  const read = new Map<string, CatalogContent | undefined>();
   const outputs: Array<WrittenCatalog> = [];
   const problems: Array<Problem> = [];
   for (const catalog of catalogs) {
@@ -167,7 +271,7 @@ export function mergeCatalogs(
       continue;
     }
 
-    read.set(catalog.path, catalog.text);
+    read.set(catalog.path, catalog.content);
     const version = existing.file?.meta[SERIALIZER_HEADER];
 
     if (version !== undefined && version !== SERIALIZER_VERSION) {

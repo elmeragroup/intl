@@ -5,9 +5,13 @@ import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { CommandReport } from "./commands";
 import type { Problem } from "./problem";
+import type { TodoFields, TodoItem } from "./todo";
 
-/** A command's own fields in its `--json` document, after the envelope's: `extract` and `check`'s report. */
-type CommandFields = Omit<CommandReport, "problems">;
+/**
+ * A command's own fields in its `--json` document, after the envelope's: `extract` and `check`'s report, `todo`'s, or
+ * none (a refusal of a command that leaves its fields empty).
+ */
+type CommandFields = Omit<CommandReport, "problems"> | TodoFields | Record<string, never>;
 
 /** The version of the `--json` document's shape. */
 const SCHEMA_VERSION = 1;
@@ -38,6 +42,38 @@ function jsonProblem({
   return { code, message, fix, file, line, column, locale, key, wire };
 }
 
+// A to-do item in the plan's order, its problems as every other problem (`wire` included, so `wire` has one source).
+// A field added to `TodoItem` fails the type-check here until it is listed.
+function jsonItem({
+  wire,
+  source,
+  context,
+  translation,
+  basis,
+  problems,
+  tags,
+  sites,
+  ...unlisted
+}: TodoItem) {
+  unlisted satisfies Record<string, never>;
+
+  return {
+    wire,
+    source,
+    context,
+    translation,
+    basis,
+    problems: problems.map((problem) => jsonProblem(problem)),
+    tags,
+    sites: sites.map(({ file, line, column }) => ({ file, line, column })),
+  };
+}
+
+// The command's fields as the document carries them.
+function jsonFields(fields: CommandFields): object {
+  return "items" in fields ? { ...fields, items: fields.items.map((item) => jsonItem(item)) } : fields;
+}
+
 /**
  * A command's `--json` document: the schema version, `ok`, the problems (each keyed one with its `wire`), then the
  * command's own fields in their order, two-space indented, with a trailing newline.
@@ -52,5 +88,5 @@ export function renderJsonDocument(
   problems: ReadonlyArray<Problem>,
   fields: CommandFields
 ): string {
-  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ok, problems: problems.map((problem) => jsonProblem(problem)), ...fields }, null, 2)}\n`;
+  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ok, problems: problems.map((problem) => jsonProblem(problem)), ...jsonFields(fields) }, null, 2)}\n`;
 }

@@ -2,14 +2,15 @@ import { describe, expect } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import type * as FileSystem from "effect/FileSystem";
-import type * as Layer from "effect/Layer";
-import { rmSync } from "node:fs";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import { Buffer } from "node:buffer";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import { CatalogFiles } from "../src/catalog-files";
 import type { OneShotCommand } from "../src/command-run";
 import { oneShot } from "../src/command-run";
-import { projectServices } from "../src/project-services";
+import { NodePlatform, projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
 import type { Project } from "./project-fixture";
 import { component, it, wrapped } from "./watch-project";
@@ -21,7 +22,8 @@ type Operation = "read" | "readExisting";
 const run = (
   project: Project,
   command: OneShotCommand,
-  files: Layer.Layer<CatalogFiles, never, FileSystem.FileSystem>
+  files: Layer.Layer<CatalogFiles, never, FileSystem.FileSystem>,
+  platform = NodePlatform
 ) => {
   let output = "";
 
@@ -38,7 +40,7 @@ const run = (
           output += text;
         },
       }),
-      projectServices(files),
+      projectServices(files, platform),
     ]),
     Effect.exit,
     Effect.map((exit) => ({ exit, output }))
@@ -127,6 +129,47 @@ describe("check reads each catalog again to compile it", () => {
   );
 });
 
+// With `en` configured after `nb`, `check` compiles `en` from its own PO, `en.po`, never from the first locale's. Unit
+// under test: `oneShot("check")` on the project's services on Node, a malformed `en.po` swapped in right after the
+// rules read it. Oracle: the contract by hand: the compile reads `en.po` again, so the malformed text is a
+// CatalogInvalid naming `messages/en.po` (compiled from `nb.po`, `en` would pass).
+describe("check compiles a configured en from en.po", () => {
+  it.effect("reports a malformed en.po swapped in after its first read", ({ project }) =>
+    Effect.gen(function* () {
+      project.write(
+        "elmera-intl.json",
+        '{ "include": ["src/**/*.{ts,tsx}"], "catalogs": "messages/{locale}.po", "locales": ["nb", "en"] }'
+      );
+      yield* run(project, "extract", CatalogFiles.layer());
+      project.write(
+        "messages/nb.po",
+        project.read("messages/nb.po").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "Hei"`)
+      );
+      const en = project.path("messages/en.po");
+      let swapped = false;
+      const files = wrapped((live) => ({
+        ...live,
+        read: (path: string) =>
+          live.read(path).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (!swapped && path === en) {
+                  swapped = true;
+                  project.write("messages/en.po", `${project.read("messages/en.po")}msgid "Broken\n`);
+                }
+              })
+            )
+          ),
+      }));
+      const { exit, output } = yield* run(project, "check", files);
+
+      expect(swapped).toBe(true);
+      expect(output).toContain("messages/en.po: CatalogInvalid");
+      expect(exit).toEqual(Exit.succeed("problems"));
+    })
+  );
+});
+
 // A one-shot `extract` is the developer's own command: it writes the catalog it planned over whatever the PO holds by
 // then, a msgstr saved since its read included, where a watch's sync yields to such a save. Unit under test:
 // `oneShot("extract")`, the in-process run the hosts share, on the project's services on Node with a hook after its
@@ -154,6 +197,74 @@ describe("extract writes over a catalog saved while it runs", () => {
       expect(saved).toContain(`msgid "Hello"\nmsgstr "Hei"`);
       expect(exit).toEqual(Exit.succeed("ok"));
       expect(nb).toMatch(/msgid "Hello"\nmsgstr ""\n[\s\S]*msgid "Ready"\nmsgstr ""/u);
+    })
+  );
+});
+
+// A catalog in sync whose bytes are not all UTF-8 (a translator's Latin-1 `å`, the lone byte 0xE5) reads, decoded
+// leniently, as the text `extract` would write. Unit under test: `oneShot("extract")` on the project's services on
+// Node. Oracle: the contract by hand (a catalog that already holds its text is not written): nothing is written, and
+// the catalog keeps its bytes, the 0xE5 included, never U+FFFD in its place.
+describe("extract on a catalog in sync that is not all UTF-8", () => {
+  it.effect("leaves its bytes as they are", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      const nb = project.path("messages/nb.po");
+      const latin1 = Buffer.from(
+        readFileSync(nb, "latin1").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "P\u00E5"`),
+        "latin1"
+      );
+      writeFileSync(nb, latin1);
+      const { exit, output } = yield* run(project, "extract", CatalogFiles.layer());
+
+      expect({ exit, output, bytes: readFileSync(nb) }).toEqual({
+        exit: Exit.succeed("ok"),
+        output: "1 messages; wrote 0 file(s)\n",
+        bytes: latin1,
+      });
+    })
+  );
+});
+
+// A PO removed after the file system says it exists, before it is read: the read is the snapshot `check`, the to-do
+// list and `apply` judge (`CatalogFiles.read`). Unit under test: `oneShot("check")` on the project's services on Node, whose
+// `exists` removes nb's PO once right after answering for it. Oracle: the contract by hand: a PO gone by its read is
+// absent, as the guarded write's own read takes it, so `check` reports it missing (`CatalogMissing`) rather than
+// crashing on the read's ENOENT.
+describe("check reads a catalog removed after its existence check", () => {
+  it.effect("reports it missing", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      const nb = project.path("messages/nb.po");
+      let removed = false;
+      const platform = Layer.effect(
+        FileSystem.FileSystem,
+        FileSystem.FileSystem.useSync((live) => ({
+          ...live,
+          exists: (path: string) =>
+            live.exists(path).pipe(
+              Effect.tap((exists) =>
+                Effect.sync(() => {
+                  if (exists && !removed && path === nb) {
+                    removed = true;
+                    rmSync(nb);
+                  }
+                })
+              )
+            ),
+        }))
+      ).pipe(Layer.provideMerge(NodePlatform));
+      const { exit, output } = yield* run(project, "check", CatalogFiles.layer(), platform);
+
+      expect({
+        exit,
+        removed,
+        missing: output.includes("CatalogMissing: messages/nb.po does not exist"),
+      }).toEqual({
+        exit: Exit.succeed("problems"),
+        removed: true,
+        missing: true,
+      });
     })
   );
 });

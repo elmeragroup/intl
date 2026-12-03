@@ -23,7 +23,7 @@ import { extractMsg, extractT, literalValue, propertyKey, stringValue } from "./
 import type { Scope, ScopeTree } from "./scopes.ts";
 import { analyzeScopes, resolveName } from "./scopes.ts";
 import type { SourcePosition } from "./source-position.ts";
-import { createSourceMapper, positionAt } from "./source-position.ts";
+import { createSourceMapper, positionsIn } from "./source-position.ts";
 
 /** A message found in a source file. */
 export type ExtractedMessage = {
@@ -35,7 +35,18 @@ export type ExtractedMessage = {
   readonly context: string | undefined;
   /** What each positional tag stands for (`<x0> = <a href>`), for translators. */
   readonly tags: ReadonlyArray<string>;
+  /** Where the call or `<T>` that declares it is, in the source as written; only when extraction was asked for sites. */
+  readonly site?: SourcePosition;
 };
+
+/**
+ * What an extraction collects beyond the messages. `sites` maps each message's call back to the source, a source-map
+ * lookup per message that lint, `extract` and `check` never ask for; `todo` does, to point an agent at the code.
+ */
+export type ExtractOptions = { readonly sites: boolean };
+
+/** The extraction lint, `extract`, `check` and the hosts run: no sites. */
+export const NO_SITES: ExtractOptions = { sites: false };
 
 /** A use of the package the extractor cannot resolve. */
 export type ExtractFailure = {
@@ -92,10 +103,15 @@ const JSX_ONLY = new Set(["T", "Val", "Plural", "Select"]);
  *
  * @param filename - The file's path; its extension picks the parser (`.ts`, `.tsx`, `.js`, `.jsx`, ...).
  * @param code - The file's source text.
- * @returns The messages in source order, or the failures with their source positions.
+ * @param options - Whether each message carries its site; none by default.
+ * @returns The messages in source order (each with its site when asked), or the failures with their source positions.
  * @throws When oxc returns no source map although asked for one (a defect).
  */
-export function extractMessages(filename: string, code: string): ExtractResult {
+export function extractMessages(
+  filename: string,
+  code: string,
+  options: ExtractOptions = NO_SITES
+): ExtractResult {
   const compiled = transformSync(filename, code, {
     jsx: { runtime: "automatic" },
     typescript: {},
@@ -112,7 +128,7 @@ export function extractMessages(filename: string, code: string): ExtractResult {
         {
           _tag: "ExtractFailure",
           message: `cannot parse: ${syntaxError.message}`,
-          position: positionAt(code, offset),
+          position: positionsIn(code)(offset),
         },
       ],
     };
@@ -127,12 +143,18 @@ export function extractMessages(filename: string, code: string): ExtractResult {
   const source = parseSync(filename, code);
   const importsPackage = importsPackageIn(source.program);
   const toSource = createSourceMapper(compiled.map.mappings);
-  const sourcePosition = (offset: number) =>
-    toSource(positionAt(compiled.code, offset)) ?? { line: 1, column: 0 };
+  // The compiled code's line starts, indexed on the first lookup only: a file with no failure and no sites asks none.
+  let compiledPosition: ((offset: number) => SourcePosition) | undefined;
+  const sourcePosition = (offset: number) => {
+    compiledPosition ??= positionsIn(compiled.code);
+
+    return toSource(compiledPosition(offset)) ?? { line: 1, column: 0 };
+  };
   const extraction = new Extraction(
     { importsPackage, classicJsx: source.comments.some((comment) => CLASSIC_PRAGMA.test(comment.value)) },
     compiled.code,
-    analyzeScopes(program)
+    analyzeScopes(program),
+    options
   );
   extraction.run(program);
 
@@ -154,7 +176,15 @@ export function extractMessages(filename: string, code: string): ExtractResult {
     return { _tag: "Failed", failures };
   }
 
-  return { _tag: "Extracted", messages: extraction.messages };
+  const { messages, offsets } = extraction;
+
+  return {
+    _tag: "Extracted",
+    messages:
+      offsets === undefined
+        ? messages
+        : messages.map((message, index) => ({ ...message, site: sourcePosition(offsets[index] ?? 0) })),
+  };
 }
 
 // Whether the source imports the package, by the specifier's value (an escape spells the same module).
@@ -174,6 +204,11 @@ type PendingFailure = { readonly message: string; readonly offset: number };
 // ancestors) and collects messages and failures.
 class Extraction {
   readonly messages: Array<ExtractedMessage> = [];
+  /**
+   * When sites are asked for, the offset in the compiled code of the node each message was read at, by the message's
+   * index; undefined otherwise, so the default walk records and allocates nothing for them.
+   */
+  readonly offsets: Array<number> | undefined;
   readonly failures: Array<PendingFailure> = [];
   private readonly bindings = new Bindings();
   private readonly ancestors: Array<Node> = [];
@@ -184,7 +219,13 @@ class Extraction {
   private readonly code: string;
   private readonly tree: ScopeTree;
 
-  constructor({ importsPackage, classicJsx }: SourceFacts, code: string, tree: ScopeTree) {
+  constructor(
+    { importsPackage, classicJsx }: SourceFacts,
+    code: string,
+    tree: ScopeTree,
+    options: ExtractOptions
+  ) {
+    this.offsets = options.sites ? [] : undefined;
     this.importsPackage = importsPackage;
     this.classicJsx = classicJsx;
     this.code = code;
@@ -900,6 +941,8 @@ class Extraction {
   }
 
   private push(source: string, context: string | undefined, tags: ReadonlyArray<string>): void {
+    // Every message is read while its call (or `<T>`'s jsx call) is the node being visited.
+    this.offsets?.push(this.ancestors.at(-1)?.start ?? 0);
     this.messages.push({ key: keyOf(source, context), source, context, tags });
   }
 

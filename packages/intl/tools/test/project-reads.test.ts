@@ -9,6 +9,7 @@ import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
 
 import { nodeSyncError, platformFailed } from "../src/catalog-files";
+import type { ScanResult } from "../src/project";
 import { scanProject, SourceCaches, SourceDiscovery } from "../src/project";
 import { loadFormats } from "../src/project-formats";
 import { ProjectFormats } from "../src/project-formats-service";
@@ -559,4 +560,41 @@ test("scans a Win32 file system with Win32 paths on any host", async () => {
     unmatched: [],
     sources: [WIN32_SOURCE],
   });
+});
+
+// Unit under test: `scanProject`'s parse cache, which a runtime's scans share. Oracle: the contract by hand: a scan
+// asking for sites gets them even when an earlier scan of the same unchanged file asked for none, and a later scan
+// asking for none gets none (the cache keys on the option, as on the text); `msg(` sits at line 2, column 21 (after `export const HELLO = `, 21 characters).
+it("keys the parse cache on whether the scan asked for sites", async ({ project }) => {
+  project.write(
+    "src/example.ts",
+    `import { msg } from "@elmeragroup/intl/core";\nexport const HELLO = msg("Hello");\n`
+  );
+  const config = {
+    root: project.root,
+    include: ["src/**/*.ts"],
+    exclude: [],
+    catalogs: "messages/{locale}.po",
+    locales: ["nb"],
+    formats: undefined,
+  };
+  const sitesOf = (scanned: ScanResult) =>
+    scanned._tag === "Scanned" ? scanned.messages.map((message) => message.sites) : scanned.problems;
+  const scans = await Effect.runPromise(
+    Effect.all([
+      scanProject(config),
+      scanProject(config, { sites: true }),
+      scanProject(config, { sites: false }),
+    ]).pipe(
+      Effect.provide(
+        Layer.mergeAll(SourceDiscovery.node, SourceCaches.layer).pipe(Layer.provideMerge(NodePlatform))
+      )
+    )
+  );
+
+  expect(scans.map((scanned) => sitesOf(scanned))).toEqual([
+    [undefined],
+    [[{ file: "src/example.ts", line: 2, column: 21 }]],
+    [undefined],
+  ]);
 });

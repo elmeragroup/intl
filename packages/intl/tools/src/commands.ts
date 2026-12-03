@@ -9,6 +9,7 @@ import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 
 import { checkLocale, checkSources, compileLocale } from "./catalog-check";
 import { CatalogFiles, readCatalog, sharedCatalogProblems } from "./catalog-files";
+import { isSourceLocale } from "./catalog-plan";
 import { extractCatalogs } from "./catalog-sync";
 import type { UnreachableArm } from "./compile";
 import type { Problem } from "./problem";
@@ -112,13 +113,17 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   }
 
   // Last, on catalogs every other rule passed: the artifact the loaders build, compiled and dry-formatted with the
-  // app's formats, each PO read again as the loaders will read it. The English catalog compiles from the same msgids.
+  // app's formats, each configured PO read again from its own path, as the loaders will read it. An `en` that is not
+  // configured compiles from the first locale's PO: every PO holds the same msgids once in sync.
   const files = yield* CatalogFiles;
   const compiled: Array<Problem> = [];
   const unreachable: Array<UnreachableArm> = [];
-  for (const locale of [...config.locales, SOURCE_LOCALE]) {
-    // `en` compiles from the first locale's PO: every PO holds the same msgids once in sync.
-    const path = catalogPath(config, locale === SOURCE_LOCALE ? (config.locales[0] ?? locale) : locale);
+  const own = config.locales.map((locale) => ({ locale, from: locale }));
+  const compiles = config.locales.some(isSourceLocale)
+    ? own
+    : [...own, { locale: SOURCE_LOCALE, from: config.locales[0] ?? SOURCE_LOCALE }];
+  for (const { locale, from } of compiles) {
+    const path = catalogPath(config, from);
     const result = compileLocale(yield* files.readExisting(path), {
       file: relative(config.root, path),
       locale,

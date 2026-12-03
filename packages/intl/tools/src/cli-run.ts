@@ -1,6 +1,7 @@
 // The `elmera-intl` executable's program: the arguments parse into a command line, read once left to right by the
 // command's own parser (`COMMANDS`), a one-shot command runs through command-run.ts (which the hosts call directly), a
-// watch runs until a signal stops it, and `explain` prints a problem's page.
+// watch runs until a signal stops it, the to-do list prints translation work (from a module only the CLI loads), and
+// `explain` prints a problem's page.
 
 import * as NodeStdio from "@effect/platform-node-shared/NodeStdio";
 import * as Cause from "effect/Cause";
@@ -24,6 +25,8 @@ import { CONFIG_FILE } from "./project-config";
 import { readConfigSnapshot } from "./project-config-read";
 import type { ReporterIo } from "./reporter";
 import { Reporter } from "./reporter";
+import type { TodoRequest } from "./todo";
+import { runTodo } from "./todo";
 import type { SyncResult, WatchMode } from "./watch";
 import { hostServices, MAX_POLL_MS, MIN_POLL_MS, pollEvery } from "./watch";
 import { followConfig } from "./watch-follow";
@@ -39,6 +42,7 @@ export type CliIo = ReporterIo & CliOptions;
 
 const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl extract --watch [--poll <ms>] [--config <path to ${CONFIG_FILE}>]
+       elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl explain <problem code>`;
 
 /** Arguments the CLI refuses, with the reason it prints above the usage text. Exit code 2. */
@@ -61,6 +65,7 @@ type CommandLine =
       readonly config: string;
     }
   | { readonly _tag: "Watch"; readonly config: string; readonly mode: WatchMode }
+  | { readonly _tag: "Todo"; readonly request: TodoRequest; readonly json: boolean; readonly config: string }
   | { readonly _tag: "Explain"; readonly code: ProblemCode };
 
 const WATCH_WITHOUT_EXTRACT = "--watch goes with extract only, without --json";
@@ -157,6 +162,88 @@ function parseRun(command: OneShotCommand, rest: ReadonlyArray<string>): Command
     : { _tag: "Once", command, json, config };
 }
 
+// `--limit`'s value: digits only, at least 1 (a limit of 0 would list no work while some is left).
+function parseLimit(
+  value: string | undefined
+): { readonly _tag: "Limit"; readonly items: number } | UsageError {
+  return value !== undefined && /^\d+$/u.test(value) && Number(value) >= 1
+    ? { _tag: "Limit", items: Number(value) }
+    : refuse("--limit needs a number of items, at least 1, such as --limit 40");
+}
+
+/**
+ * `todo`'s syntax, by `extract` and `check`'s rules (each flag once, a value as the next argument, the first syntax
+ * error wins): `--json`, `--config <path>`, `--locale <locale>` and `--limit <n>`, which goes with `--locale` only. A
+ * locale is checked against the config when the command runs, not here.
+ */
+function parseTodo(rest: ReadonlyArray<string>): CommandLine | UsageError {
+  let json = false;
+  let config = CONFIG_FILE;
+  let locale: string | undefined;
+  let limit: number | undefined;
+  const given = new Set<string>();
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index] ?? "";
+    const value = rest[index + 1];
+
+    if (given.has(arg)) {
+      return refuse(`unexpected argument: ${arg}`);
+    }
+
+    given.add(arg);
+
+    switch (arg) {
+      case "--json": {
+        json = true;
+        break;
+      }
+      case "--config":
+      case "--locale": {
+        // As `--config` reads it: the next argument unless that starts with `--`.
+        if (value === undefined || value.startsWith("--")) {
+          return refuse(
+            arg === "--config" ? "--config needs a path" : "--locale needs a locale, such as --locale nb"
+          );
+        }
+
+        if (arg === "--config") {
+          config = value;
+        } else {
+          locale = value;
+        }
+
+        index += 1;
+        break;
+      }
+      case "--limit": {
+        const parsed = parseLimit(value);
+
+        if (parsed._tag === "UsageError") {
+          return parsed;
+        }
+
+        limit = parsed.items;
+        index += 1;
+        break;
+      }
+      default: {
+        return refuse(`unexpected argument: ${arg}`);
+      }
+    }
+  }
+
+  if (limit !== undefined && locale === undefined) {
+    return refuse("--limit goes with --locale only");
+  }
+
+  return {
+    _tag: "Todo",
+    request: locale === undefined ? { _tag: "Summary" } : { _tag: "Locale", locale, limit },
+    json,
+    config,
+  };
+}
+
 // Every code, for an argument that names none and is near none.
 const everyCode = () => `the codes are ${PROBLEM_CODES.join(", ")}`;
 
@@ -192,6 +279,7 @@ function parseExplain(rest: ReadonlyArray<string>): CommandLine | UsageError {
 const COMMANDS = {
   extract: (rest) => parseRun("extract", rest),
   check: (rest) => parseRun("check", rest),
+  todo: parseTodo,
   explain: parseExplain,
 } as const satisfies Record<string, (rest: ReadonlyArray<string>) => CommandLine | UsageError>;
 
@@ -234,6 +322,10 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
     }
 
     const configPath = resolve(options.cwd, line.config);
+
+    if (line._tag === "Todo") {
+      return yield* runTodo(configPath, line.request, line.json);
+    }
 
     return line._tag === "Watch"
       ? yield* watchUntilSignal(configPath, line.mode)

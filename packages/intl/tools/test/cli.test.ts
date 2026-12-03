@@ -1278,11 +1278,12 @@ describe("usage", BIN_TEST, () => {
   // Oracle: the usage text, written out by hand.
   const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to elmera-intl.json>]
        elmera-intl extract --watch [--poll <ms>] [--config <path to elmera-intl.json>]
+       elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to elmera-intl.json>]
        elmera-intl explain <problem code>
 `;
   // Oracle: every problem code, written out by hand in the registry's order.
   const CODES =
-    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExactCaseDropped, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, PluralCategoryUnreachable, PluralCountDropped, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
+    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExactCaseDropped, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, LocaleNotTranslatable, OutsideTurbopackRoots, PlaceholderMismatch, PluralCategoryUnreachable, PluralCountDropped, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
 
   it.for([
     ["an unknown command", ["translate"], "unknown command: translate"],
@@ -1370,6 +1371,32 @@ describe("usage", BIN_TEST, () => {
       ["extract", "--watch", "--poll", "5"],
       "--poll 5: the interval must be between 10 and 2147483647 milliseconds",
     ],
+    // The to-do command reads `extract` and `check`'s syntax, with `--locale` and `--limit` its own: `check` does not know them,
+    // and `--limit` (a whole number of items, at least 1) goes with `--locale`.
+    ["--locale with check", ["check", "--locale", "nb"], "unexpected argument: --locale"],
+    ["--watch with todo", ["todo", "--watch"], "unexpected argument: --watch"],
+    ["todo --locale without a locale", ["todo", "--locale"], "--locale needs a locale, such as --locale nb"],
+    [
+      "todo --locale followed by a flag",
+      ["todo", "--locale", "--json"],
+      "--locale needs a locale, such as --locale nb",
+    ],
+    ["todo --limit without --locale", ["todo", "--limit", "5"], "--limit goes with --locale only"],
+    [
+      "todo --limit 0",
+      ["todo", "--locale", "nb", "--limit", "0"],
+      "--limit needs a number of items, at least 1, such as --limit 40",
+    ],
+    [
+      "todo --limit with a fraction",
+      ["todo", "--locale", "nb", "--limit", "1.5"],
+      "--limit needs a number of items, at least 1, such as --limit 40",
+    ],
+    [
+      "a repeated todo --locale",
+      ["todo", "--locale", "nb", "--locale", "sv"],
+      "unexpected argument: --locale",
+    ],
     // `explain` takes one problem code, exactly as problems carry it, and names the codes near one it does not know.
     ["explain without a code", ["explain"], `explain needs a problem code; ${CODES}`],
     [
@@ -1380,7 +1407,7 @@ describe("usage", BIN_TEST, () => {
     [
       "explain with part of several codes",
       ["explain", "catalog"],
-      "unknown problem code: catalog; did you mean CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable?",
+      "unknown problem code: catalog; did you mean CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable?",
     ],
     // A path is no code: the page is looked up only for a code the registry holds.
     ["explain with a path", ["explain", "../../README"], `unknown problem code: ../../README; ${CODES}`],

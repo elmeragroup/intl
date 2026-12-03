@@ -2,10 +2,18 @@
 // `commands.ts`'s, so `check` judges a project the same way whatever the file system is.
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import type { Formats, ResolvedFormats } from "@elmeragroup/intl/internal/icu";
-import { hashKey, keyOf, SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
+import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogText } from "./catalog-plan";
-import { parseCatalog, RUN_EXTRACT, serializerMismatch } from "./catalog-plan";
+import {
+  catalogMissingProblem,
+  duplicateEntryProblem,
+  isSourceLocale,
+  missingMessageProblem,
+  parseCatalog,
+  RUN_EXTRACT,
+  serializerHeaderProblem,
+} from "./catalog-plan";
 import type { CompileProblem, UnreachableArm } from "./compile";
 import { compileCatalog } from "./compile";
 import { createStyleTable } from "./compile-ir";
@@ -19,7 +27,6 @@ import { unselectedArms } from "./plural-categories";
 import type { Arm, DroppedCount } from "./plural-paths";
 import { judgePluralPaths } from "./plural-paths";
 import type { PoEntry } from "./po";
-import { SERIALIZER_HEADER } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectMessage } from "./project";
 
@@ -210,8 +217,9 @@ function categoryProblems(
 }
 
 /**
- * Check one locale's catalog against the sources: it exists and parses, its serializer version matches, each source
- * message is present and translated, no entry is obsolete, and each translation passes `judgeTranslation`.
+ * Check one locale's catalog against the sources: it exists and parses, its serializer version matches, it holds each
+ * message once (`CatalogDuplicateEntry`), each source message is present, no entry is obsolete, and, in a catalog that is not the source's (`isSourceLocale`), each entry
+ * is translated and its translation passes `judgeTranslation`.
  *
  * @param catalog - The locale's PO as read.
  * @param sources - The compiled sources, from `checkSources`.
@@ -231,45 +239,33 @@ export function checkLocale(
   }
 
   if (read.file === undefined) {
-    return [
-      {
-        code: "CatalogMissing",
-        message: `${po} does not exist`,
-        fix: RUN_EXTRACT,
-        file: po,
-        locale: catalog.locale,
-      },
-    ];
+    return [catalogMissingProblem({ file: po, locale: catalog.locale })];
   }
 
   const { file } = read;
   const problems: Array<Problem> = [];
   const at = { file: po, locale: catalog.locale };
-  const version = file.meta[SERIALIZER_HEADER];
+  const header = serializerHeaderProblem(file, at);
 
-  if (version !== SERIALIZER_VERSION) {
-    problems.push(
-      version === undefined
-        ? {
-            code: "SerializerMismatch",
-            message: `catalog has no ${SERIALIZER_HEADER} header`,
-            fix: RUN_EXTRACT,
-            ...at,
-          }
-        : serializerMismatch(version, at)
-    );
+  if (header !== undefined) {
+    problems.push(header);
   }
 
-  const entries = new Map(file.entries.map((entry) => [keyOf(entry.source, entry.context), entry]));
+  // Every entry, before the map below keeps one per key: a message held twice is the catalog's own problem.
+  const entries = new Map<string, PoEntry>();
+  for (const entry of file.entries) {
+    const key = keyOf(entry.source, entry.context);
+
+    if (entries.has(key)) {
+      problems.push(duplicateEntryProblem(key, at));
+    }
+
+    entries.set(key, entry);
+  }
+
   for (const { message } of sources) {
     if (!entries.has(message.key)) {
-      problems.push({
-        code: "CatalogOutOfSync",
-        message: "message missing from the catalog",
-        fix: RUN_EXTRACT,
-        ...at,
-        key: message.key,
-      });
+      problems.push(missingMessageProblem(message.key, at));
     }
   }
 
@@ -288,7 +284,10 @@ export function checkLocale(
       continue;
     }
 
-    problems.push(...judgeTranslation(entry, key, source, { ...at, formats }).problems);
+    // The source catalog's msgstrs are never rendered: no translation in it to judge.
+    if (!isSourceLocale(catalog.locale)) {
+      problems.push(...judgeTranslation(entry, key, source, { ...at, formats }).problems);
+    }
   }
 
   return problems;

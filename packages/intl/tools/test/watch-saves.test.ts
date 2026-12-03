@@ -264,9 +264,11 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
 
             return text;
           },
-          write: (path, text) => {
-            NODE_CATALOG_FILES.write(path, text);
+          write: (path, text, holds) => {
+            const outcome = NODE_CATALOG_FILES.write(path, text, holds);
             nbWritten ||= path === nb && text.includes(`msgid "Ready"`);
+
+            return outcome;
           },
         });
         yield* startWatch(project, { files });

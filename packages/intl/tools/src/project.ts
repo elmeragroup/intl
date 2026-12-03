@@ -13,18 +13,24 @@ import { isAbsolute, matchesGlob, relative, sep } from "node:path";
 import type { ProjectIoFailed } from "./catalog-files";
 import { ioEdge, platformFailed, readText } from "./catalog-files";
 import { isCatalogTemp } from "./catalog-write";
-import { extractMessages } from "./extract";
+import type { ExtractOptions } from "./extract";
+import { extractMessages, NO_SITES } from "./extract";
 import type { Problem } from "./problem";
 import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE } from "./project-config";
 
 /**
- * Extraction results by project-relative path, each with its source's content hash, so a rescan parses only changed
- * files. `scanProject` drops entries for files no longer scanned.
+ * Extraction results by project-relative path, each with its source's content hash and the options it was extracted
+ * with, so a rescan parses only changed files, and a scan asking for sites never reads a result made without them (nor
+ * one without sites a result with them). `scanProject` drops entries for files no longer scanned.
  */
 export type ParseCache = Map<
   string,
-  { readonly hash: string; readonly result: ReturnType<typeof extractMessages> }
+  {
+    readonly hash: string;
+    readonly options: ExtractOptions;
+    readonly result: ReturnType<typeof extractMessages>;
+  }
 >;
 
 /**
@@ -100,6 +106,12 @@ export class SourceDiscovery
   });
 }
 
+/** Where a message is declared: a file relative to the root, `/`-separated, a 1-based line and a 0-based column. */
+export type MessageSite = { readonly file: string; readonly line: number; readonly column: number };
+
+/** The most sites a scan keeps per message: enough to find it in code, without listing every use. */
+const MAX_SITES = 2;
+
 /** A message and every file that uses it. */
 export type ProjectMessage = {
   readonly key: string;
@@ -107,6 +119,8 @@ export type ProjectMessage = {
   readonly context: string | undefined;
   readonly references: ReadonlyArray<string>;
   readonly comments: ReadonlyArray<string>;
+  /** Its first sites in scan order (files sorted, then source order), at most two; only when the scan asked for them. */
+  readonly sites?: ReadonlyArray<MessageSite>;
 };
 
 /**
@@ -200,10 +214,15 @@ function isErrno(cause: unknown, code: string): boolean {
  * Extract every message of the project's sources, reusing the runtime's parse cache for the project.
  *
  * @param config - The project config.
+ * @param options - Whether each message carries its first sites (`todo`); none by default, so the other commands and
+ *   the hosts pay nothing for them.
  * @returns The messages by key (in first-seen order) and the include patterns that match no file, or every
  *   extraction problem, with the source files read; fails with `ProjectIoFailed` on I/O the scan does not classify.
  */
-export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(function* (config: ProjectConfig) {
+export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(function* (
+  config: ProjectConfig,
+  options: ExtractOptions = NO_SITES
+) {
   const files = yield* FileSystem.FileSystem;
   const discovery = yield* SourceDiscovery;
   const paths = yield* Path.Path;
@@ -245,7 +264,14 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
   const problems: Array<Problem> = [];
   const byKey = new Map<
     string,
-    { source: string; context: string | undefined; references: Set<string>; comments: Set<string> }
+    {
+      source: string;
+      context: string | undefined;
+      references: Set<string>;
+      comments: Set<string>;
+      /** Its first sites; undefined unless the scan asked for them, so the default scan allocates none. */
+      sites: Array<MessageSite> | undefined;
+    }
   >();
   const scannedPaths = new Set<string>();
   const read: Array<string> = [];
@@ -253,10 +279,11 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
     // The catalogs' reference, spelled as it always was: `/` for every backslash, on any host.
     const absolute = paths.join(config.root, file);
     read.push(absolute);
-    const path = paths.relative(config.root, absolute).split("\\").join("/");
+    const relativePath = paths.relative(config.root, absolute);
+    const path = relativePath.split("\\").join("/");
     scannedPaths.add(path);
     const text = yield* readText(files, absolute).pipe(Effect.mapError(platformFailed("scan")));
-    const result = cachedExtract(cache, path, text);
+    const result = cachedExtract(cache, path, text, options);
 
     if (result._tag === "Failed") {
       problems.push(
@@ -288,8 +315,16 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
         context: message.context,
         references: new Set<string>(),
         comments: new Set<string>(),
+        sites: options.sites ? [] : undefined,
       };
       entry.references.add(path);
+
+      if (message.site !== undefined && entry.sites !== undefined && entry.sites.length < MAX_SITES) {
+        // The file as the host names it, `/`-separated as the membership check spells it: a POSIX name may hold a
+        // backslash, which the PO reference turns into a separator.
+        entry.sites.push({ file: relativePath.split(paths.sep).join("/"), ...message.site });
+      }
+
       message.tags.forEach((tag) => entry.comments.add(tag));
       byKey.set(message.key, entry);
     }
@@ -305,27 +340,36 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
     return { _tag: "Failed", problems: [...unmatched, ...problems], sources: read } satisfies ScanResult;
   }
 
-  const messages = [...byKey].map(([key, entry]) => ({
-    key,
-    source: entry.source,
-    context: entry.context,
-    references: [...entry.references].toSorted(),
-    comments: [...entry.comments].toSorted(),
-  }));
+  const messages = [...byKey].map(([key, entry]): ProjectMessage => {
+    const message = {
+      key,
+      source: entry.source,
+      context: entry.context,
+      references: [...entry.references].toSorted(),
+      comments: [...entry.comments].toSorted(),
+    };
+
+    return entry.sites === undefined ? message : { ...message, sites: entry.sites };
+  });
 
   return { _tag: "Scanned", messages, unmatched, sources: read } satisfies ScanResult;
 });
 
-function cachedExtract(cache: ParseCache, path: string, text: string): ReturnType<typeof extractMessages> {
+function cachedExtract(
+  cache: ParseCache,
+  path: string,
+  text: string,
+  options: ExtractOptions
+): ReturnType<typeof extractMessages> {
   const hash = createHash("sha1").update(text).digest("base64");
   const hit = cache.get(path);
 
-  if (hit?.hash === hash) {
+  if (hit?.hash === hash && hit.options.sites === options.sites) {
     return hit.result;
   }
 
-  const result = extractMessages(path, text);
-  cache.set(path, { hash, result });
+  const result = extractMessages(path, text, options);
+  cache.set(path, { hash, options, result });
 
   return result;
 }

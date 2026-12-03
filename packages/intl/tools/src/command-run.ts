@@ -31,9 +31,20 @@ export class ProblemsFound
 /** A one-shot command. */
 export type OneShotCommand = "extract" | "check";
 
-// The command's report, with the source files a check read (none for an extract: no host watches what it read). I/O
-// the commands do not classify is the crash it was: the error Node raised is the defect, so it prints with its own
-// stack and a host that rejects on a crash rejects with it.
+/**
+ * I/O the commands do not classify (`ProjectIoFailed`) as the crash it was: the error Node raised is the defect, so it
+ * prints with its own stack, exits 2, and a host that rejects on a crash rejects with it.
+ *
+ * @param self - A command's run.
+ * @returns The run, its unclassified I/O a defect.
+ */
+export const dieOnUnclassifiedIo = <A, R>(
+  self: Effect.Effect<A, ProjectIoFailed, R>
+): Effect.Effect<A, never, R> =>
+  self.pipe(Effect.catchTag("ProjectIoFailed", (failure) => Effect.die(failure.cause)));
+
+// The command's report, with the source files a check read (none for an extract: no host watches what it read), its
+// unclassified I/O a crash (`dieOnUnclassifiedIo`).
 const commandReport = /* @__PURE__ */ Effect.fn("elmera-intl.report")(function* (
   command: OneShotCommand,
   configPath: string
@@ -52,7 +63,7 @@ const commandReport = /* @__PURE__ */ Effect.fn("elmera-intl.report")(function* 
       ? runExtract(loaded.config).pipe(Effect.map((report) => ({ report, sources: [] })))
       : runCheck(loaded.config);
 
-  return yield* run.pipe(Effect.catchTag("ProjectIoFailed", (failure) => Effect.die(failure.cause)));
+  return yield* dieOnUnclassifiedIo(run);
 });
 
 /**
