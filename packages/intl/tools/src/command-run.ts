@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import type { ProjectIoFailed } from "./catalog-files";
 import type { CheckRun, CommandReport } from "./commands";
 import { runCheck, runExtract } from "./commands";
+import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
 import { describeProblem } from "./problem";
 import { readConfig } from "./project-config-read";
@@ -110,8 +111,8 @@ const printedRun = /* @__PURE__ */ Effect.fn("elmera-intl.printed")(function* (
   return { problems: report.problems.length, sources };
 });
 
-function renderJsonReport(report: CommandReport): string {
-  return `${JSON.stringify({ ok: report.problems.length === 0, ...report }, null, 2)}\n`;
+function renderJsonReport({ problems, ...fields }: CommandReport): string {
+  return renderJsonDocument(problems.length === 0, problems, fields);
 }
 
 /**

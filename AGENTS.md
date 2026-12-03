@@ -17,6 +17,8 @@ behavior.
     CLI, PO catalogs and their compiler and loaders, the Vite and Next build plugins, the
     `elmera-intl/extractable` lint rule and the Vitest catalog check (`/vite`, `/next/plugin`, `/compile`,
     `/po`, `/oxlint`, `/vitest` and the bin). Built to `dist/tools` for Node, with `effect` bundled.
+  - `docs/problems` holds one page per problem code (`ProblemCode` in `tools/src/problem.ts`), shipped through
+    `files` and printed by `elmera-intl explain <code>`.
 - `packages/intl-e2e` holds the Next.js and TanStack Start fixture apps and their Playwright gates.
   Private; nothing depends on it, so its framework dependencies stay out of consumers' installs.
 - `apps/next-example` (Next.js App Router) and `apps/start-example` (TanStack Start) are the example

@@ -14,6 +14,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -134,6 +135,7 @@ async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
 }
 
 type CheckReport = {
+  readonly schemaVersion: number;
   readonly ok: boolean;
   readonly problems: ReadonlyArray<{
     readonly code: string;
@@ -260,9 +262,16 @@ msgstr ""
     project.write(nb, `msgid "Broken\n`);
     block(project);
     const { code, stdout } = await cli(project, "extract", "--json");
+    const report = readReport(stdout);
 
-    expect({ code, problems: readReport(stdout).problems.map(({ code: problem }) => problem) }).toEqual({
+    // A refusal is the same envelope, its schema version included.
+    expect({
+      code,
+      schemaVersion: report.schemaVersion,
+      problems: report.problems.map(({ code: problem }) => problem),
+    }).toEqual({
       code: 1,
+      schemaVersion: 1,
       problems: ["CatalogUnreadable"],
     });
     expect(project.read(nb)).toBe(`msgid "Broken\n`);
@@ -948,24 +957,52 @@ describe("check", () => {
     expect([code, report.ok]).toEqual([0, true]);
   });
 
-  // Oracle: the report tooling parses, written out by hand: two-space indentation, keys in the order ok, problems,
-  // messages, written, unreachable, and a trailing newline.
+  // Oracle: the report tooling parses, written out by hand: two-space indentation, keys in the order schemaVersion, ok,
+  // problems, messages, written, unreachable, and a trailing newline. Each keyed problem's `wire` is its key's wire key
+  // as a reference cyrb53 computes it (bryc's published function, reduced mod 36^7 to seven base-36 digits as
+  // `hashKey`'s documentation states), run apart from this package.
   it("writes only the JSON report to stdout", BIN_TEST, async ({ project }) => {
     await cli(project, "extract");
-    const untranslated = (key: string) => `    {
+    const untranslated = (key: string, wire: string) => `    {
       "code": "TranslationMissing",
       "message": "untranslated",
       "fix": "translate it in messages/nb.po, then run \`elmera-intl extract\`",
       "file": "messages/nb.po",
       "locale": "nb",
-      "key": ${key}
+      "key": ${key},
+      "wire": "${wire}"
     }`;
     const { code, stdout, stderr } = bin(project, "check", "--json");
     expect([code, stderr]).toEqual([1, ""]);
     expect(stdout).toBe(`{
+  "schemaVersion": 1,
   "ok": false,
   "problems": [
-${[untranslated('"Hello {name}, read the <x0>terms</x0>."'), untranslated('"status\\u0004Open"'), untranslated('"Order {id}"')].join(",\n")}
+${[untranslated('"Hello {name}, read the <x0>terms</x0>."', "ly2632c"), untranslated('"status\\u0004Open"', "z7q0321"), untranslated('"Order {id}"', "0yj642b")].join(",\n")}
+  ],
+  "messages": 3,
+  "written": [],
+  "unreachable": []
+}
+`);
+  });
+
+  // Unit under test: `check --json` on a project that was never extracted. Oracle: the document written out by hand: a
+  // file-level problem carries no key, so no `wire`.
+  it("reports a file-level problem without a wire key", async ({ project }) => {
+    const { code, stdout } = await cli(project, "check", "--json");
+    expect(code).toBe(1);
+    expect(stdout).toBe(`{
+  "schemaVersion": 1,
+  "ok": false,
+  "problems": [
+    {
+      "code": "CatalogMissing",
+      "message": "messages/nb.po does not exist",
+      "fix": "run \`elmera-intl extract\`",
+      "file": "messages/nb.po",
+      "locale": "nb"
+    }
   ],
   "messages": 3,
   "written": [],
@@ -979,7 +1016,11 @@ describe("usage", BIN_TEST, () => {
   // Oracle: the usage text, written out by hand.
   const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to elmera-intl.json>]
        elmera-intl extract --watch [--poll <ms>] [--config <path to elmera-intl.json>]
+       elmera-intl explain <problem code>
 `;
+  // Oracle: every problem code, written out by hand in the registry's order.
+  const CODES =
+    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
 
   it.for([
     ["an unknown command", ["translate"], "unknown command: translate"],
@@ -1067,6 +1108,26 @@ describe("usage", BIN_TEST, () => {
       ["extract", "--watch", "--poll", "5"],
       "--poll 5: the interval must be between 10 and 2147483647 milliseconds",
     ],
+    // `explain` takes one problem code, exactly as problems carry it, and names the codes near one it does not know.
+    ["explain without a code", ["explain"], `explain needs a problem code; ${CODES}`],
+    [
+      "explain with a misspelled code",
+      ["explain", "TranslationMising"],
+      "unknown problem code: TranslationMising; did you mean TranslationMissing?",
+    ],
+    [
+      "explain with part of several codes",
+      ["explain", "catalog"],
+      "unknown problem code: catalog; did you mean CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogUnreadable?",
+    ],
+    // A path is no code: the page is looked up only for a code the registry holds.
+    ["explain with a path", ["explain", "../../README"], `unknown problem code: ../../README; ${CODES}`],
+    ["explain with a flag", ["explain", "TranslationMissing", "--json"], "unexpected argument: --json"],
+    [
+      "explain with two codes",
+      ["explain", "TranslationMissing", "TagMismatch"],
+      "unexpected argument: TagMismatch",
+    ],
   ] as const)("exits 2 with usage on %s", ([_label, args, reason], { project }) => {
     const { code, stdout, stderr } = bin(project, ...args);
     expect([code, stdout]).toEqual([2, ""]);
@@ -1147,6 +1208,26 @@ describe("usage", BIN_TEST, () => {
       expect(stderr).toContain(`glob ${reported} reaches outside the project root`);
     }
   );
+});
+
+// Unit under test: `elmera-intl explain`. Oracle: the committed page, docs/problems/<code>.md, printed byte for byte on
+// stdout, from the sources (in-process) and from the build (the executable).
+describe("explain", BIN_TEST, () => {
+  const page = (code: string) =>
+    readFileSync(fileURLToPath(new URL(`../../docs/problems/${code}.md`, import.meta.url)), "utf8");
+
+  it("prints a problem's page from the sources", async ({ project }) => {
+    const run = await cli(project, "explain", "TranslationMissing");
+    expect(run).toEqual({ code: 0, stdout: page("TranslationMissing"), stderr: "" });
+  });
+
+  it("prints a problem's page from the build", ({ project }) => {
+    expect(bin(project, "explain", "CatalogOutOfSync")).toEqual({
+      code: 0,
+      stdout: page("CatalogOutOfSync"),
+      stderr: "",
+    });
+  });
 });
 
 describe("bin", BIN_TEST, () => {
