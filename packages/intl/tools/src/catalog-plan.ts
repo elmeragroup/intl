@@ -50,7 +50,7 @@ export type CatalogText = {
 
 /**
  * The problem with an entry a catalog holds a second time (the same msgid and msgctxt), as `check` and the `todo`/`apply`
- * preflight report it: the catalog's tools read only one of the two.
+ * preflight report it: `extract` keeps only the last of them, and the compiler rejects the catalog.
  *
  * @param key - The message's key.
  * @param at - The catalog as problems show it, and its locale.

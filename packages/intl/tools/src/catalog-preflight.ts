@@ -75,8 +75,9 @@ export function untranslatableLocale(config: ProjectConfig, locale: string): Pro
 }
 
 /**
- * The problems with a parsed catalog's entries: an entry held twice (the catalog's tools, and `check`, would read only
- * one of them), and two entries sharing a wire key (the compiled catalog would render one's text for the other).
+ * The problems with a parsed catalog's entries: an entry held twice (`extract` would keep only the last of them, and the
+ * compiler rejects the catalog), and two entries sharing a wire key (the compiled catalog would render one's text for
+ * the other).
  *
  * @param entries - The catalog's entries in file order.
  * @param at - The catalog as problems show it, and its locale.

@@ -8,7 +8,7 @@ Two entries share a msgid and a msgctxt (none, or the same one), so they are one
 
 ## Why it fails
 
-Each tool reads such a catalog its own way: `extract` and the compiler keep one of the entries and drop the other, a PO editor may show both, and a translation in the dropped entry is lost on the next `extract`. Work handed out against one of the entries could be written to the other.
+Each tool reads such a catalog its own way: `extract` keeps the last of the entries and drops the others, so a translation in a dropped entry is lost on the next `extract`; the compiler, and with it the build plugins and the loaders, rejects the catalog, since both entries claim the one wire key; a PO editor may show both. Work handed out against one of the entries could be written to the other.
 
 ## Fix
 
