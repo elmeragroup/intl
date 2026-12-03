@@ -27,6 +27,9 @@ export type SlotsOrError = ReturnType<typeof messageSlots>;
 /** A scanned message with its source compiled once; every locale compares its translations against these slots. */
 export type CompiledSource = { readonly message: ProjectMessage; readonly slots: SlotsOrError };
 
+/** Where a judged translation's problems name its catalog, and the formats the judge dry-formats it with. */
+export type JudgeAt = { readonly file: string; readonly locale: string; readonly formats: ResolvedFormats };
+
 /** What judging one translation found. */
 export type JudgedTranslation = {
   readonly problems: ReadonlyArray<Problem>;
@@ -316,7 +319,7 @@ export function judgeTranslation(
   entry: PoEntry,
   key: string,
   source: SlotsOrError,
-  at: { readonly file: string; readonly locale: string; readonly formats: ResolvedFormats }
+  at: JudgeAt
 ): JudgedTranslation {
   const where = { file: at.file, locale: at.locale, key };
 
