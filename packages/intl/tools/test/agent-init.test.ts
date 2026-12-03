@@ -2,13 +2,14 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import { existsSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
+import { existsSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import type { CatalogFileSystem } from "../src/catalog-files";
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
+import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
 import { CliPlatform, cliProgram, exitCodeOf } from "../src/cli-run";
 import { projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
@@ -57,7 +58,11 @@ async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
 }
 
 // `cli`, its guarded writes run through `files`.
-async function cliWith(project: Project, files: CatalogFileSystem, args: ReadonlyArray<string>): Promise<CliRun> {
+async function cliWith(
+  project: Project,
+  files: CatalogFileSystem,
+  args: ReadonlyArray<string>
+): Promise<CliRun> {
   let stdout = "";
   let stderr = "";
   const io = Reporter.layer({
@@ -256,7 +261,10 @@ describe("init --agent", () => {
 
   // Marker lines indented or with trailing spaces still stand alone, and the block replaces the span between them.
   it("reads an indented marker line as a marker", async ({ project }) => {
-    project.write("AGENTS.md", "# Project\n  <!-- elmera-intl:start -->  \nOld.\n\t<!-- elmera-intl:end -->\nAfter.\n");
+    project.write(
+      "AGENTS.md",
+      "# Project\n  <!-- elmera-intl:start -->  \nOld.\n\t<!-- elmera-intl:end -->\nAfter.\n"
+    );
     expect((await cli(project, "init", "--agent")).code).toBe(0);
     expect(project.read("AGENTS.md")).toBe(`# Project\n  ${LF_BLOCK}\nAfter.\n`);
   });
@@ -266,19 +274,24 @@ describe("init --agent", () => {
   it.for([
     ["Latin-1 `På plass`", "# P\u00E5 plass\n"],
     ["Windows-1252 `Café`", "# Caf\u00E9\n"],
-  ] as const)("refuses a %s file as AgentsBlockInvalid, its bytes untouched", async ([, text], { project }) => {
-    const bytes = Uint8Array.from(text, (character) => character.codePointAt(0) ?? 0);
-    writeFileSync(project.path("AGENTS.md"), bytes);
-    const run = await cli(project, "init", "--agent", "--json");
+  ] as const)(
+    "refuses a %s file as AgentsBlockInvalid, its bytes untouched",
+    async ([, text], { project }) => {
+      const bytes = Uint8Array.from(text, (character) => character.codePointAt(0) ?? 0);
+      writeFileSync(project.path("AGENTS.md"), bytes);
+      const run = await cli(project, "init", "--agent", "--json");
 
-    expect([run.code, run.stderr]).toEqual([1, ""]);
-    expect(JSON.parse(run.stdout)).toEqual({
-      schemaVersion: 1,
-      ok: false,
-      problems: [{ code: "AgentsBlockInvalid", message: "AGENTS.md is not UTF-8 text", fix: FIX, file: "AGENTS.md" }],
-    });
-    expect(new Uint8Array(readFileSync(project.path("AGENTS.md")))).toStrictEqual(bytes);
-  });
+      expect([run.code, run.stderr]).toEqual([1, ""]);
+      expect(JSON.parse(run.stdout)).toEqual({
+        schemaVersion: 1,
+        ok: false,
+        problems: [
+          { code: "AgentsBlockInvalid", message: "AGENTS.md is not UTF-8 text", fix: FIX, file: "AGENTS.md" },
+        ],
+      });
+      expect(new Uint8Array(readFileSync(project.path("AGENTS.md")))).toStrictEqual(bytes);
+    }
+  );
 
   // A byte order mark stays the file's first bytes, on an append, a replacement, and a rerun that writes nothing.
   it.for([
@@ -291,7 +304,9 @@ describe("init --agent", () => {
   ] as const)("keeps a byte order mark in a file the block is %s", async ([, before, after], { project }) => {
     project.write("AGENTS.md", before);
     expect((await cli(project, "init", "--agent")).code).toBe(0);
-    expect(readFileSync(project.path("AGENTS.md")).subarray(0, 3)).toStrictEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+    expect(readFileSync(project.path("AGENTS.md")).subarray(0, 3)).toStrictEqual(
+      Buffer.from([0xef, 0xbb, 0xbf])
+    );
     expect(project.read("AGENTS.md")).toBe(after);
 
     expect((await cli(project, "init", "--agent", "--json")).stdout).toBe(
@@ -319,6 +334,65 @@ describe("init --agent", () => {
 
     expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
     expect(project.read("AGENTS.md")).toBe(`# Project\n\nSaved meanwhile.\n\n${LF_BLOCK}\n`);
+  });
+
+  // A save landing after the write's temporary file is flushed, before its rename, through Node's own write operations:
+  // the check asked last sees it, so nothing is renamed over it; the run plans again from the saved text and writes the
+  // block into it, so the save survives.
+  it("plans again from a save made while its write flushed", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\n");
+    let saves = 0;
+    const ops = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd: number) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+
+        if (saves === 0) {
+          saves += 1;
+          writeFileSync(project.path("AGENTS.md"), "# Project\n\nSaved meanwhile.\n");
+        }
+      },
+    };
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, holds) => writeCatalogFile(ops, path, text, holds),
+    };
+    const run = await cliWith(project, files, ["init", "--agent", "--json"]);
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+    expect(saves).toBe(1);
+    expect(project.read("AGENTS.md")).toBe(`# Project\n\nSaved meanwhile.\n\n${LF_BLOCK}\n`);
+  });
+
+  // A save that changes only bytes the lenient decoding reads alike: a literal U+FFFD (EF BF BD) becomes a
+  // Windows-1252 `é` (E9) before the guarded read. Only a byte comparison sees it; the run plans again from the saved
+  // bytes, which are not UTF-8, so it refuses them, the save untouched.
+  it("takes a save of bytes that decode alike for a change", async ({ project }) => {
+    project.write("AGENTS.md", "# Caf\uFFFD\n");
+    const saved = Uint8Array.from([0x23, 0x20, 0x43, 0x61, 0x66, 0xe9, 0x0a]);
+    let saves = 0;
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      read: (path) => {
+        if (saves === 0) {
+          saves += 1;
+          writeFileSync(path, saved);
+        }
+
+        return NODE_CATALOG_FILES.read(path);
+      },
+    };
+    const run = await cliWith(project, files, ["init", "--agent", "--json"]);
+
+    expect([run.code, run.stderr]).toEqual([1, ""]);
+    expect(JSON.parse(run.stdout)).toEqual({
+      schemaVersion: 1,
+      ok: false,
+      problems: [
+        { code: "AgentsBlockInvalid", message: "AGENTS.md is not UTF-8 text", fix: FIX, file: "AGENTS.md" },
+      ],
+    });
+    expect(new Uint8Array(readFileSync(project.path("AGENTS.md")))).toStrictEqual(saved);
   });
 
   // A save before each write: nothing is written over it, and the run fails as a crash (exit 2), telling the user to

@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { join } from "node:path";
 
-import { CatalogFiles, decodeUtf8, platformFailed } from "./catalog-files";
+import { CatalogFiles, decodeUtf8, platformFailed, sameBytes } from "./catalog-files";
 import { refuseCommand } from "./command-run";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
@@ -106,7 +106,11 @@ function planBlock(existing: string | undefined): BlockPlan {
   if (start === undefined && end === undefined) {
     // After a blank line: as many line breaks as the file's end lacks for one.
     const separator =
-      existing === "" || existing.endsWith(`${eol}${eol}`) ? "" : existing.endsWith(eol) ? eol : `${eol}${eol}`;
+      existing === "" || existing.endsWith(`${eol}${eol}`)
+        ? ""
+        : existing.endsWith(eol)
+          ? eol
+          : `${eol}${eol}`;
     text = `${existing}${separator}${block}${eol}`;
   } else if (starts.length === 1 && ends.length === 1 && start !== undefined && end !== undefined) {
     if (end < start) {
@@ -141,13 +145,11 @@ const readAgentsFile = /* @__PURE__ */ Effect.fnUntraced(function* (path: string
 
   const text = decodeUtf8(bytes);
 
-  return text === undefined ? ({ _tag: "NotUtf8" } as const) : ({ _tag: "Text", text } as const);
+  return text === undefined ? ({ _tag: "NotUtf8" } as const) : ({ _tag: "Text", text, bytes } as const);
 });
 
 /** One try: the file read, planned and written while it still holds what was read, or the file changed meanwhile. */
-type Attempt =
-  | { readonly _tag: "Done"; readonly report: InitReport }
-  | { readonly _tag: "Changed" };
+type Attempt = { readonly _tag: "Done"; readonly report: InitReport } | { readonly _tag: "Changed" };
 
 const refusal = (reason: string): InitReport => ({
   _tag: "Refused",
@@ -164,8 +166,9 @@ const refusal = (reason: string): InitReport => ({
 // Read the file, plan its text and, unless unchanged, write it through the catalogs' guarded writer
 // (`CatalogFiles.write`): atomically, so an interrupted run leaves the old file or the new one, a symlinked file stays
 // a link, the file keeps its mode, and a read-only one fails with `EACCES`, a crash as every I/O the commands do not
-// classify. The writer reads the file again in the same synchronous call as the write, and writes only while it holds
-// the text the plan was made from, so an editor's save since is never written over.
+// classify. The writer reads the file again in the same synchronous call as the write, and once more right before its
+// rename, and writes only while it holds the bytes the plan was made from, so an editor's save since is never written
+// over, not even one of bytes that decode alike.
 const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
   const read = yield* readAgentsFile(path);
 
@@ -173,24 +176,27 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
     return { _tag: "Done", report: refusal("is not UTF-8 text") } satisfies Attempt;
   }
 
-  const snapshot = read._tag === "Text" ? read.text : undefined;
-  const plan = planBlock(snapshot);
+  const plan = planBlock(read._tag === "Text" ? read.text : undefined);
 
   if (plan._tag === "Invalid") {
     return { _tag: "Done", report: refusal(plan.reason) } satisfies Attempt;
   }
 
-  const done = { _tag: "Done", report: { _tag: "Done", fields: { file: path, action: plan.action } } } as const;
+  const done = {
+    _tag: "Done",
+    report: { _tag: "Done", fields: { file: path, action: plan.action } },
+  } as const;
 
   if (plan.action === "unchanged") {
     return done satisfies Attempt;
   }
 
   const files = yield* CatalogFiles;
+  const snapshot = read._tag === "Text" ? read.bytes : undefined;
   const outcome = yield* files.write({
     path,
     text: plan.text,
-    guard: { _tag: "IfHolds", holds: (current) => current === snapshot },
+    guard: { _tag: "IfHolds", holds: (current) => sameBytes(current, snapshot) },
     others: [],
   });
 
