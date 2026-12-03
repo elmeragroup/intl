@@ -5,7 +5,6 @@ import { existsSync, linkSync, mkdirSync, readdirSync, symlinkSync } from "node:
 import { relative } from "node:path";
 
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
-import { formatPo } from "../src/po";
 import type { SyncResult, WatchMode } from "../src/watch";
 import type { Project } from "./project-fixture";
 import {
@@ -400,29 +399,36 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
   // A write to a catalog absent at the read can make another catalog's link reach a third's file: here da's write
   // creates `messages/da`, so `sv/catalog.po -> ../da/../nb/catalog.po`, which named no file at the read, now names
   // nb's catalog. Each write checks the file it lands on against the other catalogs', so da is written and sv's write
-  // is refused, naming nb. Oracle: the contract by hand: one failed sync naming sv and nb; da's catalog exists; nb's
-  // catalog still holds what the test put there.
+  // is refused, naming nb. A failed sync leaves no record, so da's write is a change: the next sync's check before any
+  // write finds nb's catalog is sv's file, and refuses it the other way round. Oracle: the contract by hand: those two
+  // failed syncs and no more; da's catalog names da; nb's holds the text the test wrote.
   it.effect(
     "refuses a write a link an earlier write made reachable lands on another catalog through",
     ({ project }) =>
       Effect.gen(function* () {
+        const nb = 'msgid ""\nmsgstr ""\n"Language: nb\\n"\n';
         project.write("src/page.tsx", `export const page = "no message";\n`);
-        project.write("messages/nb/catalog.po", formatPo("da", []));
+        project.write("messages/nb/catalog.po", nb);
         mkdirSync(project.path("messages/sv"));
         symlinkSync("../da/../nb/catalog.po", project.path("messages/sv/catalog.po"));
         configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv", "nb"] });
         const reports = recorded(project);
         yield* startWatch(project, { report: reports.report });
+        for (let debounce = 0; debounce < 5; debounce += 1) {
+          yield* TestClock.adjust("1 second");
+        }
 
         expect({
-          first: reports.lines[0],
-          da: project.read("messages/da/catalog.po"),
+          lines: reports.lines,
+          da: project.read("messages/da/catalog.po").includes(String.raw`"Language: da\n"`),
           nb: project.read("messages/nb/catalog.po"),
         }).toEqual({
-          first:
+          lines: [
             "failed: CatalogShared sv sv's catalog is the same file as nb's (messages/nb/catalog.po), so each locale's write would replace the other's",
-          da: formatPo("da", []),
-          nb: formatPo("da", []),
+            "failed: CatalogShared nb nb's catalog is the same file as sv's (messages/sv/catalog.po), so each locale's write would replace the other's",
+          ],
+          da: true,
+          nb,
         });
       })
   );
@@ -430,8 +436,9 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
   // A link through which a directory da's own write makes lets da's path and sv's reach one missing file:
   // `sv/catalog.po -> ../da/../da/catalog.po` names no file while `messages/da` is absent, and da's own catalog once
   // it exists. da's write checks before it makes the directory (no match), makes it, checks again and finds sv's
-  // catalog, so it writes no catalog. Oracle: the contract by hand: one failed sync naming da and sv; `messages/da/`
-  // exists, empty.
+  // catalog, so it writes no catalog. A directory is no source and no catalog, so it starts no sync: the refusal stands
+  // until the next change. Oracle: the contract by hand: that one failed sync and no more; `messages/da/` exists,
+  // empty.
   it.effect("refuses a write whose own directory makes another catalog's link reach it", ({ project }) =>
     Effect.gen(function* () {
       project.write("src/page.tsx", `export const page = "no message";\n`);
@@ -440,10 +447,14 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
       configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv"] });
       const reports = recorded(project);
       yield* startWatch(project, { report: reports.report });
+      for (let debounce = 0; debounce < 5; debounce += 1) {
+        yield* TestClock.adjust("1 second");
+      }
 
-      expect({ first: reports.lines[0], da: readdirSync(project.path("messages/da")) }).toEqual({
-        first:
+      expect({ lines: reports.lines, da: readdirSync(project.path("messages/da")) }).toEqual({
+        lines: [
           "failed: CatalogShared da da's catalog is the same file as sv's (messages/sv/catalog.po), so each locale's write would replace the other's",
+        ],
         da: [],
       });
     })

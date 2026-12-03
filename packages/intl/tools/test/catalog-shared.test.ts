@@ -7,7 +7,6 @@ import { test } from "vitest";
 import { CatalogFiles } from "../src/catalog-files";
 import type { OneShotCommand } from "../src/command-run";
 import { oneShot } from "../src/command-run";
-import { formatPo } from "../src/po";
 import type { CatalogIdentity } from "../src/project-catalogs";
 import { catalogTarget, sharedCatalogs } from "../src/project-catalogs";
 import { projectServices } from "../src/project-services";
@@ -15,6 +14,12 @@ import { Reporter } from "../src/reporter";
 import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 import { CONFIG, it } from "./watch-project";
+
+// A catalog written by hand: a header naming its locale, no entries.
+const HAND_WRITTEN_NB = 'msgid ""\nmsgstr ""\n"Language: nb\\n"\n';
+
+// Whether a catalog's header names `locale`, as `extract` writes it.
+const names = (text: string, locale: string) => text.includes(`"Language: ${locale}\\n"`);
 
 // The project's config: the base one with `fields` over it, serialized outside any Effect.
 const configure = (project: Project, fields: Partial<typeof CONFIG>) => {
@@ -315,7 +320,7 @@ describe("locales whose catalogs are one file", () => {
     ({ project }) =>
       Effect.gen(function* () {
         project.write("src/page.tsx", `export const page = "no message";\n`);
-        project.write("messages/nb/catalog.po", formatPo("da", []));
+        project.write("messages/nb/catalog.po", HAND_WRITTEN_NB);
         mkdirSync(project.path("messages/sv"));
         symlinkSync("../da/../nb/catalog.po", project.path("messages/sv/catalog.po"));
         configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv", "nb"] });
@@ -324,7 +329,7 @@ describe("locales whose catalogs are one file", () => {
         expect({
           exit,
           output,
-          da: project.read("messages/da/catalog.po"),
+          da: names(project.read("messages/da/catalog.po"), "da"),
           nb: project.read("messages/nb/catalog.po"),
         }).toEqual({
           exit: Exit.succeed("problems"),
@@ -333,8 +338,39 @@ describe("locales whose catalogs are one file", () => {
               { locale: "sv", file: "messages/sv/catalog.po" },
               { locale: "nb", file: "messages/nb/catalog.po" }
             ) + "0 messages; wrote 1 file(s)\n",
-          da: formatPo("da", []),
-          nb: formatPo("da", []),
+          da: true,
+          nb: HAND_WRITTEN_NB,
+        });
+      })
+  );
+
+  // `nb/catalog.po -> ../da/../sv/catalog.po`, with `messages/da/` and `messages/sv/` absent: nb names no file at the
+  // read, and once da's write creates `messages/da/` it names where sv's catalog goes. da is written; sv's write finds
+  // its file is nb's before it makes a directory, so `messages/sv/` is never created.
+  it.effect(
+    "refuses sv's write before making its directory once da's made nb's link reach it",
+    ({ project }) =>
+      Effect.gen(function* () {
+        project.write("src/page.tsx", `export const page = "no message";\n`);
+        mkdirSync(project.path("messages/nb"), { recursive: true });
+        symlinkSync("../da/../sv/catalog.po", project.path("messages/nb/catalog.po"));
+        configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv", "nb"] });
+        const { exit, output } = yield* run(project, "extract");
+
+        expect({
+          exit,
+          output,
+          da: names(project.read("messages/da/catalog.po"), "da"),
+          sv: existsSync(project.path("messages/sv")),
+        }).toEqual({
+          exit: Exit.succeed("problems"),
+          output:
+            shared(
+              { locale: "sv", file: "messages/sv/catalog.po" },
+              { locale: "nb", file: "messages/nb/catalog.po" }
+            ) + "0 messages; wrote 1 file(s)\n",
+          da: true,
+          sv: false,
         });
       })
   );

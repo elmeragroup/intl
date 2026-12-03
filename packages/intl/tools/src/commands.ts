@@ -36,7 +36,8 @@ export type CheckRun = {
 
 /**
  * Extract messages and write each locale's PO (`extractCatalogs`). Existing translations, flags and the files are kept
- * when unchanged. Writes nothing when any source or catalog fails.
+ * when unchanged. Writes nothing when any source or catalog fails, or two locales' catalogs are one file; a write that
+ * finds its catalog has become another locale's file stops there, the earlier writes standing.
  *
  * @param config - The project config.
  * @returns The problems (if any), the message count and the files written; fails with `ProjectIoFailed` on I/O the
