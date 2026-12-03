@@ -357,6 +357,48 @@ describe("PluralCountDropped", () => {
       "{target, plural, =-1 {{n, plural, one {# Ziel} other {Ziele}}} other {Ziele}}",
       [dropped("{n, plural}", "other", 0, 2)],
     ],
+    // The runtime renders `#` as the default number format of the value less the plural's offset, and an unstyled
+    // `{m, number}` as the default number format of the value (icu.ts `formatDefaultNumber` for both): with offset 0 they
+    // render the same text. The source renders "Available seats: <m>" for 0 and for 1, so it tells neither apart.
+    [
+      "# on a zero-offset plural and {m, number} in the source, one text",
+      "{n, plural, =0 {{m, plural, other {Available seats: #}}} one {Available seats: {m, number}} other {Waiting: #. Available seats: {m, number}}}",
+      "de",
+      "{n, plural, =0 {Freie Plätze: {m, number}} one {Freie Plätze: {m, number}} other {Wartende: #. Freie Plätze: {m, number}}}",
+      [],
+    ],
+    [
+      "# on a zero-offset plural and {m, number} in the source, one text (the reviewer's)",
+      "{n, plural, =0 {Teams: {m, number}} one {{m, plural, other {Teams: #}}} other {# goals}}",
+      "de",
+      "{n, plural, =0 {Mannschaften: {m, number}} one {Mannschaften: {m, number}} other {# Ziele}}",
+      [],
+    ],
+    // The reverse: the source shows n for every count; the translation renders "Freie Plätze: <m>" for 0 (`=0`, a `#` on
+    // m) and for 1 (`one`, `{m, number}`), one text.
+    [
+      "# on a zero-offset plural and {m, number} in the translation, one text",
+      "{n, plural, one {Waiting: # person.} other {Waiting: # people.}} Available seats: {m, number}",
+      "de",
+      "{n, plural, =0 {{m, plural, other {Freie Plätze: #}}} one {Freie Plätze: {m, number}} other {Wartende: #. Freie Plätze: {m, number}}}",
+      [droppedEach("{n, plural}", "=0", 0, "one", 1)],
+    ],
+    [
+      "# on a zero-offset plural and {m, number} in the translation, one text (the reviewer's)",
+      "{n, plural, =0 {No goals. Teams: {m, number}} one {One goal. Teams: {m, number}} other {# goals. Teams: {m, number}}}",
+      "de",
+      "{n, plural, =0 {Mannschaften: {m, number}} one {{m, plural, other {Mannschaften: #}}} other {# Ziele. Mannschaften: {m, number}}}",
+      [droppedEach("{n, plural}", "=0", 0, "one", 1)],
+    ],
+    // Under offset:1 the `#` renders m - 1, another text than {m, number}: the source tells 0 and 1 apart, and the
+    // translation's {m, number} in both arms does not.
+    [
+      "# on a plural with an offset beside {m, number}",
+      "{n, plural, =0 {Seats: {m, number}} one {{m, plural, offset:1 other {Seats: #}}} other {# goals}}",
+      "de",
+      "{n, plural, =0 {Plätze: {m, number}} one {Plätze: {m, number}} other {# Ziele}}",
+      [droppedEach("{n, plural}", "=0", 0, "one", 1)],
+    ],
     // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
     [
       "ja other for a source telling only 1 apart",

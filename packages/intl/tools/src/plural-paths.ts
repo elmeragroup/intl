@@ -302,7 +302,10 @@ function categoryOf(locale: string, type: PluralType, value: number): string {
 // each tag's edges, so a text that displays an argument differs from every literal text. `#` binds to the innermost
 // enclosing plural, as the parser binds it: a select resets it (the parser reads a `#` under a select as literal text,
 // and the runtime renders it so, icu.ts `OP_SELECT`). A bound `#` displays its plural's argument, less the offset: the
-// count all the same, whichever plural on it binds it.
+// count all the same, whichever plural on it binds it. An argument displayed as a number takes its token by what the
+// runtime formats, not how it is written: a `#` and an unstyled `{A, number}` both render `formatDefaultNumber` (icu.ts
+// `OP_POUND1`, `OP_NUM`), so a `#` under offset 0 renders the same text as `{A, number}`. A plain `{A}` renders text
+// alone (`readPlainArg`), a number never, so it keeps a token of its own.
 function render(side: Side, path: Path): Rendered {
   const entered: Array<{ readonly selector: Selector; readonly key: string }> = [];
   const shown = new Set<string>();
@@ -319,7 +322,7 @@ function render(side: Side, path: Path): Rendered {
           break;
         case 2:
           shown.add(element.value);
-          text += token(2, element.value, JSON.stringify(element.style ?? null));
+          text += numberToken(element.value, 0, element.style ?? null);
           break;
         case 3:
         case 4:
@@ -339,7 +342,7 @@ function render(side: Side, path: Path): Rendered {
             text += "#";
           } else {
             shown.add(plural.value);
-            text += token(7, plural.value, String(plural.offset));
+            text += numberToken(plural.value, plural.offset, null);
           }
           break;
         case 8:
@@ -355,6 +358,12 @@ function render(side: Side, path: Path): Rendered {
   walk(side.ast, undefined);
 
   return { entered, text, shown };
+}
+
+// An argument displayed as a number: the argument, the offset subtracted from it, and the style it is formatted with
+// (`null` for the default format).
+function numberToken(name: string, offset: number, style: Extract<Element, { type: 2 }>["style"]): string {
+  return token(2, name, `${offset}\u0002${JSON.stringify(style)}`);
 }
 
 // An argument displayed, or a tag's edge, in a rendered text: control characters no literal text of a message holds.
