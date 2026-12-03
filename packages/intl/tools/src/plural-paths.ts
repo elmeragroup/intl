@@ -11,7 +11,7 @@
 // text as written, and a token for every argument it displays, so every count of one class renders the same text.
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 
-import { numberStyle, styleKey } from "./compile-ir";
+import { dateTimeStyle, numberStyle, styleKey } from "./compile-ir";
 import { pluralRules } from "./compile-message";
 import type { MessageFormatElement } from "./icu-parse";
 import type { PluralType } from "./plural-categories";
@@ -402,7 +402,15 @@ function render(side: Side, path: Path): Rendered {
           break;
         case 3:
         case 4:
-          text += token(element.type, element.value, JSON.stringify(element.style ?? null));
+          // Keyed as the compiler dedupes the style (`styleKey`): a skeleton by the options it parses to, whatever the
+          // order or spelling of its fields (`::yMMMd` and `::MMMdy` format alike).
+          text += token(
+            element.type,
+            element.value,
+            element.style === null || element.style === undefined
+              ? "null"
+              : styleKey(dateTimeStyle(element.style))
+          );
           break;
         case 5:
         case 6: {

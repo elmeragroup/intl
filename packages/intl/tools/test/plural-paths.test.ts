@@ -449,6 +449,16 @@ describe("PluralCountDropped", () => {
       "{n, plural, =0 {{m, number, ::+!}} =1 {{m, number, ::+!}} other {Andre {m, number}}}",
       [],
     ],
+    // A date skeleton formats by the options it parses to, whatever the order of its fields: `::yMMMd` and `::MMMdy` are
+    // one format, so the translation renders one text for 0 (`=0`) and 1 (`one`), where the source shows n for every
+    // count.
+    [
+      "one date format in two skeleton spellings, one text",
+      "{n, plural, other {# goals}} {d, date, ::yMMMd}",
+      "de",
+      "{n, plural, =0 {{d, date, ::yMMMd}} one {{d, date, ::MMMdy}} other {# Ziele {d, date, ::yMMMd}}}",
+      [droppedEach("{n, plural}", "=0", 0, "one", 1)],
+    ],
     // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
     [
       "ja other for a source telling only 1 apart",

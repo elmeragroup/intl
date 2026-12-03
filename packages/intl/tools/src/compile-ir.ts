@@ -135,6 +135,20 @@ export function numberStyle(
       cleanOptions(style.parsedOptions as IrNumberOptions);
 }
 
+/**
+ * A date or time argument's style as the compiler ships it: a named style as written, a skeleton as the options it
+ * parses to, without the fields it leaves undefined.
+ *
+ * @param style - The argument's style as parsed: a name, or a skeleton.
+ * @returns The style.
+ */
+export function dateTimeStyle(
+  style: NonNullable<Extract<MessageFormatElement, { type: 3 | 4 }>["style"]>
+): IrDateTimeStyle {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- FormatJS represents a named style as string and a skeleton as an object
+  return typeof style === "string" ? style : cleanOptions(style.parsedOptions);
+}
+
 function cleanOptions<T extends object>(options: T): Readonly<T> {
   // SAFETY: filtering out undefined keys preserves the options shape while ensuring JSON round-trip equality.
   return Object.fromEntries(
@@ -308,9 +322,7 @@ function compileExpr(
         return [op, element.value];
       }
 
-      const style: IrDateTimeStyle =
-        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- FormatJS represents a named style as string and a skeleton as an object
-        typeof element.style === "string" ? element.style : cleanOptions(element.style.parsedOptions);
+      const style = dateTimeStyle(element.style);
       const index = isTime
         ? internStyle(table.ts, table.tsIndex, style, table)
         : internStyle(table.ds, table.dsIndex, style, table);
