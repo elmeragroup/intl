@@ -3,7 +3,6 @@
 // source, so nothing here reads one; the to-do list's own precondition on the sources is its own. (The rule against
 // to-do markers in comments reads the command's name as one, so comments spell it "to-do".)
 import * as Effect from "effect/Effect";
-import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import { relative } from "node:path";
 
@@ -12,7 +11,7 @@ import type { Formats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogIdentities, ProjectIoFailed } from "./catalog-files";
-import { catalogIdentities, decodeUtf8, ioFailureReason, readCatalog } from "./catalog-files";
+import { catalogIdentities, decodeUtf8, ioFailureReason, isUnreadable, readCatalog } from "./catalog-files";
 import type { CatalogText } from "./catalog-plan";
 import {
   catalogShared,
@@ -172,17 +171,10 @@ function sharedWith(catalogs: CatalogIdentities, locale: string): ReadonlyArray<
         .map((other) => catalogShared(own, other));
 }
 
-// The read failures of a configured catalog the preflight classifies, as Node codes them: a directory at the catalog's
-// path, a file the user cannot read. Each is the project's state, not a crash: the agent is told to fix the path.
-const UNREADABLE_CODES: ReadonlySet<unknown> = new Set(["EISDIR", "EACCES"]);
-
-// Why the catalog could not be read, when its read failed in a way the preflight classifies; undefined otherwise.
+// Why the catalog could not be read, when its read failed in a way the preflight classifies (`isUnreadable`: the agent
+// is told to fix the path); undefined otherwise.
 function unreadableReason(failure: ProjectIoFailed): string | undefined {
-  const { cause } = failure;
-
-  return Predicate.hasProperty(cause, "code") && UNREADABLE_CODES.has(cause.code)
-    ? ioFailureReason(failure)
-    : undefined;
+  return isUnreadable(failure) ? ioFailureReason(failure) : undefined;
 }
 
 // The locale's catalog as read, or the problem when its read failed in a way the preflight classifies, or its bytes

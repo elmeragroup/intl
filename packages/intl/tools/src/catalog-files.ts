@@ -347,10 +347,24 @@ function sharedWith(fs: CatalogFileSystem, path: string, others: ReadonlyArray<s
   return own === undefined ? undefined : others.find((other) => sameCatalog(own, fs.identity(other)));
 }
 
-// What a guarded read can fail with that is no snapshot's bytes: a directory at the path, or a file the user cannot
-// read. The guard takes either for a change, so the caller's retry reads the path again and refuses it itself
-// (`CatalogUnreadable`) with what it had judged, rather than crashing on the write's read.
+// What a catalog's read can fail with because its path cannot be read as a file, as Node codes it: a directory at the
+// path, or a file the user cannot read.
 const UNREADABLE = new Set<unknown>(["EISDIR", "EACCES"]);
+
+/**
+ * Whether a catalog's read failed because its path cannot be read as a file: a directory at the path, or a file the
+ * user cannot read. That is the project's state, not a crash: the `todo`/`apply` preflight refuses it
+ * (`CatalogUnreadable`), and a guarded write takes it for a change, so the caller's retry reads the path again and
+ * refuses it there, with what it had judged, rather than crashing on the write's read.
+ *
+ * @param failure - The read's failure.
+ * @returns Whether it is one of those failures.
+ */
+export function isUnreadable(failure: ProjectIoFailed): boolean {
+  const { cause } = failure;
+
+  return Predicate.hasProperty(cause, "code") && UNREADABLE.has(cause.code);
+}
 
 /** What a write's read of the path found: what it holds, or, under `IfHolds`, a change since the snapshot. */
 type GuardedRead =
