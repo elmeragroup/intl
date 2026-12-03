@@ -12,4 +12,4 @@ The build compiles the same catalog with the same compiler, so it would fail on 
 
 ## Fix
 
-Fix what the reason names in the msgstr in the catalog. A wire-key collision is fixed by giving one of the two messages a context (see `KeyCollision`).
+Fix what the reason names: in the source file for the English catalog, otherwise in the msgstr in the locale's catalog. A wire-key collision is fixed by giving one of the two messages a context (see `KeyCollision`).

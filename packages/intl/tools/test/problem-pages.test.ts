@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 import { parsePo } from "../src/po";
+import type { ProblemCode } from "../src/problem";
 import { PROBLEM_CODES } from "../src/problem";
 
 // The pages the package ships, beside `dist` (package.json `files`), which `elmera-intl explain <code>` prints.
@@ -31,13 +32,42 @@ describe("problem pages", () => {
     expect(text.match(/^## .*$/gmu)?.slice(0, 3)).toEqual(["## What it means", "## Why it fails", "## Fix"]);
   });
 
-  // Oracle: the catalog dialect the README states (no translator comments, `#|` or `msgid_plural`). A page's PO example
-  // is one `extract` reads, so a reader can copy it; the one example that shows an unreadable catalog is unreadable.
-  test.for(PROBLEM_CODES)("%s's PO examples are catalogs the reader reads", (code) => {
-    const results = poExamples(page(code)).map((example) => parsePo(example)._tag);
+  // Oracle: by hand, each page's PO examples in order and whether the catalog reader reads each, as the README's
+  // dialect says (no translator comments, `#|` or `msgid_plural`): a page shows a PO example only where its problem is
+  // about a catalog, a reader can copy every example, and the one that shows an unreadable catalog is unreadable.
+  const P = "Parsed";
+  const EXAMPLES = {
+    ArgumentKindConflict: [P],
+    ArgumentKindMismatch: [P, P],
+    ArmProbeMismatch: [],
+    CatalogClimbsMissing: [],
+    CatalogCodecMismatch: [],
+    CatalogInvalid: [],
+    CatalogMissing: [],
+    CatalogOutOfSync: [P],
+    CatalogUnreadable: ["PoParseError", P],
+    ConfigInvalid: [],
+    EmptyMessage: [],
+    ExtractFailed: [],
+    FormatsInvalid: [],
+    IgnoreSameUnused: [P, P],
+    IncludeUnmatched: [],
+    KeyCollision: [],
+    OutsideTurbopackRoots: [],
+    PlaceholderMismatch: [P, P],
+    SerializerMismatch: [P],
+    SourceInvalid: [],
+    SourceUnformattable: [],
+    SyncFailed: [],
+    TagMismatch: [P, P],
+    TranslationIdenticalToSource: [P, P, P],
+    TranslationInvalid: [P, P],
+    TranslationMissing: [P, P],
+    TranslationUnformattable: [P, P],
+    WatchFailed: [],
+  } as const satisfies Record<ProblemCode, ReadonlyArray<string>>;
 
-    expect(results).toEqual(
-      code === "CatalogUnreadable" ? ["PoParseError", "Parsed"] : results.map(() => "Parsed")
-    );
+  test.for(PROBLEM_CODES)("%s's PO examples are the catalogs its page means to show", (code) => {
+    expect(poExamples(page(code)).map((example) => parsePo(example)._tag)).toEqual(EXAMPLES[code]);
   });
 });

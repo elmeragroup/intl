@@ -12,7 +12,7 @@ An untranslated entry renders its English source in the locale.
 
 ## Fix
 
-Write the translation in the msgstr. Keep the source's placeholders and tags.
+Write the translation in the msgstr, keeping the source's placeholders and tags, then run `elmera-intl extract`.
 
 ## Example
 

@@ -19,8 +19,20 @@ type JsonProblem = Problem & {
 };
 
 // Every problem's fields in the README's order, `wire` right after `key`. JSON.stringify drops a field that is
-// undefined, so a file-level problem (no key, or an empty one: a PO the compiler cannot read) carries no `wire`.
-function jsonProblem({ code, message, fix, file, line, column, locale, key }: Problem): JsonProblem {
+// undefined, so a file-level problem (no key, or an empty one: a PO the compiler cannot read) carries no `wire`. A
+// field added to `Problem` fails the type-check here until it is listed, so none drops out of the document unseen.
+function jsonProblem({
+  code,
+  message,
+  fix,
+  file,
+  line,
+  column,
+  locale,
+  key,
+  ...unlisted
+}: Problem): JsonProblem {
+  unlisted satisfies Record<string, never>;
   const wire = key === undefined || key === "" ? undefined : hashKey(key);
 
   return { code, message, fix, file, line, column, locale, key, wire };
