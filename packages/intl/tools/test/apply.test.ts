@@ -772,6 +772,17 @@ export function Order() {
   // Every way a patch is malformed, each a PatchInvalid refusal (the envelope alone) naming what is wrong.
   it.for([
     ["not JSON", "{", '"message": "the patch does not parse: Expected a valid JSON string"'],
+    // JSON.parse keeps the last of two members with one name: read so, this patch would write the ja catalog.
+    [
+      "the locale named twice",
+      `{"schemaVersion":1,"locale":"nb","locale":"ja","translations":{"${HELLO}":"Hei {name}"}}`,
+      '"message": "the patch names the member \\"locale\\" twice"',
+    ],
+    [
+      "a wire key named twice",
+      `{"schemaVersion":1,"locale":"nb","translations":{"${HELLO}":"Hei {name}","${HELLO}":"Hallo {name}"}}`,
+      `"message": "the patch names the member \\"${HELLO}\\" twice at [\\"translations\\"]"`,
+    ],
     [
       "an unknown field",
       '{"schemaVersion":1,"locale":"nb","translations":{},"extra":1}',
@@ -817,6 +828,29 @@ export function Order() {
     expect(stdout.match(/^ {2}"\w+"/gmu)).toEqual(['  "schemaVersion"', '  "ok"', '  "problems"']);
     expect(stdout).toContain(message);
     expect(project.read("messages/nb.po")).toBe(before);
+  });
+
+  // Results follow the patch's text: an all-digit wire key after another stays after it (an object's own keys would put
+  // it first).
+  it("reports entries in the patch's textual order, all-digit wire keys included", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+
+    expect(
+      await apply(project, '{"schemaVersion":1,"locale":"nb","translations":{"zzzzzzz":"a","1234567":"b"}}')
+    ).toStrictEqual({
+      code: 1,
+      document: {
+        schemaVersion: 1,
+        ok: false,
+        problems: [],
+        applied: [],
+        unchanged: [],
+        rejected: [
+          { wire: "zzzzzzz", problems: [unknownProblem("zzzzzzz")] },
+          { wire: "1234567", problems: [unknownProblem("1234567")] },
+        ],
+      },
+    });
   });
 
   // A patch file is read in the working directory; one that is missing is the patch's problem, naming the file.

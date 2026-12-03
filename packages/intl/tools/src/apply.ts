@@ -20,6 +20,7 @@ import { preflightCatalog, untranslatableLocale } from "./catalog-preflight";
 import { otherCatalogs, sharedAtWrite } from "./catalog-sync";
 import { printProblems, ProblemsFound } from "./command-run";
 import { entryBasis } from "./entry-basis";
+import { scanJsonMembers } from "./json-members";
 import { renderJsonDocument } from "./json-report";
 import type { PoEntry } from "./po";
 import { canonicalFlags, formatPo } from "./po";
@@ -135,8 +136,9 @@ function patchValue(value: (typeof PatchDocument.Type)["translations"][string]):
 }
 
 /**
- * Parse a patch's text: JSON, `{ schemaVersion: 1, locale, translations }` and no other field, a non-empty locale, and
- * each value one of the three forms (`PatchValue`). Whether the locale and the wire keys exist is the run's to judge.
+ * Parse a patch's text: JSON with no object naming a member twice, `{ schemaVersion: 1, locale, translations }` and no
+ * other field, a non-empty locale, and each value one of the three forms (`PatchValue`), in the text's order. Whether
+ * the locale and the wire keys exist is the run's to judge.
  *
  * @param text - The patch as read.
  * @returns The patch, or what is wrong with it, on one line.
@@ -144,6 +146,19 @@ function patchValue(value: (typeof PatchDocument.Type)["translations"][string]):
 export function parsePatch(
   text: string
 ): { readonly _tag: "Patch"; readonly patch: Patch } | { readonly _tag: "Invalid"; readonly reason: string } {
+  // Member names as written, before the decoding that reads only the last of two with one name: valid JSON only, so
+  // text that is not JSON gets the decoder's own wording.
+  const members = isJson(text) ? scanJsonMembers(text) : undefined;
+
+  if (members?._tag === "Duplicate") {
+    const where = members.path.map((name) => `[${JSON.stringify(name)}]`).join("");
+
+    return {
+      _tag: "Invalid",
+      reason: `names the member ${JSON.stringify(members.name)} twice${where === "" ? "" : ` at ${where}`}`,
+    };
+  }
+
   const decoded = decodePatchDocument(text);
 
   if (Result.isFailure(decoded)) {
@@ -154,14 +169,31 @@ export function parsePatch(
   }
 
   const { locale, translations } = decoded.success;
+  // The patch's order is the text's: an object's own keys put integer-like names (an all-digit wire key) first.
+  const wires = members?.namesAt(["translations"]) ?? Object.keys(translations);
 
   return {
     _tag: "Patch",
     patch: {
       locale,
-      translations: Object.entries(translations).map(([wire, value]) => ({ wire, value: patchValue(value) })),
+      translations: wires.flatMap((wire) => {
+        const value = translations[wire];
+
+        return value === undefined ? [] : [{ wire, value: patchValue(value) }];
+      }),
     },
   };
+}
+
+// Whether the text is JSON.
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** One entry's result, decided by the first rule it fails. */
