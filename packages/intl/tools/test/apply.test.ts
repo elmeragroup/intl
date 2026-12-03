@@ -329,13 +329,13 @@ describe("apply", () => {
         unchanged: [],
         rejected: [
           changed(
-            `the entry's source, translation or flags changed since basis ${BASIS_ORDRE} was handed out`,
+            `the entry's source, translation or flags changed since basis "${BASIS_ORDRE}" was handed out`,
             "rerun `elmera-intl todo --locale nb --json`, and write the entry as it stands now, with the basis it lists",
             "Order {id}",
             ORDER
           ),
           changed(
-            `the entry's source, translation or flags changed since basis ${BASIS_ORDRE} was handed out`,
+            `the entry's source, translation or flags changed since basis "${BASIS_ORDRE}" was handed out`,
             "rerun `elmera-intl todo --locale nb --json`, and write the entry as it stands now, with the basis it lists",
             "OK",
             OK
@@ -480,7 +480,7 @@ export function Order() {
               {
                 code: "EntryChanged",
                 message:
-                  "the entry's source, translation or flags changed since basis CBbxvX9S was handed out",
+                  'the entry\'s source, translation or flags changed since basis "CBbxvX9S" was handed out',
                 fix: "rerun `elmera-intl todo --locale nb --json`, and write the entry as it stands now, with the basis it lists",
                 file: "messages/nb.po",
                 locale: "nb",
@@ -949,6 +949,23 @@ export function Order() {
     expect(project.read("messages/nb.po")).toBe(before);
   });
 
+  // A wire key or a basis is the patch's text, a line break included: quoted as JSON in a message, it stays on the
+  // problem's line, so one problem prints as two lines, its fix last. Oracle: the lines written out by hand.
+  it("quotes the patch's wire key and basis in its messages", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const patch = patchOf("nb", { "a\nb": "x", [ORDER]: { text: "Ordre {id}", basis: "x\ny" } });
+
+    expect(await cli(project, ["apply"], { stdin: [utf8(JSON.stringify(patch))] })).toStrictEqual({
+      code: 1,
+      stdout: "nb: 0 applied, 0 unchanged, 2 rejected\n",
+      stderr: `messages/nb.po: EntryUnknown: no entry in messages/nb.po has wire key "a\\nb"
+  fix: rerun \`elmera-intl todo --locale nb --json\`, and name each entry by a wire key it lists
+messages/nb.po: EntryChanged: the entry's source, translation or flags changed since basis "x\\ny" was handed out ["Order {id}"]
+  fix: rerun \`elmera-intl todo --locale nb --json\`, and write the entry as it stands now, with the basis it lists
+`,
+    });
+  });
+
   // Without --json: a line of counts on stdout, every problem on stderr.
   it("reports as text", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
@@ -959,7 +976,7 @@ export function Order() {
       stdout: "nb: 3 applied, 0 unchanged, 2 rejected\n",
       stderr: `messages/nb.po: PlaceholderMismatch: translation uses {n}, {navn}, the source {n} ["${PLURAL}"]
   fix: use exactly the source's placeholders in the msgstr in messages/nb.po
-messages/nb.po: EntryUnknown: no entry in messages/nb.po has wire key zzzzzzz
+messages/nb.po: EntryUnknown: no entry in messages/nb.po has wire key "zzzzzzz"
   fix: rerun \`elmera-intl todo --locale nb --json\`, and name each entry by a wire key it lists
 `,
     });

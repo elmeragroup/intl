@@ -226,7 +226,7 @@ export const PATCH_FIX =
 /** The EntryUnknown problem a wire key no nb entry has gets. */
 export const unknownProblem = (wire: string) => ({
   code: "EntryUnknown",
-  message: `no entry in messages/nb.po has wire key ${wire}`,
+  message: `no entry in messages/nb.po has wire key "${wire}"`,
   fix: "rerun `elmera-intl todo --locale nb --json`, and name each entry by a wire key it lists",
   file: "messages/nb.po",
   locale: "nb",

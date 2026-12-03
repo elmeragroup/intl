@@ -244,7 +244,7 @@ function changedSince(entry: PoEntry, value: PatchValue, at: JudgeAt, key: strin
     ? undefined
     : {
         code: "EntryChanged",
-        message: `the entry's source, translation or flags changed since basis ${basis} was handed out`,
+        message: `the entry's source, translation or flags changed since basis ${JSON.stringify(basis)} was handed out`,
         fix: `${rerunTodo(at.locale)}, and write the entry as it stands now, with the basis it lists`,
         ...where,
       };
@@ -286,7 +286,7 @@ function judgeEntry(
     return reject([
       {
         code: "EntryUnknown",
-        message: `no entry in ${at.file} has wire key ${wire}`,
+        message: `no entry in ${at.file} has wire key ${JSON.stringify(wire)}`,
         fix: `${rerunTodo(at.locale)}, and name each entry by a wire key it lists`,
         file: at.file,
         locale: at.locale,
