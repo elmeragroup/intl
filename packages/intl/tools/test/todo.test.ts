@@ -1,19 +1,12 @@
-import * as Cause from "effect/Cause";
-import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import { Buffer } from "node:buffer";
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 import type { CatalogFileSystem } from "../src/catalog-files";
-import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
-import { CliPlatform, cliProgram, exitCodeOf } from "../src/cli-run";
+import { NODE_CATALOG_FILES } from "../src/catalog-files";
 import { entryBasis } from "../src/entry-basis";
-import { projectServices } from "../src/project-services";
-import { Reporter } from "../src/reporter";
-import { CatalogSync } from "../src/watch";
-import { FileEvents } from "../src/watch-trees";
+import type { CliRun } from "./apply-project";
+import { cli as runCli, translate } from "./apply-project";
 import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 
@@ -62,64 +55,19 @@ const it = test.extend("project", ({ task }, { onCleanup }) => {
   return project;
 });
 
-type CliRun = { readonly code: number; readonly stdout: string; readonly stderr: string };
-
-// `cliProgram` in-process, its exit read as the executable reads it; a crash rejects with the thrown Error.
-async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
-  return cliWith(project, NODE_CATALOG_FILES, args);
-}
+// `cliProgram` in-process (`apply-project.ts`), its exit read as the executable reads it; a crash rejects with the
+// thrown Error.
+const cli = (project: Project, ...args: Array<string>): Promise<CliRun> => runCli(project, args);
 
 // `cli`, its catalogs read and written through `files`.
-async function cliWith(
-  project: Project,
-  files: CatalogFileSystem,
-  args: ReadonlyArray<string>
-): Promise<CliRun> {
-  let stdout = "";
-  let stderr = "";
-  const io = Reporter.layer({
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-  });
-  const exit = await project.within(
-    Effect.runPromiseExit(
-      cliProgram(args, { cwd: project.root }).pipe(
-        Effect.provide([
-          CliPlatform,
-          io,
-          Layer.provideMerge(CatalogSync.layer(), projectServices(CatalogFiles.layer(files))),
-          FileEvents.layer(),
-        ])
-      )
-    ),
-    `elmera-intl ${args.join(" ")}`
-  );
-
-  if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
-    throw Cause.squash(exit.cause);
-  }
-
-  return { code: exitCodeOf(exit), stdout, stderr };
-}
+const cliWith = (project: Project, files: CatalogFileSystem, args: ReadonlyArray<string>): Promise<CliRun> =>
+  runCli(project, args, { files });
 
 async function todo(project: Project, ...args: Array<string>): Promise<{ code: number; document: unknown }> {
   const { code, stdout, stderr } = await cli(project, "todo", ...args, "--json");
   expect(stderr).toBe("");
 
   return { code, document: JSON.parse(stdout) };
-}
-
-// Sets the msgstr of the entry whose msgid line is `msgid` in the locale's catalog, as a translator would.
-function translate(project: Project, locale: string, msgid: string, msgstr: string): void {
-  const path = `messages/${locale}.po`;
-  const from = `msgid ${JSON.stringify(msgid)}\nmsgstr ""`;
-  const po = project.read(path);
-  expect(po).toContain(from);
-  project.write(path, po.replace(from, `msgid ${JSON.stringify(msgid)}\nmsgstr ${JSON.stringify(msgstr)}`));
 }
 
 // Hand-written expectations. Wire keys as `check --json` pins them (cli.test.ts); sites counted

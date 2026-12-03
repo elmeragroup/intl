@@ -14,11 +14,12 @@ behavior.
     `/start`) and `/effect`, the `CurrentIntl` service for Effect programs (its optional peer `effect` reaches
     no other subpath). Built to `dist` for any ES2022 engine.
   - `tools/src` is everything that runs at build time: the deny-by-default extractor, the `elmera-intl`
-    CLI (`extract`, `check`, `todo`, whose catalog preflight is `catalog-preflight.ts`, and `explain`), PO catalogs and their compiler and loaders, the Vite and Next build plugins, the
+    CLI (`extract`, `check`, `todo` and `apply`, whose shared catalog preflight is `catalog-preflight.ts`, and `explain`), PO catalogs and their compiler and loaders, the Vite and Next build plugins, the
     `elmera-intl/extractable` lint rule and the Vitest catalog check (`/vite`, `/next/plugin`, `/compile`,
     `/po`, `/oxlint`, `/vitest` and the bin). Built to `dist/tools` for Node, with `effect` bundled.
   - `docs/problems` holds one page per problem code (`ProblemCode` in `tools/src/problem.ts`), shipped through
-    `files` and printed by `elmera-intl explain <code>`.
+    `files` and printed by `elmera-intl explain <code>`, beside `docs/agents.md`, the agent guide `elmera-intl explain agents`
+    prints.
 - `packages/intl-e2e` holds the Next.js and TanStack Start fixture apps and their Playwright gates.
   Private; nothing depends on it, so its framework dependencies stay out of consumers' installs.
 - `apps/next-example` (Next.js App Router) and `apps/start-example` (TanStack Start) are the example

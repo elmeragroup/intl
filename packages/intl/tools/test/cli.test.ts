@@ -1279,11 +1279,12 @@ describe("usage", BIN_TEST, () => {
   const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to elmera-intl.json>]
        elmera-intl extract --watch [--poll <ms>] [--config <path to elmera-intl.json>]
        elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to elmera-intl.json>]
-       elmera-intl explain <problem code>
+       elmera-intl apply [<patch file> | -] [--json] [--config <path to elmera-intl.json>]
+       elmera-intl explain <problem code | agents>
 `;
   // Oracle: every problem code, written out by hand in the registry's order.
   const CODES =
-    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExactCaseDropped, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, LocaleNotTranslatable, OutsideTurbopackRoots, PlaceholderMismatch, PluralCategoryUnreachable, PluralCountDropped, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
+    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogChanged, CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, EntryAlreadyTranslated, EntryChanged, EntryUnknown, ExactCaseDropped, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, LocaleNotTranslatable, OutsideTurbopackRoots, PatchInvalid, PlaceholderMismatch, PluralCategoryUnreachable, PluralCountDropped, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
 
   it.for([
     ["an unknown command", ["translate"], "unknown command: translate"],
@@ -1397,6 +1398,13 @@ describe("usage", BIN_TEST, () => {
       ["todo", "--locale", "nb", "--locale", "sv"],
       "unexpected argument: --locale",
     ],
+    // `apply` takes at most one patch file (`-`, or none, is standard input), then the to-do list's flags but `--locale`.
+    ["apply with two patch files", ["apply", "a.json", "b.json"], "unexpected argument: b.json"],
+    ["apply with a file and -", ["apply", "-", "a.json"], "unexpected argument: a.json"],
+    ["apply --locale", ["apply", "--locale", "nb"], "unexpected argument: --locale"],
+    ["apply --watch", ["apply", "--watch"], "unexpected argument: --watch"],
+    ["apply --config without a path", ["apply", "a.json", "--config"], "--config needs a path"],
+    ["a repeated apply --json", ["apply", "--json", "--json"], "unexpected argument: --json"],
     // `explain` takes one problem code, exactly as problems carry it, and names the codes near one it does not know.
     ["explain without a code", ["explain"], `explain needs a problem code; ${CODES}`],
     [
@@ -1407,7 +1415,7 @@ describe("usage", BIN_TEST, () => {
     [
       "explain with part of several codes",
       ["explain", "catalog"],
-      "unknown problem code: catalog; did you mean CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable?",
+      "unknown problem code: catalog; did you mean CatalogChanged, CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable?",
     ],
     // A path is no code: the page is looked up only for a code the registry holds.
     ["explain with a path", ["explain", "../../README"], `unknown problem code: ../../README; ${CODES}`],
@@ -1516,6 +1524,13 @@ describe("explain", BIN_TEST, () => {
       stdout: page("CatalogOutOfSync"),
       stderr: "",
     });
+  });
+
+  // The agent guide, a topic beside the codes: the committed docs/agents.md, from the sources and from the build.
+  it("prints the agent guide", async ({ project }) => {
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/agents.md", import.meta.url)), "utf8");
+    expect(await cli(project, "explain", "agents")).toEqual({ code: 0, stdout: guide, stderr: "" });
+    expect(bin(project, "explain", "agents")).toEqual({ code: 0, stdout: guide, stderr: "" });
   });
 });
 
