@@ -469,6 +469,16 @@ describe("PluralCountDropped", () => {
       "{n, plural, =0 {{m, number, a\u0001\u00012\u0002m\u00020\u0002s:b}} one {{m, number, a}{m, number, b}} other {# Ziele {m, number}}}",
       [],
     ],
+    // ICU takes control characters in literal text too. The `=0` arm's literal spells, delimiters and all, the token of
+    // m formatted with the `integer` style, which the `one` arm formats: a literal is never a number, so the translation
+    // renders two texts for 0 and 1, as the source does.
+    [
+      "a literal that spells a number's token, against that number",
+      "{n, plural, other {# goals}} {m, number}",
+      "de",
+      '{n, plural, =0 {\u00012\u0002m\u00020\u0002"s:integer"\u0001} one {{m, number, integer}} other {# Ziele {m, number}}}',
+      [],
+    ],
     // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
     [
       "ja other for a source telling only 1 apart",

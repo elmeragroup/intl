@@ -393,7 +393,7 @@ function render(side: Side, path: Path): Rendered {
     for (const element of elements) {
       switch (element.type) {
         case 0:
-          text += element.value;
+          text += escaped(element.value);
           break;
         case 1:
           shown.add(element.value);
@@ -467,9 +467,20 @@ function numberToken(name: string, offset: number, form: string): string {
   return token(2, name, `${offset}\u0002${form}`);
 }
 
-// An argument displayed, or a tag's edge, in a rendered text: control characters no literal text of a message holds.
+// An argument displayed, or a tag's edge, in a rendered text: delimited by U+0001 and U+0002, which `escaped` keeps out
+// of the name, and of literal text, so no text spells a token. The form is a number or JSON, which holds neither.
 function token(type: number, name: string, form: string): string {
-  return `\u0001${type}\u0002${name}\u0002${form}\u0001`;
+  return `\u0001${type}\u0002${escaped(name)}\u0002${form}\u0001`;
+}
+
+// Text in a rendered text with the token delimiters and the escape character U+0003 each written as U+0003 and a letter
+// of its own (`a`, `b`, `c`). ICU takes control characters in literal text and names, and one written raw could spell
+// a token, making a literal read as an argument displayed. Each character is escaped alone, so two fragments escaped
+// apart equal the two escaped together: literal text split around a `#` the runtime prints as text still compares as
+// one.
+function escaped(text: string): string {
+  // The escape character first, so the ones the other two introduce are not escaped again.
+  return text.replaceAll("\u0003", "\u0003c").replaceAll("\u0001", "\u0003a").replaceAll("\u0002", "\u0003b");
 }
 
 type RenderedPath = { readonly path: Path; readonly source: Rendered; readonly translation: Rendered };
