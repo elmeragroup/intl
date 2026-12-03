@@ -94,17 +94,28 @@ export function isCatalogTemp(path: string): boolean {
 /** What a catalog write did: renamed its bytes onto the target, or found the target changed before the rename. */
 export type CatalogFileWrite = { readonly _tag: "Written" } | { readonly _tag: "Changed" };
 
+/** What a catalog write checks last, right before its rename. */
+export type FinalCheck =
+  /** Nothing: the write replaces whatever the target holds (`extract`). */
+  | { readonly _tag: "Overwrite" }
+  /**
+   * That the path still lands on the file the write staged its bytes beside, and that `holds` says that file, the one
+   * the rename replaces (its real path, `catalogTarget`), still holds what the write may replace.
+   */
+  | { readonly _tag: "IfHolds"; readonly holds: (target: string) => boolean };
+
 /**
  * Write a catalog's whole text, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
  * the target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), so the
  * target's directory must be writable. For an existing target it is created 0600, so no other user can open it while
  * it holds the bytes, then given the target's mode once they are written (its set-ID bits too, which a write clears);
  * a new catalog gets the default mode (`0o666` less the umask). ACLs, extended attributes and ownership are not
- * carried over. It is flushed and closed, `holds` is asked last, and only
+ * carried over. It is flushed and closed, the final check runs, and only
  * then is it renamed onto the target: the rename is the commit point, so the target holds the old bytes or the new
- * ones. When `holds` says the target changed (a save landed while the bytes were written and flushed), the temporary
- * file is removed and nothing is renamed (`Changed`). A save between that last check and the rename is still lost: no
- * lock excludes another process, so one writer per catalog stays the rule. A path with no target (the kernel
+ * ones. Under `IfHolds`, the path is resolved again first: when it no longer lands on the target the bytes were staged
+ * for (a link retargeted while they were written and flushed), or `holds` says that target changed (a save landed
+ * meanwhile), the temporary file is removed and nothing is renamed (`Changed`). A save between that last check and the
+ * rename is still lost: no lock excludes another process, so one writer per catalog stays the rule. A path with no target (the kernel
  * refuses it: a loop, a link through a file; or a `..` after a missing directory) fails with the kernel's error,
  * opening and creating nothing. An existing target the user cannot write fails with `EACCES` before any file is made,
  * as `writeFileSync` did: a 0444 catalog is never silently replaced. A failure up to and at the rename removes the
@@ -119,16 +130,16 @@ export type CatalogFileWrite = { readonly _tag: "Written" } | { readonly _tag: "
  * @param ops - The operations; Node's unless a test fails one.
  * @param path - The catalog's path, as configured.
  * @param text - The catalog's whole text.
- * @param holds - Whether the target still holds what the write may replace, asked right before the rename; a write
- *   that replaces whatever is there answers yes without reading.
- * @returns `Written`, or `Changed` when `holds` said no.
+ * @param check - What is checked right before the rename: nothing (`Overwrite`), or that the path still lands on the
+ *   staged target and that target still holds what the write may replace (`IfHolds`).
+ * @returns `Written`, or `Changed` when the final check found the path retargeted or the target changed.
  * @throws What the failed operation threw, as Node's synchronous call throws it: the write is a `ProjectIoFailed`.
  */
 export function writeCatalogFile(
   ops: CatalogWriteOps,
   path: string,
   text: string,
-  holds: () => boolean
+  check: FinalCheck
 ): CatalogFileWrite {
   const resolved = ops.target(path);
 
@@ -164,8 +175,9 @@ export function writeCatalogFile(
     open = false;
     ops.close(fd);
 
-    // Last, so a save made while the bytes were written and flushed is seen.
-    if (!holds()) {
+    // Last, so a save made while the bytes were written and flushed is seen, and checked on the file the rename
+    // replaces: a link retargeted meanwhile would have the guard read one file while the rename lands on another.
+    if (check._tag === "IfHolds" && !(landsOn(ops, path, target) && check.holds(target))) {
       discard(ops, temp, undefined);
 
       return { _tag: "Changed" };
@@ -178,6 +190,13 @@ export function writeCatalogFile(
   }
 
   return { _tag: "Written" };
+}
+
+// Whether the path, resolved again as the write first resolved it, still lands on the target its bytes were staged for.
+function landsOn(ops: CatalogWriteOps, path: string, target: string): boolean {
+  const now = ops.target(path);
+
+  return now._tag === "Target" && now.path === target;
 }
 
 // A failed write's temporary file, closed when still open and removed. Its own failures are dropped: the write's is

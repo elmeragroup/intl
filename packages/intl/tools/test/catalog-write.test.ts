@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -20,7 +21,7 @@ import { execPath, pid } from "node:process";
 import { test } from "vitest";
 
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
-import type { CatalogWriteOps } from "../src/catalog-write";
+import type { CatalogWriteOps, FinalCheck } from "../src/catalog-write";
 import { isCatalogTemp, NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
 import { oneShot } from "../src/command-run";
 import { projectServices } from "../src/project-services";
@@ -37,7 +38,7 @@ const NEW = `${OLD}\nmsgid "Ready"\nmsgstr ""\n`;
 const SAVED = OLD.replace('msgstr "Hei"', 'msgstr "Hei, du"');
 
 // The last check of a write that replaces whatever is there.
-const ALWAYS = () => true;
+const ALWAYS: FinalCheck = { _tag: "Overwrite" };
 
 // A project of its own on Node's files: what a rename leaves, only the kernel can say.
 const withProject = test.extend("project", ({ task }, { onCleanup }) => {
@@ -154,15 +155,54 @@ describe("writeCatalogFile on a save made while it flushed", () => {
       },
     };
 
-    expect(writeCatalogFile(ops, catalog, NEW, () => readFileSync(catalog, "utf8") === OLD)).toEqual({
-      _tag: "Changed",
-    });
+    expect(
+      writeCatalogFile(ops, catalog, NEW, {
+        _tag: "IfHolds",
+        holds: (target) => readFileSync(target, "utf8") === OLD,
+      })
+    ).toEqual({ _tag: "Changed" });
     expect({ catalog: project.read("messages/nb.po"), files: readdirSync(project.path("messages")) }).toEqual(
       {
         catalog: SAVED,
         files: ["nb.po"],
       }
     );
+  });
+
+  // A link retargeted after the flush to another file holding exactly `OLD`, the file it named first saved meanwhile
+  // or left as it was: either way the rename would land on the first file, which is no longer the path's. Oracle: the
+  // contract by hand: the path no longer lands on the staged target, so the write ends `Changed`; the first file holds
+  // what the case left there (the save, or `OLD`), the second `OLD`, the link names the second, and no temporary file
+  // is left.
+  withProject.for([
+    ["saved", SAVED],
+    ["left as it was", OLD],
+  ] as const)("keeps a link retargeted meanwhile, its first file %s", ([, first], { project }) => {
+    project.write("messages/first.po", OLD);
+    project.write("messages/second.po", OLD);
+    symlinkSync("first.po", project.path("messages/nb.po"));
+    const ops: CatalogWriteOps = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+        writeFileSync(project.path("messages/first.po"), first);
+        symlinkSync("second.po", project.path("messages/nb.next"));
+        renameSync(project.path("messages/nb.next"), project.path("messages/nb.po"));
+      },
+    };
+
+    expect(
+      writeCatalogFile(ops, project.path("messages/nb.po"), NEW, {
+        _tag: "IfHolds",
+        holds: (target) => readFileSync(target, "utf8") === OLD,
+      })
+    ).toEqual({ _tag: "Changed" });
+    expect({
+      first: project.read("messages/first.po"),
+      second: project.read("messages/second.po"),
+      link: readlinkSync(project.path("messages/nb.po")),
+      files: readdirSync(project.path("messages")).toSorted(),
+    }).toEqual({ first, second: OLD, link: "second.po", files: ["first.po", "nb.po", "second.po"] });
   });
 });
 
@@ -273,7 +313,7 @@ describe("writeCatalogFile on Node's files", () => {
         opened.push(statSync(path).mode & 0o777);
         return fd;
       };
-      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text, () => true);
+      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text, { _tag: "Overwrite" });
       process.stdout.write(JSON.stringify(opened));
     `;
     const ran = spawnSync(
@@ -475,7 +515,7 @@ describe("extract --watch on a catalog under an include root", () => {
       const { ops, temps } = recordingTemps();
       const files = CatalogFiles.layer({
         ...NODE_CATALOG_FILES,
-        write: (path, text, holds) => writeCatalogFile(ops, path, text, holds),
+        write: (path, text, check) => writeCatalogFile(ops, path, text, check),
       });
       const events = deliveredEvents();
       const { reports } = yield* startWatch(project, { files, mode: NATIVE, events: events.layer });
