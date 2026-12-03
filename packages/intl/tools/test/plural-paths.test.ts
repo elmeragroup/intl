@@ -459,6 +459,16 @@ describe("PluralCountDropped", () => {
       "{n, plural, =0 {{d, date, ::yMMMd}} one {{d, date, ::MMMdy}} other {# Ziele {d, date, ::yMMMd}}}",
       [droppedEach("{n, plural}", "=0", 0, "one", 1)],
     ],
+    // ICU takes control characters in a named style. The `=0` arm formats m once, with a style whose name spells the
+    // judge's own token delimiters between `a` and `b`; the `one` arm formats m twice, with `a` and `b`. One number is
+    // never two: the translation renders two texts for 0 and 1, as the source does.
+    [
+      "a named style that spells the token delimiters, one number against two",
+      "{n, plural, other {# goals}} {m, number}",
+      "de",
+      "{n, plural, =0 {{m, number, a\u0001\u00012\u0002m\u00020\u0002s:b}} one {{m, number, a}{m, number, b}} other {# Ziele {m, number}}}",
+      [],
+    ],
     // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
     [
       "ja other for a source telling only 1 apart",

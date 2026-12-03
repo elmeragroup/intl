@@ -441,8 +441,9 @@ function render(side: Side, path: Path): Rendered {
 
 // A styled argument's form in its token: `null` for the default format; otherwise its style keyed as the compiler
 // dedupes it (`styleKey`), a skeleton by the options it parses to, so `::sign-always group-off` and
-// `::group-off sign-always` (or `::+!` and `::sign-always`, or `::yMMMd` and `::MMMdy`) render alike. Computed once per
-// node and side: every path renders the node alike.
+// `::group-off sign-always` (or `::+!` and `::sign-always`, or `::yMMMd` and `::MMMdy`) render alike. The key is
+// JSON-escaped: ICU takes control characters in a named style, and one written raw could forge the token's delimiters,
+// making one argument's token read as two. Computed once per node and side: every path renders the node alike.
 function styleForm(side: Side, element: Styled): string {
   const known = side.styles.get(element);
 
@@ -453,7 +454,9 @@ function styleForm(side: Side, element: Styled): string {
   const form =
     element.style === null || element.style === undefined
       ? "null"
-      : styleKey(element.type === 2 ? numberStyle(element.style) : dateTimeStyle(element.style));
+      : JSON.stringify(
+          styleKey(element.type === 2 ? numberStyle(element.style) : dateTimeStyle(element.style))
+        );
   side.styles.set(element, form);
 
   return form;
