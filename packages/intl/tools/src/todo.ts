@@ -14,7 +14,7 @@ import { catalogIdentities } from "./catalog-files";
 import { isSourceLocale, missingMessageProblem } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalogWith } from "./catalog-preflight";
-import { printProblems, ProblemsFound } from "./command-run";
+import { dieOnUnclassifiedIo, printProblems, ProblemsFound } from "./command-run";
 import { entryBasis } from "./entry-basis";
 import { renderJsonDocument } from "./json-report";
 import { pluralCategories } from "./plural-categories";
@@ -217,68 +217,66 @@ const workOf = /* @__PURE__ */ Effect.fnUntraced(function* (
  * @param request - The locale and limit, or a summary.
  * @returns The work, or every problem that refuses it; I/O the commands do not classify is a defect, as for `check`.
  */
-export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(
-  function* (configPath: string, request: TodoRequest) {
-    // The locale's own refusal before any scan (the preflight repeats it): a mistyped locale costs no project scan.
-    const loaded = yield* loadProject(configPath, request._tag === "Locale" ? request.locale : undefined);
+export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(function* (
+  configPath: string,
+  request: TodoRequest
+) {
+  // The locale's own refusal before any scan (the preflight repeats it): a mistyped locale costs no project scan.
+  const loaded = yield* loadProject(configPath, request._tag === "Locale" ? request.locale : undefined);
 
-    if (loaded._tag === "Refused") {
-      return refuse(loaded.problems);
-    }
+  if (loaded._tag === "Refused") {
+    return refuse(loaded.problems);
+  }
 
-    const { config, formats } = loaded;
+  const { config, formats } = loaded;
 
-    // Sites only for a locale's items: a summary lists none.
-    const scanned = yield* scanProject(config, { sites: request._tag === "Locale" });
+  // Sites only for a locale's items: a summary lists none.
+  const scanned = yield* scanProject(config, { sites: request._tag === "Locale" });
 
-    if (scanned._tag === "Failed") {
-      return refuse(scanned.problems);
-    }
+  if (scanned._tag === "Failed") {
+    return refuse(scanned.problems);
+  }
 
-    const resolved = resolveFormats(formats);
-    const sources = checkSources(scanned, resolved);
+  const resolved = resolveFormats(formats);
+  const sources = checkSources(scanned, resolved);
 
-    if (sources.problems.length > 0) {
-      return refuse(sources.problems);
-    }
+  if (sources.problems.length > 0) {
+    return refuse(sources.problems);
+  }
 
-    const locales =
-      request._tag === "Locale"
-        ? [request.locale]
-        : config.locales.filter((locale) => !isSourceLocale(locale));
-    const { problems, work } = yield* workOf(
-      config,
-      locales,
-      sources.compiled,
-      resolved,
-      request._tag === "Locale" ? { _tag: "List", limit: request.limit } : { _tag: "Count" }
-    );
+  const locales =
+    request._tag === "Locale" ? [request.locale] : config.locales.filter((locale) => !isSourceLocale(locale));
+  const { problems, work } = yield* workOf(
+    config,
+    locales,
+    sources.compiled,
+    resolved,
+    request._tag === "Locale" ? { _tag: "List", limit: request.limit } : { _tag: "Count" }
+  );
 
-    if (problems.length > 0) {
-      return refuse(problems);
-    }
+  if (problems.length > 0) {
+    return refuse(problems);
+  }
 
-    if (request._tag === "Summary") {
-      return {
-        _tag: "Listed",
-        fields: { locales: Object.fromEntries(work.map(({ locale, remaining }) => [locale, remaining])) },
-      } satisfies TodoReport;
-    }
-
-    const [listed] = work;
-
+  if (request._tag === "Summary") {
     return {
       _tag: "Listed",
-      fields: {
-        locale: request.locale,
-        plural: pluralOf(request.locale),
-        items: listed?.items ?? [],
-        remaining: listed?.remaining ?? 0,
-      },
+      fields: { locales: Object.fromEntries(work.map(({ locale, remaining }) => [locale, remaining])) },
     } satisfies TodoReport;
-  },
-  /* @__PURE__ */ Effect.catchTag("ProjectIoFailed", (failure) => Effect.die(failure.cause))
-);
+  }
+
+  const [listed] = work;
+
+  return {
+    _tag: "Listed",
+    fields: {
+      locale: request.locale,
+      plural: pluralOf(request.locale),
+      items: listed?.items ?? [],
+      remaining: listed?.remaining ?? 0,
+    },
+  } satisfies TodoReport;
+}, dieOnUnclassifiedIo);
 
 // The report as text: a count per locale, or the items, then the locale's count.
 function textReport(fields: TodoFields): string {
