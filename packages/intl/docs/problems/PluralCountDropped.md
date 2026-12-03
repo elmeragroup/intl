@@ -10,7 +10,7 @@ The source tells its counts apart: for each, it renders text no other count rend
 
 Every other argument is held at one value at a time: each combination of the values that select different arms, of the source's and the translation's selectors together, so a branch of a `select` is judged on its own. Where the source itself renders one text for several counts (`one {# ticket} other {tickets}`, or `hide {Goals}` in one branch of a `select`), the translation may too.
 
-The counts are a sample, 0 to 1000, 1,000,000 and 2,000,000, and each of those plus the plural's `offset`, where the sum is not negative. The sample is a witness, not a proof: an arm that passes may still read wrong for a count outside it. Negative and fractional values are no counts, so they are outside it. The rule stands down for a locale whose plural rules Node does not have, and for an entry with more than 256 combinations of values that select different arms.
+The counts are a sample, 0 to 1000, 1,000,000 and 2,000,000, and each of those plus the plural's `offset`, where the sum is not negative. The sample is a witness, not a proof: an arm that passes may still read wrong for a count outside it. Negative and fractional values are no counts, so they are outside it. The rule stands down for a locale whose plural rules Node does not have, for an entry with more than 256 combinations of values that select different arms, and for an argument with more than 4096 values to try: each distinct `offset` on it adds the sample shifted by it, so a few nearby offsets stay near a thousand values, while five offsets far apart pass the bound.
 
 ## Why it fails
 

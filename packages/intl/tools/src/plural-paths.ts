@@ -22,6 +22,11 @@ type Plural = Extract<Element, { type: 6 }>;
 /** Above this many paths in one entry, both rules stand down: nesting multiplies them. */
 export const MAX_PATHS = 256;
 
+// Above this many candidates for one argument, both rules stand down: each distinct offset on it adds the sample shifted
+// by it (1003 values), so offsets far apart multiply the values every selector on it dispatches. A few nearby offsets
+// overlap the sample and stay near 1003; four far apart reach 4012.
+const MAX_CANDIDATES = 4096;
+
 // The counts the sample tries for a plural argument: none are negative or fractional, which are no counts. A witness,
 // not a proof: an arm's text may still read wrong for a count outside it.
 const BASE_SAMPLE: ReadonlyArray<number> = [
@@ -79,7 +84,7 @@ export type DroppedExactCase = {
 
 /**
  * What the two rules found in one translation, or why they stood down for it: a locale Node has no plural rules for
- * (see `pluralCategories`), more than `MAX_PATHS` paths, or an argument one message selects on as text and the other as
+ * (see `pluralCategories`), more than `MAX_PATHS` paths, an argument with more than 4096 values to try (distinct offsets far apart), or an argument one message selects on as text and the other as
  * a number (an `ArgumentKindMismatch` or `ArgumentKindConflict`, reported as such).
  */
 export type PluralPaths =
@@ -88,7 +93,7 @@ export type PluralPaths =
       readonly droppedCounts: ReadonlyArray<DroppedCount>;
       readonly droppedExactCases: ReadonlyArray<DroppedExactCase>;
     }
-  | { readonly _tag: "StoodDown"; readonly reason: "locale" | "paths" | "kinds" };
+  | { readonly _tag: "StoodDown"; readonly reason: "locale" | "paths" | "candidates" | "kinds" };
 
 // One side of the comparison: a message and the locale whose rules its plurals select by.
 type Side = { readonly ast: ReadonlyArray<Element>; readonly locale: string };
@@ -156,7 +161,13 @@ export function judgePluralPaths(
       return { _tag: "StoodDown", reason: "kinds" };
     }
 
-    classes.set(argument, dispatchClasses(on));
+    const of = dispatchClasses(on);
+
+    if (of === undefined) {
+      return { _tag: "StoodDown", reason: "candidates" };
+    }
+
+    classes.set(argument, of);
   }
 
   const count = [...classes.values()].reduce((product, of) => product * of.length, 1);
@@ -197,10 +208,11 @@ function selectorsOf(ast: ReadonlyArray<Element>): Array<Selector> {
 // One argument's dispatch classes, over its candidates: for a plural argument the sample, each value of it shifted by
 // every offset on the argument, and every `=N` key; for a select argument every key but `other`, and one value matching
 // none (which `other` renders). A negative value (a negative offset shifts some below zero, and `=-1` is one) is a
-// candidate, since the runtime dispatches it, but no sampled count.
+// candidate, since the runtime dispatches it, but no sampled count. `undefined` above `MAX_CANDIDATES`, counted as the
+// candidates are gathered, so no more than one sample past the cap is built.
 function dispatchClasses(
   on: ReadonlyArray<{ readonly s: Selector; readonly side: Side }>
-): Array<DispatchClass> {
+): Array<DispatchClass> | undefined {
   const sample = new Set<number>();
   const candidates = new Map<string, Value>();
 
@@ -222,6 +234,10 @@ function dispatchClasses(
           sample.add(count);
         }
       });
+
+      if (candidates.size > MAX_CANDIDATES) {
+        return undefined;
+      }
     }
     on.forEach(({ s }) =>
       Object.keys(s.options)
@@ -231,6 +247,10 @@ function dispatchClasses(
           candidates.set(`c${count}`, { _tag: "Count", count });
         })
     );
+  }
+
+  if (candidates.size > MAX_CANDIDATES) {
+    return undefined;
   }
 
   const classes = new Map<string, { value: Value; counts: number; smallest: Array<number> }>();
@@ -272,30 +292,43 @@ function armOf(selector: Selector, value: Value, locale: string): string {
     return `=${value.count}`;
   }
 
+  // Exact keys and `other` alone need no category: dispatch takes `other` for every value no exact key matches.
+  if (!hasCategoryArm(selector)) {
+    return "other";
+  }
+
   const category = categoryOf(locale, selector.pluralType ?? "cardinal", value.count - selector.offset);
 
   return Object.hasOwn(selector.options, category) ? category : "other";
 }
 
-// The rules ask for the same few thousand counts in every entry of a catalog.
-const CATEGORY = new Map<string, string>();
+// One `Intl.PluralRules` per locale and type, a handful in a process. Categories are not memoized: an entry asks for at
+// most `MAX_CANDIDATES` per selector, and a memo kept across entries grew with every distinct offset in a catalog.
 const RULES = new Map<string, Intl.PluralRules>();
 
 function categoryOf(locale: string, type: PluralType, value: number): string {
-  const id = `${locale}\u0000${type}\u0000${value}`;
-  const known = CATEGORY.get(id);
+  const id = `${locale}\u0000${type}`;
+  const rules = RULES.get(id) ?? new Intl.PluralRules(locale, { type });
+  RULES.set(id, rules);
+
+  return rules.select(value);
+}
+
+// Whether a plural has an arm keyed by a category, which dispatch must ask the rules for. Weakly held by the parsed
+// node, so nothing outlives the entry's AST.
+const CATEGORY_ARMS = new WeakMap<Plural, boolean>();
+
+function hasCategoryArm(selector: Plural): boolean {
+  const known = CATEGORY_ARMS.get(selector);
 
   if (known !== undefined) {
     return known;
   }
 
-  const rulesId = `${locale}\u0000${type}`;
-  const rules = RULES.get(rulesId) ?? new Intl.PluralRules(locale, { type });
-  RULES.set(rulesId, rules);
-  const category = rules.select(value);
-  CATEGORY.set(id, category);
+  const keyed = Object.keys(selector.options).some((key) => key !== "other" && !key.startsWith("="));
+  CATEGORY_ARMS.set(selector, keyed);
 
-  return category;
+  return keyed;
 }
 
 // Render one side on one path to a text: literal text as written, and a token in place of each argument displayed and

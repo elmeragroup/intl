@@ -517,3 +517,22 @@ describe("the path cap", () => {
     ).toEqual(expected);
   });
 });
+
+// The cap on one argument's candidates, 4096: each distinct offset on it adds the sample shifted by it. The sample is
+// 1003 values (0 to 1000, 1,000,000 and 2,000,000); offsets 10,000,000 apart shift it to disjoint values, so offset 0
+// and k further offsets give 1003 × (k + 1) candidates: 4012 for k = 3, judged; 5015 for k = 4, and 41,123 for the
+// reviewers' 40 negative offsets, where both rules stand down, although the translation drops the count.
+describe("the candidate cap", () => {
+  const offsets = (count: number) =>
+    Array.from({ length: count }, (_, i) => `{n, plural, offset:-${(i + 1) * 10_000_000} other {}}`).join("");
+
+  test.for([
+    [3, [dropped("{n, plural}", "other", 0, 2)]],
+    [4, []],
+    [40, []],
+  ] as const)("%i offsets beside the plural", ([count, expected]) => {
+    expect(
+      judge(`${offsets(count)}${GOALS}`, `${offsets(count)}{n, plural, one {# Ziel} other {Ziele}}`, "de")
+    ).toEqual(expected);
+  });
+});
