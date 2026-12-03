@@ -48,19 +48,30 @@ type BlockPlan =
   | { readonly _tag: "Write"; readonly action: InitAction; readonly text: string }
   | { readonly _tag: "Invalid"; readonly reason: string };
 
+// A line break, in any of the three conventions: CRLF first, so it is one break, not a CR and an LF.
+const LINE_BREAK = /\r\n|\r|\n/gu;
+// The first of them, which the block takes.
+const FIRST_BREAK = /\r\n|\r|\n/u;
+
 // Where each line that is a marker standing alone sits: the marker's own index in the text. A marker counts only as a
-// whole line, ignoring the whitespace around it and the line ending; one mentioned inside other text (a backticked
-// `<!-- elmera-intl:start -->` in prose) is ordinary text.
+// whole line, ignoring the whitespace around it and the line break (LF, CRLF or a lone CR); one mentioned inside other
+// text (a backticked `<!-- elmera-intl:start -->` in prose) is ordinary text.
 function standaloneMarkers(text: string, marker: string): ReadonlyArray<number> {
   const found: Array<number> = [];
   let lineStart = 0;
-  for (const line of text.split("\n")) {
-    if (line.trim() === marker) {
-      found.push(lineStart + line.indexOf(marker));
-    }
+  const line = (end: number) => {
+    const content = text.slice(lineStart, end);
 
-    lineStart += line.length + 1;
+    if (content.trim() === marker) {
+      found.push(lineStart + content.indexOf(marker));
+    }
+  };
+  for (const lineBreak of text.matchAll(LINE_BREAK)) {
+    line(lineBreak.index);
+    lineStart = lineBreak.index + lineBreak[0].length;
   }
+
+  line(text.length);
 
   return found;
 }
@@ -80,8 +91,8 @@ function layoutProblem(starts: number, ends: number): string {
  * The file's next text: the block alone for a file that does not exist; the file, a blank line, then the block for
  * one without marker lines (an empty file gets the block alone); and, for exactly one start marker line before exactly
  * one end marker line, the file with only the span from the one marker to the other replaced. A marker counts only as
- * a line of its own (`standaloneMarkers`). Any other layout is `Invalid`. A file whose first line break is CRLF gets
- * the block with CRLF line breaks, and a byte order mark at the file's start stays there. The action is `unchanged`
+ * a line of its own (`standaloneMarkers`). Any other layout is `Invalid`. The block takes the file's first line break,
+ * LF, CRLF or a lone CR, and a byte order mark at the file's start stays there. The action is `unchanged`
  * when the text would be the file's own.
  *
  * @param existing - The file's text; undefined when it does not exist.
@@ -94,8 +105,7 @@ function planBlock(existing: string | undefined): BlockPlan {
 
   // A byte order mark needs no case of its own: an append keeps it as the file's first character, and `trim` reads it
   // as whitespace before a marker on the first line, which the replacement keeps as it keeps an indent.
-  const firstBreak = existing.indexOf("\n");
-  const eol = firstBreak > 0 && existing[firstBreak - 1] === "\r" ? "\r\n" : "\n";
+  const eol = FIRST_BREAK.exec(existing)?.[0] ?? "\n";
   const block = BLOCK.replaceAll("\n", eol);
   const starts = standaloneMarkers(existing, START);
   const ends = standaloneMarkers(existing, END);

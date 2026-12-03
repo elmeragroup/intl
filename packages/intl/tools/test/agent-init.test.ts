@@ -181,6 +181,21 @@ describe("init --agent", () => {
     expect(project.read("AGENTS.md")).toBe(`# Project\r\n${CRLF_BLOCK}\r\n`);
   });
 
+  // A file whose lines end in a lone CR (classic Mac OS): its marker lines are lines of their own, so the one block is
+  // replaced, never appended as a second, and the new block takes the file's CR breaks.
+  it("replaces a block in a CR-only file with a CR block", async ({ project }) => {
+    project.write(
+      "AGENTS.md",
+      "# Project\r<!-- elmera-intl:start -->\rOld.\r<!-- elmera-intl:end -->\rAfter.\r"
+    );
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+    const after = project.read("AGENTS.md");
+    expect(after).toBe(`# Project\r${BLOCK.join("\r")}\rAfter.\r`);
+    expect(after.split("<!-- elmera-intl:start -->")).toHaveLength(2);
+  });
+
   // Any marker layout but one start before one end leaves no one span that is the block: refused, the file untouched.
   it.for([
     [
