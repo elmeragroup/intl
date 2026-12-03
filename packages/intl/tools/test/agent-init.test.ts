@@ -3,7 +3,17 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import { Buffer } from "node:buffer";
-import { existsSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
@@ -370,13 +380,55 @@ describe("init --agent", () => {
     };
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, holds) => writeCatalogFile(ops, path, text, holds),
+      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
     };
     const run = await cliWith(project, files, ["init", "--agent", "--json"]);
 
     expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
     expect(saves).toBe(1);
     expect(project.read("AGENTS.md")).toBe(`# Project\n\nSaved meanwhile.\n\n${LF_BLOCK}\n`);
+  });
+
+  // AGENTS.md a link to first.md, saved and retargeted to second.md after the write's temporary file is flushed,
+  // through Node's own write operations: the rename would land on first.md, which the path no longer names, over the
+  // save. Oracle: the contract by hand: nothing is renamed; the run plans again from the file the link now names and
+  // writes the block into it. first.md keeps the save byte for byte, the link stays as retargeted.
+  it("plans again when its link is retargeted while its write flushed", async ({ project }) => {
+    project.write("first.md", "# Project\n");
+    project.write("second.md", "# Project\n");
+    symlinkSync("first.md", project.path("AGENTS.md"));
+    let saves = 0;
+    const ops = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd: number) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+
+        if (saves === 0) {
+          saves += 1;
+          writeFileSync(project.path("first.md"), "# Project\n\nSaved meanwhile.\n");
+          symlinkSync("second.md", project.path("AGENTS.next"));
+          renameSync(project.path("AGENTS.next"), project.path("AGENTS.md"));
+        }
+      },
+    };
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+    };
+    const run = await cliWith(project, files, ["init", "--agent", "--json"]);
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+    expect({
+      saves,
+      first: project.read("first.md"),
+      link: readlinkSync(project.path("AGENTS.md")),
+      second: project.read("second.md"),
+    }).toEqual({
+      saves: 1,
+      first: "# Project\n\nSaved meanwhile.\n",
+      link: "second.md",
+      second: `# Project\n\n${LF_BLOCK}\n`,
+    });
   });
 
   // A save that changes only bytes the lenient decoding reads alike: a literal U+FFFD (EF BF BD) becomes a
