@@ -322,6 +322,29 @@ describe("writeCatalogFile on a path with no target", () => {
         "c0.po": OLD,
       },
     },
+    // A final component of `.`, which `join` collapses onto the missing file before it (the code before created
+    // `missing.po`, and replaced da's link to `absent.po` with a regular file).
+    {
+      case: "a dangling link to missing.po/.",
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("missing.po/.", project.path("messages/sv.po"));
+      },
+      code: "ENOENT",
+      after: { "sv.po": "-> missing.po/." },
+    },
+    {
+      case: "a link to da.po/., da.po a dangling link",
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("da.po/.", project.path("messages/sv.po"));
+        symlinkSync("absent.po", project.path("messages/da.po"));
+      },
+      code: "ENOENT",
+      after: { "da.po": "-> absent.po", "sv.po": "-> da.po/." },
+    },
     {
       case: "a link with a `..` after a missing directory",
       path: "messages/sv.po",
