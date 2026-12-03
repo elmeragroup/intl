@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { join } from "node:path";
 
-import { ioEdge, platformFailed, readText } from "./catalog-files";
+import { decodeUtf8, ioEdge, platformFailed } from "./catalog-files";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "./catalog-write";
 import { printProblems, ProblemsFound } from "./command-run";
 import { renderJsonDocument } from "./json-report";
@@ -127,9 +127,40 @@ type InitReport =
   | { readonly _tag: "Refused"; readonly problems: ReadonlyArray<Problem> }
   | { readonly _tag: "Done"; readonly fields: InitFields };
 
+// The file's text as it is now: undefined when it does not exist (as the file system says: a dangling link is no file
+// yet, and the write creates its target), or `NotUtf8` when its bytes are not UTF-8, which no plan may rewrite.
+const readAgentsFile = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
+  const files = yield* FileSystem.FileSystem;
+  const bytes = yield* files.exists(path).pipe(
+    Effect.flatMap((exists) => (exists ? files.readFile(path) : Effect.undefined)),
+    Effect.mapError(platformFailed("read"))
+  );
+
+  if (bytes === undefined) {
+    return { _tag: "Absent" } as const;
+  }
+
+  const text = decodeUtf8(bytes);
+
+  return text === undefined ? ({ _tag: "NotUtf8" } as const) : ({ _tag: "Text", text } as const);
+});
+
+const refusal = (reason: string): InitReport => ({
+  _tag: "Refused",
+  problems: [
+    {
+      code: "AgentsBlockInvalid",
+      message: `${AGENTS_MD} ${reason}`,
+      fix: `keep exactly one ${START} line before one ${END} line around the elmera-intl block, or remove every marker to have the block appended, then run \`elmera-intl init --agent\` again`,
+      file: AGENTS_MD,
+    },
+  ],
+});
+
 // The file beside the config, planned and, unless unchanged, written: atomically, through the catalogs' writer
 // (`writeCatalogFile`), so an interrupted run leaves the old file or the new one, a symlinked file stays a link, the
-// file keeps its mode, and a read-only one fails with `EACCES`, a crash as every I/O the commands do not classify.
+// file keeps its mode, and a read-only one fails with `EACCES`, a crash as every I/O the commands do not classify. A
+// file that is not UTF-8 is refused before any plan: a lenient decoding would write U+FFFD over its bytes.
 const initReport = /* @__PURE__ */ Effect.fn("elmera-intl.init")(
   function* (configPath: string) {
     const loaded = yield* readConfig(configPath);
@@ -139,23 +170,16 @@ const initReport = /* @__PURE__ */ Effect.fn("elmera-intl.init")(
     }
 
     const path = join(loaded.config.root, AGENTS_MD);
-    const files = yield* FileSystem.FileSystem;
-    // Absent as the file system says: a dangling link is no file yet, and the write creates its target.
-    const existing = yield* files.exists(path).pipe(
-      Effect.flatMap((exists) => (exists ? readText(files, path) : Effect.undefined)),
-      Effect.mapError(platformFailed("read"))
-    );
-    const plan = planBlock(existing);
+    const read = yield* readAgentsFile(path);
+
+    if (read._tag === "NotUtf8") {
+      return refusal("is not UTF-8 text");
+    }
+
+    const plan = planBlock(read._tag === "Text" ? read.text : undefined);
 
     if (plan._tag === "Invalid") {
-      const problem: Problem = {
-        code: "AgentsBlockInvalid",
-        message: `${AGENTS_MD} ${plan.reason}`,
-        fix: `keep exactly one ${START} line before one ${END} line around the elmera-intl block, or remove every marker to have the block appended, then run \`elmera-intl init --agent\` again`,
-        file: AGENTS_MD,
-      };
-
-      return { _tag: "Refused", problems: [problem] } satisfies InitReport;
+      return refusal(plan.reason);
     }
 
     if (plan.action !== "unchanged") {

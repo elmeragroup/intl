@@ -2,7 +2,8 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import { existsSync, realpathSync, statSync, utimesSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
@@ -251,6 +252,44 @@ describe("init --agent", () => {
     project.write("AGENTS.md", "# Project\n  <!-- elmera-intl:start -->  \nOld.\n\t<!-- elmera-intl:end -->\nAfter.\n");
     expect((await cli(project, "init", "--agent")).code).toBe(0);
     expect(project.read("AGENTS.md")).toBe(`# Project\n  ${LF_BLOCK}\nAfter.\n`);
+  });
+
+  // A file that is not UTF-8 is refused, untouched: decoding it leniently would rewrite each bad byte as U+FFFD. Latin-1
+  // `å` is the lone byte 0xE5, Windows-1252 `é` the lone byte 0xE9, neither UTF-8.
+  it.for([
+    ["Latin-1 `På plass`", "# P\u00E5 plass\n"],
+    ["Windows-1252 `Café`", "# Caf\u00E9\n"],
+  ] as const)("refuses a %s file as AgentsBlockInvalid, its bytes untouched", async ([, text], { project }) => {
+    const bytes = Uint8Array.from(text, (character) => character.codePointAt(0) ?? 0);
+    writeFileSync(project.path("AGENTS.md"), bytes);
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect([run.code, run.stderr]).toEqual([1, ""]);
+    expect(JSON.parse(run.stdout)).toEqual({
+      schemaVersion: 1,
+      ok: false,
+      problems: [{ code: "AgentsBlockInvalid", message: "AGENTS.md is not UTF-8 text", fix: FIX, file: "AGENTS.md" }],
+    });
+    expect(new Uint8Array(readFileSync(project.path("AGENTS.md")))).toStrictEqual(bytes);
+  });
+
+  // A byte order mark stays the file's first bytes, on an append, a replacement, and a rerun that writes nothing.
+  it.for([
+    ["appended to", "\uFEFF# Project\n", `\uFEFF# Project\n\n${LF_BLOCK}\n`],
+    [
+      "replaced in",
+      "\uFEFF<!-- elmera-intl:start -->\nOld.\n<!-- elmera-intl:end -->\n",
+      `\uFEFF${LF_BLOCK}\n`,
+    ],
+  ] as const)("keeps a byte order mark in a file the block is %s", async ([, before, after], { project }) => {
+    project.write("AGENTS.md", before);
+    expect((await cli(project, "init", "--agent")).code).toBe(0);
+    expect(readFileSync(project.path("AGENTS.md")).subarray(0, 3)).toStrictEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+    expect(project.read("AGENTS.md")).toBe(after);
+
+    expect((await cli(project, "init", "--agent", "--json")).stdout).toBe(
+      doneDocument(agentsPath(project), "unchanged")
+    );
   });
 
   // Every command the block names is one the CLI runs, with `--config` where the block says to pass it: with its
