@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import { Buffer } from "node:buffer";
 import {
   existsSync,
@@ -5,6 +8,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -16,6 +20,7 @@ import { describe, expect, test } from "vitest";
 import type { CatalogFileSystem } from "../src/catalog-files";
 import { NODE_CATALOG_FILES } from "../src/catalog-files";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
+import { NodePlatform } from "../src/project-services";
 import type { CliRun } from "./apply-project";
 import { cli as runCli } from "./apply-project";
 import type { Project } from "./project-fixture";
@@ -84,6 +89,38 @@ describe("init --agent", () => {
 
     expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "created"), stderr: "" });
     expect(project.read("AGENTS.md")).toBe(`${LF_BLOCK}\n`);
+  });
+
+  // AGENTS.md removed right after the file system says it exists, before it is read. Oracle: the contract by hand: a
+  // file gone by its read is absent, so init creates it with the block, rather than crashing on the read's ENOENT.
+  it("creates AGENTS.md removed after its existence check", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\n");
+    const agents = project.path("AGENTS.md");
+    let removed = false;
+    const platform = Layer.effect(
+      FileSystem.FileSystem,
+      FileSystem.FileSystem.useSync((live) => ({
+        ...live,
+        exists: (path: string) =>
+          live.exists(path).pipe(
+            Effect.tap((exists) =>
+              Effect.sync(() => {
+                if (exists && !removed && path === agents) {
+                  removed = true;
+                  rmSync(agents);
+                }
+              })
+            )
+          ),
+      }))
+    ).pipe(Layer.provideMerge(NodePlatform));
+    const run = await runCli(project, ["init", "--agent", "--json"], { platform });
+
+    expect({ run, removed, agents: project.read("AGENTS.md") }).toEqual({
+      run: { code: 0, stdout: doneDocument(agentsPath(project), "created"), stderr: "" },
+      removed: true,
+      agents: `${LF_BLOCK}\n`,
+    });
   });
 
   it.for([
