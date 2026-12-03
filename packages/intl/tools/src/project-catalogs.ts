@@ -194,18 +194,21 @@ export function catalogIdentity(path: string): CatalogIdentity | undefined {
 }
 
 // A missing target's part below its nearest existing ancestor, folded as a volume that ignores case and Unicode
-// normalization (APFS, NTFS, HFS+ by default) compares names.
+// normalization (APFS, NTFS, HFS+ by default) compares names. Upper-casing first takes the case aliases lower-casing
+// alone keeps apart (`ſ` and `S`, `ς` and `σ`) to one letter, so they fold together as such a volume folds them; it
+// may fold a few names a volume keeps apart, which errs toward refusing, as the case rule below does.
 const folded = (identity: CatalogIdentity) =>
-  identity.target.slice(identity.existing.length).normalize("NFC").toLowerCase();
+  identity.target.slice(identity.existing.length).normalize("NFD").toUpperCase().toLowerCase();
 
 /**
  * Whether two catalog paths name one file: their targets are one real path, or both exist with one `(dev, ino)` (hard
  * links), or neither exists yet and both lie below one existing directory under names that differ only by case or
- * Unicode normalization. On a volume that folds case (macOS, Windows by default) such names are one file the first
- * write creates and the second replaces; the kernel cannot say so before either exists, so they are taken as one
- * everywhere. The rare cost is a config whose catalog paths differ by case alone, on a case-sensitive volume, refused
- * until its catalogs exist. An inode of 0 (a file system with no stable inodes) is no id: two such files would match
- * by their number alone, so they match by path only. A path with no identity names no file another could share.
+ * Unicode normalization (`ſ.po` and `S.po` too). On a volume that folds case (macOS, Windows by default) such names are
+ * one file the first write creates and the second replaces; the kernel cannot say so before either exists, so they are
+ * taken as one everywhere. The rare cost is a config whose catalog paths differ by case alone (or by such an alias), on
+ * a case-sensitive volume, refused until its catalogs exist. An inode of 0 (a file system with no stable inodes) is no
+ * id: two such files would match by their number alone, so they match by path only. A path with no identity names no
+ * file another could share.
  *
  * @param left - One identity.
  * @param right - The other.

@@ -282,6 +282,18 @@ describe("sharedCatalogs", () => {
       identities: [at("/m/n\u00E5.po"), at("/m/na\u030A.po")],
       expected: [{ index: 1, first: 0 }],
     },
+    // Unicode case aliases a volume folding case takes as one name, which lower-casing alone keeps apart: `ſ` (long s)
+    // upper-cases to `S`, and final `ς` to `Σ`, as `σ` does.
+    {
+      case: "two missing names that differ by a long s",
+      identities: [at("/m/S.po"), at("/m/\u017F.po")],
+      expected: [{ index: 1, first: 0 }],
+    },
+    {
+      case: "two missing names that differ by a final sigma",
+      identities: [at("/m/\u03C3.po"), at("/m/\u03C2.po")],
+      expected: [{ index: 1, first: 0 }],
+    },
     {
       case: "two missing directories that differ by case below one existing one",
       identities: [at("/m/nb/catalog.po", undefined, "/m"), at("/m/NB/catalog.po", undefined, "/m")],
@@ -387,6 +399,18 @@ describe("locales whose catalogs are one file", () => {
       setup: (project) => {
         mkdirSync(project.path("messages"));
         symlinkSync("NB.po", project.path("messages/sv.po"));
+      },
+      summary: "1 messages; wrote 0 file(s)\n",
+      nb: "absent",
+    },
+    // `S.po` and `ſ.po` fold to one name (`ſ` upper-cases to `S`): nb's and sv's dangling links name one missing file.
+    {
+      link: "a dangling symbolic link to nb's name with a long s",
+      command: "extract",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("S.po", project.path("messages/nb.po"));
+        symlinkSync("\u017F.po", project.path("messages/sv.po"));
       },
       summary: "1 messages; wrote 0 file(s)\n",
       nb: "absent",
