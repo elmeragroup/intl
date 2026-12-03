@@ -253,6 +253,22 @@ describe("deny by default", () => {
       `import { T, Plural } from "${PKG}/react";\nconst v = "# things"; const x = <T>Got <Plural n={1} other={v} /></T>;`,
       "must be a string literal",
     ],
+    // Oracle: CLDR's English cardinal rules select only `one` and `other`, so these forms never render.
+    [
+      "<Plural> zero",
+      `import { T, Plural } from "${PKG}/react";\nconst n = 0; const x = <T>Got <Plural n={n} zero="none" other="# things" /></T>;`,
+      "<Plural> form `zero`: English never selects `zero`; use `_0` for exactly zero",
+    ],
+    [
+      "<Plural> two",
+      `import { T, Plural } from "${PKG}/react";\nconst n = 2; const x = <T>Got <Plural n={n} two="a pair" other="# things" /></T>;`,
+      "<Plural> form `two`: English never selects `two`; use `_2` for exactly two",
+    ],
+    [
+      "<Plural> few",
+      `import { T, Plural } from "${PKG}/react";\nconst n = 3; const x = <T>Got <Plural n={n} few="a few" other="# things" /></T>;`,
+      "<Plural> form `few`: English never selects `few`",
+    ],
     [
       "<Select> without other",
       `import { T, Select } from "${PKG}/react";\nconst k = "a"; const x = <T>Got <Select k={k} _a="A" /></T>;`,

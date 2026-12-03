@@ -52,6 +52,56 @@ export function isPluralForm(name: string): boolean {
   return PLURAL_CATEGORIES.has(name) || EXACT_PLURAL_FORM.test(name);
 }
 
+// The categories English cardinal plurals never select (CLDR: `en` has `one` and `other`).
+const UNSELECTED_CATEGORIES = ["zero", "two", "few", "many"] as const;
+
+/** A CLDR plural category English cardinal plurals never select. */
+export type UnselectedCategory = (typeof UNSELECTED_CATEGORIES)[number];
+
+const isUnselectedCategory = (name: string): name is UnselectedCategory =>
+  UNSELECTED_CATEGORIES.some((category) => category === name);
+
+/**
+ * What a `<Plural>` prop name is: a form English selects (`one`, `other`, or `_<n>`), a CLDR category English never
+ * selects, or neither. `isPluralForm` holds every category, so the runtime never takes `zero` for the count.
+ */
+export type PluralProp =
+  | { readonly _tag: "Form" }
+  | { readonly _tag: "UnselectedCategory"; readonly category: UnselectedCategory }
+  | { readonly _tag: "NotForm" };
+
+/**
+ * Read a `<Plural>` prop name for the extractor, which fails a category English never selects.
+ *
+ * @param name - The prop name.
+ * @returns The prop's role.
+ */
+export function pluralProp(name: string): PluralProp {
+  if (isUnselectedCategory(name)) {
+    return { _tag: "UnselectedCategory", category: name };
+  }
+
+  return isPluralForm(name) ? { _tag: "Form" } : { _tag: "NotForm" };
+}
+
+/**
+ * Describe a `<Plural>` form English never selects, with its fix: `_<n>` for the exact number it may mean.
+ *
+ * @param category - The category (`zero`, `two`, `few` or `many`).
+ * @returns A message naming the fix.
+ */
+export function describeUnselectedCategory(category: UnselectedCategory): string {
+  switch (category) {
+    case "zero":
+      return "English never selects `zero`; use `_0` for exactly zero";
+    case "two":
+      return "English never selects `two`; use `_2` for exactly two";
+    case "few":
+    case "many":
+      return `English never selects \`${category}\`; English plurals take \`one\` and \`other\`, and \`_<n>\` for an exact number`;
+  }
+}
+
 // A select key is what intl-messageformat's parser reads as one (its identifier regex): no white space or pattern
 // syntax. Kept byte for byte, unnormalized: a decomposed `é` is its own key, as in ICU.
 const SELECT_CASE = /^_([^\p{White_Space}\p{Pattern_Syntax}]+)$/u;
