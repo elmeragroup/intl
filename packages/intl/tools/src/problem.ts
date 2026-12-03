@@ -14,6 +14,7 @@ export const PROBLEM_CODES = [
   "CatalogInvalid",
   "CatalogMissing",
   "CatalogOutOfSync",
+  "CatalogShared",
   "CatalogUnreadable",
   "ConfigInvalid",
   "EmptyMessage",

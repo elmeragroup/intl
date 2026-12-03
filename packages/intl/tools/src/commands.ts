@@ -7,7 +7,7 @@ import { relative } from "node:path";
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 
 import { checkLocale, checkSources, compileLocale } from "./catalog-check";
-import { CatalogFiles, readCatalog } from "./catalog-files";
+import { CatalogFiles, readCatalog, sharedCatalogProblems } from "./catalog-files";
 import { extractCatalogs } from "./catalog-sync";
 import type { UnreachableArm } from "./compile";
 import type { Problem } from "./problem";
@@ -54,10 +54,11 @@ export const runExtract = /* @__PURE__ */ Effect.fn("elmera-intl.extract")(funct
 });
 
 /**
- * Check that every catalog is in sync with the sources and compiles: each source message is present and translated,
- * no entry is obsolete, every msgid and msgstr parses, each translation keeps its source's arguments and tags, no two
- * keys share a wire key, the serializer version matches, and each locale's catalog (and the English one) compiles and
- * dry-formats with the app's `formats`, as the loaders will compile it.
+ * Check that every catalog is in sync with the sources and compiles: no two locales' catalogs are one file, each
+ * source message is present and translated, no entry is obsolete, every msgid and msgstr parses, each translation
+ * keeps its source's arguments and tags, no two keys share a wire key, the serializer version matches, and each
+ * locale's catalog (and the English one) compiles and dry-formats with the app's `formats`, as the loaders will
+ * compile it.
  *
  * @param config - The project config.
  * @returns Every problem found, each naming its fix, and the arms the compile does not reach, with the source files
@@ -86,7 +87,8 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   const messages = scanned.messages.length;
   // The sources are analysed once; each locale's PO is read and checked against them in turn, holding one at a time.
   const sources = checkSources(scanned);
-  const problems: Array<Problem> = [...sources.problems];
+  // Two locales whose catalogs are one file (a link, a hard link) are refused, as `extract` refuses them (#120).
+  const problems: Array<Problem> = [...sources.problems, ...(yield* sharedCatalogProblems(config))];
   for (const locale of config.locales) {
     problems.push(...checkLocale(yield* readCatalog(config, locale), sources.compiled));
   }

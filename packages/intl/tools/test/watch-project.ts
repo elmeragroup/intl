@@ -148,7 +148,7 @@ export function wrapped(
 }
 
 /**
- * Node's catalog files, running `after` once, right after the first write to `path` that lands (`"written"`) with a text
+ * Node's catalog files, running `after` once, right after the first write to `path` that lands (`Written`) with a text
  * `matches` accepts: inside the sync, after that write and before the sync takes its record.
  *
  * @param path - The catalog.
@@ -165,13 +165,13 @@ export function afterCatalogWrite(
 
   return wrapped((live) => ({
     ...live,
-    write: (target, text, guard) =>
-      live.write(target, text, guard).pipe(
+    write: (write) =>
+      live.write(write).pipe(
         Effect.tap((outcome) =>
           Effect.sync(() => {
-            if (!done && outcome === "written" && target === path && matches(text)) {
+            if (!done && outcome._tag === "Written" && write.path === path && matches(write.text)) {
               done = true;
-              after(text);
+              after(write.text);
             }
           })
         )

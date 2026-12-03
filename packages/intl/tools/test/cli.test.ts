@@ -1020,7 +1020,7 @@ describe("usage", BIN_TEST, () => {
 `;
   // Oracle: every problem code, written out by hand in the registry's order.
   const CODES =
-    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
+    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
 
   it.for([
     ["an unknown command", ["translate"], "unknown command: translate"],
@@ -1118,7 +1118,7 @@ describe("usage", BIN_TEST, () => {
     [
       "explain with part of several codes",
       ["explain", "catalog"],
-      "unknown problem code: catalog; did you mean CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogUnreadable?",
+      "unknown problem code: catalog; did you mean CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable?",
     ],
     // A path is no code: the page is looked up only for a code the registry holds.
     ["explain with a path", ["explain", "../../README"], `unknown problem code: ../../README; ${CODES}`],

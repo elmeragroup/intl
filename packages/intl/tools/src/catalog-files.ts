@@ -1,7 +1,9 @@
 // The commands' file-system edges: where a catalog is read and written, how a project's text is read through
 // `FileSystem`, and the failure of any I/O the commands do not classify. Every read goes through `FileSystem`, which
-// each host provides at its edge; the two exceptions are a catalog's guarded write (see `CatalogFiles.layer`) and a
-// watch's non-blocking read of what a sync left in a catalog (`readRegularText`).
+// each host provides at its edge; the three exceptions are a catalog's guarded write (see `CatalogFiles.layer`), the
+// lookup of which file a catalog path names (`CatalogFiles.identity`), which runs the write's own synchronous lookup
+// so that the check before a sync and the check inside each write agree, and a watch's non-blocking read of what a
+// sync left in a catalog (`readRegularText`).
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,7 +25,10 @@ import {
 import { dirname, relative, sep } from "node:path";
 
 import type { CatalogText } from "./catalog-plan";
-import { catalogPath } from "./project-catalogs";
+import { catalogShared } from "./catalog-plan";
+import type { Problem } from "./problem";
+import type { CatalogIdentity } from "./project-catalogs";
+import { catalogIdentity, catalogPath, sameCatalog, sharedCatalogs } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 
 /**
@@ -221,34 +226,111 @@ export type WriteGuard =
    */
   | { readonly _tag: "IfHolds"; readonly holds: (current: string | undefined) => boolean };
 
+/** One catalog write: the text for a path, how it treats what the path holds, and the catalogs it must not reach. */
+export type CatalogWrite = {
+  /** The catalog's path, as configured. */
+  readonly path: string;
+  /** The catalog's whole text. */
+  readonly text: string;
+  readonly guard: WriteGuard;
+  /**
+   * Every other configured catalog's path. The write is refused (`Shared`) when the file it lands on is one of
+   * theirs, as the kernel resolves both in the same call: a write earlier in the sync may have made a link reachable.
+   */
+  readonly others: ReadonlyArray<string>;
+};
+
 /** What a guarded catalog write did. */
 export type WriteOutcome =
   /** The catalog now holds the text. */
-  | "written"
+  | { readonly _tag: "Written" }
   /** The catalog already held the text, so it was not written: its mtime stays. */
-  | "unchanged"
+  | { readonly _tag: "Unchanged" }
   /** The catalog no longer holds what the guard expected, so nothing was written. */
-  | "changed";
+  | { readonly _tag: "Changed" }
+  /**
+   * The file the write lands on is another configured catalog's, so no catalog was written. Directories the write
+   * made before it found that stay.
+   */
+  | {
+      readonly _tag: "Shared";
+      /** The other catalog's path, one of the write's `others`. */ readonly other: string;
+    };
 
 /**
- * The synchronous file operations a guarded write runs as one call, so its read, comparison and write never yield in
- * between.
+ * The synchronous file operations a guarded write runs as one call, so its lookups, read, comparison and write never
+ * yield in between.
  */
 export type CatalogFileSystem = {
   /** A file's text; undefined when it does not exist. */
   readonly read: (path: string) => string | undefined;
-  /** Writes a file's text, making its directory. */
+  /** Which file a catalog path names (`catalogIdentity`); undefined when it names none. */
+  readonly identity: (path: string) => CatalogIdentity | undefined;
+  /** Makes the directories a file's path needs. */
+  readonly makeDirectory: (path: string) => void;
+  /** Writes a file's text, its directory already made. */
   readonly write: (path: string, text: string) => void;
 };
 
 /** Node's synchronous file system, as `CatalogFiles.layer()` writes with it. */
 export const NODE_CATALOG_FILES: CatalogFileSystem = {
   read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
-  write: (path, text) => {
+  identity: catalogIdentity,
+  makeDirectory: (path) => {
     mkdirSync(dirname(path), { recursive: true });
+  },
+  write: (path, text) => {
     writeFileSync(path, text);
   },
 };
+
+// The first of `others` whose file the write to `path` lands on, as the kernel resolves both now.
+function sharedWith(fs: CatalogFileSystem, path: string, others: ReadonlyArray<string>): string | undefined {
+  const own = fs.identity(path);
+
+  return own === undefined ? undefined : others.find((other) => sameCatalog(own, fs.identity(other)));
+}
+
+/**
+ * One catalog write, as one synchronous call. Its order: the identity check (no directory made), the read and the
+ * guard, `Unchanged` when the text is already there, the missing directories, the identity check again (a directory
+ * just made can let a link reach another catalog, `sv/catalog.po -> ../da/../da/catalog.po`), then the bytes. So a
+ * write that ends `Changed` or `Unchanged` makes no directory, and one refused after the directories leaves them and
+ * writes no catalog.
+ *
+ * @param fs - The operations.
+ * @param write - The write.
+ * @returns What it did.
+ */
+function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome {
+  const { path, text, guard, others } = write;
+  const before = sharedWith(fs, path, others);
+
+  if (before !== undefined) {
+    return { _tag: "Shared", other: before };
+  }
+
+  const current = fs.read(path);
+
+  if (guard._tag === "IfHolds" && !guard.holds(current)) {
+    return { _tag: "Changed" };
+  }
+
+  if (current === text) {
+    return { _tag: "Unchanged" };
+  }
+
+  fs.makeDirectory(path);
+  const after = sharedWith(fs, path, others);
+
+  if (after !== undefined) {
+    return { _tag: "Shared", other: after };
+  }
+
+  fs.write(path, text);
+
+  return { _tag: "Written" };
+}
 
 /** Where catalogs are read and written. */
 export class CatalogFiles
@@ -262,15 +344,17 @@ export class CatalogFiles
       /** A catalog's text; a catalog that does not exist fails as its read did. */
       readonly readExisting: (path: string) => Effect.Effect<string, ProjectIoFailed>;
       /**
-       * Write a catalog's text, making its directory, unless it already holds the text or (under `IfHolds`) what it
-       * holds fails the guard's `holds`. One operation: its read, its comparison and its write never yield to
-       * another fiber in between, so a save made from this process meanwhile is either seen or lands after the write.
+       * Which file a catalog path names (`catalogIdentity`), by the lookup each write runs: what the check before a
+       * sync compares (`sharedCatalogProblems`).
        */
-      readonly write: (
-        path: string,
-        text: string,
-        guard: WriteGuard
-      ) => Effect.Effect<WriteOutcome, ProjectIoFailed>;
+      readonly identity: (path: string) => Effect.Effect<CatalogIdentity | undefined, ProjectIoFailed>;
+      /**
+       * Write a catalog's text, making its directory, unless its file is another configured catalog's, it already
+       * holds the text, or (under `IfHolds`) what it holds fails the guard's `holds`. One operation: its lookups, its
+       * read, its comparison and its write never yield to another fiber in between, so a save made from this process
+       * meanwhile is either seen or lands after the write.
+       */
+      readonly write: (write: CatalogWrite) => Effect.Effect<WriteOutcome, ProjectIoFailed>;
     }
   >()("elmera-intl/CatalogFiles")
 {
@@ -301,23 +385,13 @@ export class CatalogFiles
         readExisting: Effect.fn("CatalogFiles.readExisting")(function* (path: string) {
           return yield* readText(files, path).pipe(Effect.mapError(platformFailed("read")));
         }),
-        // The read, the comparison and the write are one synchronous call: nothing can run between them.
-        write: Effect.fn("CatalogFiles.write")(function* (path: string, text: string, guard: WriteGuard) {
-          return yield* ioEdge("write", (): WriteOutcome => {
-            const current = fs.read(path);
-
-            if (guard._tag === "IfHolds" && !guard.holds(current)) {
-              return "changed";
-            }
-
-            if (current === text) {
-              return "unchanged";
-            }
-
-            fs.write(path, text);
-
-            return "written";
-          });
+        // The write's own lookup, so the check before a sync and the check inside each write cannot disagree.
+        identity: Effect.fn("CatalogFiles.identity")(function* (path: string) {
+          return yield* ioEdge("read", () => fs.identity(path));
+        }),
+        // The lookups, the read, the comparison and the write are one synchronous call: nothing can run between them.
+        write: Effect.fn("CatalogFiles.write")(function* (write: CatalogWrite) {
+          return yield* ioEdge("write", () => writeCatalog(fs, write));
         }),
       }))
     );
@@ -349,4 +423,33 @@ export const readCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (
     climbsOutOf:
       climbs?.startsWith(`${config.root}${sep}`) === true ? climbs.slice(config.root.length + 1) : climbs,
   } satisfies CatalogText;
+});
+
+/**
+ * Every configured locale whose catalog is the same file as an earlier locale's (`sharedCatalogs`), as problems:
+ * `check`, `extract` and each watch sync refuse such a config before any write. A catalog path that names no file
+ * (a link loop, a `..` after a missing directory) shares nothing here.
+ *
+ * @param config - The project config.
+ * @returns A `CatalogShared` problem per locale sharing an earlier one's file, in the config's order; none when each
+ *   locale's PO is its own.
+ */
+export const sharedCatalogProblems = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
+  const files = yield* CatalogFiles;
+  const catalogs = config.locales.map((locale) => {
+    const path = catalogPath(config, locale);
+
+    return { locale, path, shown: relative(config.root, path) };
+  });
+  const identities: Array<CatalogIdentity | undefined> = [];
+  for (const catalog of catalogs) {
+    identities.push(yield* files.identity(catalog.path));
+  }
+
+  return sharedCatalogs(identities).flatMap(({ index, first }): ReadonlyArray<Problem> => {
+    const at = catalogs[index];
+    const other = catalogs[first];
+
+    return at === undefined || other === undefined ? [] : [catalogShared(at, other)];
+  });
 });

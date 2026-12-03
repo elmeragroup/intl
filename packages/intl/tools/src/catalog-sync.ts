@@ -4,13 +4,16 @@
 // over a translator's save, and never takes its own write for a save. What each decides from what it read is pure, in
 // `catalog-plan.ts`; its file-system edges are `catalog-files.ts`'s.
 import * as Effect from "effect/Effect";
+import { relative } from "node:path";
 
-import { CatalogFiles, readCatalog, readRegularText } from "./catalog-files";
-import type { CatalogPlan, CatalogText } from "./catalog-plan";
-import { mergeCatalogs } from "./catalog-plan";
+import type { WriteOutcome } from "./catalog-files";
+import { CatalogFiles, readCatalog, readRegularText, sharedCatalogProblems } from "./catalog-files";
+import type { CatalogPlan, CatalogText, WrittenCatalog } from "./catalog-plan";
+import { catalogShared, mergeCatalogs } from "./catalog-plan";
 import type { UnusedEntries } from "./po";
 import type { Problem } from "./problem";
 import { scanProject } from "./project";
+import { catalogPath } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 
 /** What a one-shot extract did. */
@@ -34,8 +37,9 @@ export type CatalogRecord = {
 export const NO_RECORD: CatalogRecord = { untouched: () => false };
 
 /**
- * What one watched sync did. A sync with problems (`Failed`, exactly when there is at least one) wrote nothing and left
- * no record.
+ * What one watched sync did. A sync with problems (`Failed`, exactly when there is at least one) left no record, and
+ * wrote nothing unless a write found its catalog had become another locale's file (`CatalogShared`): the writes before
+ * it stand.
  */
 export type CatalogSyncResult =
   | { readonly _tag: "Failed"; readonly problems: ReadonlyArray<Problem> }
@@ -52,7 +56,9 @@ export type CatalogSyncResult =
 /**
  * Extract messages and write each locale's PO, for `elmera-intl extract`: drops entries no source uses, writes over
  * whatever a catalog holds, keeps no record. Existing translations, flags and the files are kept when unchanged.
- * Writes nothing when any source or catalog fails.
+ * Writes nothing when any source or catalog fails, or two locales' catalogs are one file; a write that finds its
+ * catalog has become another locale's file (through a directory an earlier write made) stops there, the earlier
+ * writes standing.
  *
  * @param config - The project config.
  * @returns The problems (if any), the message count and the files written; fails with `ProjectIoFailed` on I/O the
@@ -68,7 +74,22 @@ export const extractCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.extractCat
   const files = yield* CatalogFiles;
   const written: Array<string> = [];
   for (const output of outputs) {
-    if ((yield* files.write(output.path, output.text, { _tag: "Overwrite" })) === "written") {
+    const outcome = yield* files.write({
+      path: output.path,
+      text: output.text,
+      guard: { _tag: "Overwrite" },
+      others: otherCatalogs(config, output),
+    });
+
+    if (outcome._tag === "Shared") {
+      return {
+        problems: [sharedAtWrite(config, output, outcome)],
+        messages,
+        written,
+      } satisfies ExtractReport;
+    }
+
+    if (outcome._tag === "Written") {
       written.push(output.path);
     }
   }
@@ -112,12 +133,24 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
   // which this sync never writes over.
   for (const output of plan.outputs) {
     const snapshot = plan.read.get(output.path);
-    const outcome = yield* files.write(output.path, output.text, {
-      _tag: "IfHolds",
-      holds: (current) => current === snapshot || isOwnWrite(own, snapshot, current),
+    const outcome = yield* files.write({
+      path: output.path,
+      text: output.text,
+      guard: {
+        _tag: "IfHolds",
+        holds: (current) => current === snapshot || isOwnWrite(own, snapshot, current),
+      },
+      others: otherCatalogs(config, output),
     });
 
-    if (outcome === "changed") {
+    if (outcome._tag === "Shared") {
+      return {
+        _tag: "Failed",
+        problems: [sharedAtWrite(config, output, outcome)],
+      } satisfies CatalogSyncResult;
+    }
+
+    if (outcome._tag === "Changed") {
       return {
         _tag: "Synced",
         written: [...written.keys()],
@@ -126,7 +159,7 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
       } satisfies CatalogSyncResult;
     }
 
-    if (outcome === "written") {
+    if (outcome._tag === "Written") {
       written.set(output.path, output.text);
       own.set(snapshot, (own.get(snapshot) ?? new Set<string>()).add(output.text));
     }
@@ -167,10 +200,23 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
     } satisfies CatalogPlan;
   }
 
+  // Two locales whose catalogs are one file (a link, a hard link) would write it in turn, each replacing the other's:
+  // refused before anything is read or written (#120).
+  const shared = yield* sharedCatalogProblems(config);
+
+  if (shared.length > 0) {
+    return {
+      problems: shared,
+      messages: scanned.messages.length,
+      read: new Map(),
+      outputs: [],
+    } satisfies CatalogPlan;
+  }
+
   // Each locale's PO, in the config's order, keyed by the exact path the storage reads and writes. Every locale's path
   // is a string of its own, which the config guarantees (`sharedCatalogPath`: unique locale identifiers, no `..` after
-  // `{locale}`), so each is read once with no dedupe; paths that still name one file (a link, a hard link) are known to
-  // the write guard by their content, not by asking the storage.
+  // `{locale}`), and no two name one file (`sharedCatalogProblems`), so each is read once with no dedupe. A write can
+  // still make a path reach another's file (a directory it creates completes a link), which each write checks itself.
   const catalogs: Array<CatalogText> = [];
   for (const locale of config.locales) {
     catalogs.push(yield* readCatalog(config, locale));
@@ -179,16 +225,40 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   return mergeCatalogs(catalogs, scanned.messages, unused);
 });
 
+// Every configured catalog's path but the one an output writes: what its write must not land on.
+function otherCatalogs(config: ProjectConfig, output: WrittenCatalog): ReadonlyArray<string> {
+  return config.locales
+    .filter((locale) => locale !== output.locale)
+    .map((locale) => catalogPath(config, locale));
+}
+
+// The problem a write refused as `Shared` reports: the locale written, and the locale whose catalog it reached.
+function sharedAtWrite(
+  config: ProjectConfig,
+  output: WrittenCatalog,
+  outcome: Extract<WriteOutcome, { readonly _tag: "Shared" }>
+): Problem {
+  // `outcome.other` is one of the write's `others`, each a configured locale's path; the path stands in otherwise.
+  const other =
+    config.locales.find((locale) => catalogPath(config, locale) === outcome.other) ?? outcome.other;
+
+  return catalogShared(
+    { locale: output.locale, shown: relative(config.root, output.path) },
+    { locale: other, shown: relative(config.root, outcome.other) }
+  );
+}
+
 /** The texts one sync wrote, by the snapshot the path each went to held at the read (undefined: absent). */
 type OwnWrites = ReadonlyMap<string | undefined, ReadonlySet<string>>;
 
 /**
  * Whether a catalog path whose snapshot is `snapshot` holding `text` holds one of the sync's own writes: the one
- * definition the write guard and the watch's record of its own writes share. A text this sync wrote to a path with the
- * same snapshot is its own: paths that name one file (a link, a hard link) read one snapshot once the sync's check
- * before its first write passed. So is a text it wrote to a path that was absent at the read: that write may create a
- * directory that makes another catalog's dangling link (`sv/catalog.po -> ../da/../nb/catalog.po`, once da's write
- * creates `da/`) reach a file another path names, and the sync cannot know which. Anything else, a text this sync
+ * definition the write guard and the watch's record of its own writes share. Configured catalogs that name one file
+ * are refused before the sync and at each write (`CatalogShared`), so paths naming one file meet here only through a
+ * link made while the sync runs. A text this sync wrote to a path with the same snapshot is its own: paths that name
+ * one file (a link, a hard link) read one snapshot once the sync's check before its first write passed. So is a text
+ * it wrote to a path that was absent at the read: that write may create a directory that makes a link reach a file
+ * another path names, and the sync cannot know which. Anything else, a text this sync
  * wrote over another present snapshot included, is a save since: a catalog a translator copies onto another mid-sync
  * is kept when the copied catalog existed at the read. Left: when two paths' snapshots are one text, or a copied
  * catalog was just created, a copy between them cannot be told from the sync's own write through a link, since

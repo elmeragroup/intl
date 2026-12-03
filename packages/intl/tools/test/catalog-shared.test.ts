@@ -1,0 +1,363 @@
+import { describe, expect } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { existsSync, linkSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
+import { test } from "vitest";
+
+import { CatalogFiles } from "../src/catalog-files";
+import type { OneShotCommand } from "../src/command-run";
+import { oneShot } from "../src/command-run";
+import { formatPo } from "../src/po";
+import type { CatalogIdentity } from "../src/project-catalogs";
+import { catalogTarget, sharedCatalogs } from "../src/project-catalogs";
+import { projectServices } from "../src/project-services";
+import { Reporter } from "../src/reporter";
+import type { Project } from "./project-fixture";
+import { openProject } from "./project-fixture";
+import { CONFIG, it } from "./watch-project";
+
+// The project's config: the base one with `fields` over it, serialized outside any Effect.
+const configure = (project: Project, fields: Partial<typeof CONFIG>) => {
+  project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, ...fields }));
+};
+
+// Two locales whose catalogs are one file (#120): `check`, `extract` and each write refuse them (`CatalogShared`).
+
+// A project of its own on Node's files, for the lookups below, which only the kernel can answer.
+const withProject = test.extend("project", ({ task }, { onCleanup }) => {
+  const { project, close } = openProject("elmera-intl-shared-", task.timeout);
+  onCleanup(close);
+
+  return project;
+});
+
+// Unit under test: `catalogTarget`, the file a write to a catalog's path lands on, on Node's files in a real directory.
+// Oracle: by hand, from the links each case makes and the kernel's resolution of each component in order: the real path
+// of the file the path's final links lead to, a missing one included, or none for a loop or a `..` after a missing
+// directory. Paths are shown relative to the project's real root.
+describe("catalogTarget", () => {
+  const target = (project: Project, path: string) => {
+    const resolved = catalogTarget(project.path(path));
+    const root = realpathSync(project.root);
+
+    return resolved === undefined
+      ? "none"
+      : resolved.startsWith(`${root}/`)
+        ? resolved.slice(root.length + 1)
+        : resolved;
+  };
+
+  withProject.for<{
+    readonly path: string;
+    readonly setup: (project: Project) => void;
+    readonly expected: string;
+  }>([
+    {
+      path: "messages/nb.po",
+      setup: (project) => project.write("messages/nb.po", ""),
+      expected: "messages/nb.po",
+    },
+    {
+      path: "messages/nb.po",
+      setup: (project) => mkdirSync(project.path("messages")),
+      expected: "messages/nb.po",
+    },
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        project.write("messages/nb.po", "");
+        symlinkSync("nb.po", project.path("messages/sv.po"));
+      },
+      expected: "messages/nb.po",
+    },
+    // A dangling link: the file the write would create.
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("../other/nb.po", project.path("messages/sv.po"));
+        mkdirSync(project.path("other"));
+      },
+      expected: "other/nb.po",
+    },
+    // A chain of two links, the second relative to its own directory.
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        mkdirSync(project.path("other"));
+        symlinkSync("../other/hop.po", project.path("messages/sv.po"));
+        symlinkSync("nb.po", project.path("other/hop.po"));
+      },
+      expected: "other/nb.po",
+    },
+    // `jump/../nb.po` with `jump -> ../other/sub`: `jump` resolves first, so `..` climbs to `other`, never collapsing
+    // to `messages/nb.po`.
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        mkdirSync(project.path("other/sub"), { recursive: true });
+        symlinkSync("../other/sub", project.path("messages/jump"));
+        symlinkSync("jump/../nb.po", project.path("messages/sv.po"));
+      },
+      expected: "other/nb.po",
+    },
+    // A `..` after a directory that does not exist names no file.
+    {
+      path: "messages/sv/catalog.po",
+      setup: (project) => {
+        project.write("messages/nb/catalog.po", "");
+        mkdirSync(project.path("messages/sv"));
+        symlinkSync("../da/../nb/catalog.po", project.path("messages/sv/catalog.po"));
+      },
+      expected: "none",
+    },
+    // Once that directory exists, the link reaches nb's catalog.
+    {
+      path: "messages/sv/catalog.po",
+      setup: (project) => {
+        project.write("messages/nb/catalog.po", "");
+        mkdirSync(project.path("messages/sv"));
+        mkdirSync(project.path("messages/da"));
+        symlinkSync("../da/../nb/catalog.po", project.path("messages/sv/catalog.po"));
+      },
+      expected: "messages/nb/catalog.po",
+    },
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("sv.po", project.path("messages/sv.po"));
+      },
+      expected: "none",
+    },
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("da.po", project.path("messages/sv.po"));
+        symlinkSync("sv.po", project.path("messages/da.po"));
+      },
+      expected: "none",
+    },
+  ])("$path after its setup lands on $expected", ({ path, setup, expected }, { project }) => {
+    setup(project);
+
+    expect(target(project, path)).toBe(expected);
+  });
+});
+
+// Unit under test: `sharedCatalogs`, pure, over identities written by hand. Oracle: the rule by hand: two catalogs
+// share when their targets are one path, or both have one non-zero `(dev, ino)`; a catalog with no identity shares
+// nothing; each later catalog names the first it shares with.
+describe("sharedCatalogs", () => {
+  const at = (target: string, file?: { readonly dev: bigint; readonly ino: bigint }): CatalogIdentity => ({
+    target,
+    file,
+  });
+
+  test.for<{
+    readonly case: string;
+    readonly identities: ReadonlyArray<CatalogIdentity | undefined>;
+    readonly expected: ReadonlyArray<{ readonly index: number; readonly first: number }>;
+  }>([
+    { case: "one target", identities: [at("/m/nb.po"), at("/m/nb.po")], expected: [{ index: 1, first: 0 }] },
+    {
+      case: "one file id at two targets (a hard link)",
+      identities: [at("/m/nb.po", { dev: 1n, ino: 7n }), at("/m/sv.po", { dev: 1n, ino: 7n })],
+      expected: [{ index: 1, first: 0 }],
+    },
+    {
+      case: "one inode on two devices",
+      identities: [at("/m/nb.po", { dev: 1n, ino: 7n }), at("/m/sv.po", { dev: 2n, ino: 7n })],
+      expected: [],
+    },
+    {
+      case: "inode 0 at two targets",
+      identities: [at("/m/nb.po", { dev: 1n, ino: 0n }), at("/m/sv.po", { dev: 1n, ino: 0n })],
+      expected: [],
+    },
+    {
+      case: "inode 0 at one target",
+      identities: [at("/m/nb.po", { dev: 1n, ino: 0n }), at("/m/nb.po", { dev: 1n, ino: 0n })],
+      expected: [{ index: 1, first: 0 }],
+    },
+    { case: "two catalogs with no identity", identities: [undefined, undefined], expected: [] },
+    { case: "no identity beside a file", identities: [undefined, at("/m/nb.po")], expected: [] },
+    {
+      case: "a group of three and a file of its own",
+      identities: [at("/m/nb.po"), at("/m/da.po"), at("/m/nb.po"), at("/m/nb.po")],
+      expected: [
+        { index: 2, first: 0 },
+        { index: 3, first: 0 },
+      ],
+    },
+  ])("$case", ({ identities, expected }) => {
+    expect(sharedCatalogs(identities)).toEqual(expected);
+  });
+});
+
+// Unit under test: `extract` and `check` in process on the project's services on Node, its catalogs linked in a real
+// directory. Oracle: the contract by hand (#120): a config whose locales share a file is refused with a `CatalogShared`
+// per later locale, naming the first, exit 1, and nothing written; a write that finds its file is another catalog's
+// stops there, the writes before it standing.
+describe("locales whose catalogs are one file", () => {
+  const run = (project: Project, command: OneShotCommand) => {
+    let output = "";
+
+    return oneShot(command, { configPath: project.path("elmera-intl.json"), crash: "reject" }).pipe(
+      Effect.provide([
+        Reporter.layer({
+          stdout: (text) => {
+            output += text;
+          },
+          stderr: (text) => {
+            output += text;
+          },
+        }),
+        projectServices(CatalogFiles.layer()),
+      ]),
+      Effect.exit,
+      Effect.map((exit) => ({ exit, output }))
+    );
+  };
+
+  const shared = (at: { locale: string; file: string }, other: { locale: string; file: string }) =>
+    `${at.file}: CatalogShared: ${at.locale}'s catalog is the same file as ${other.locale}'s (${other.file}), so each locale's write would replace the other's\n` +
+    `  fix: give each locale a PO of its own\n`;
+
+  const NB = { locale: "nb", file: "messages/nb.po" };
+  const SV = { locale: "sv", file: "messages/sv.po" };
+
+  it.effect.each<{
+    readonly link: string;
+    readonly command: OneShotCommand;
+    readonly setup: (project: Project) => void;
+    readonly summary: string;
+    readonly nb: string;
+  }>([
+    {
+      link: "a symbolic link",
+      command: "extract",
+      setup: (project) => {
+        project.write("messages/nb.po", "");
+        symlinkSync("nb.po", project.path("messages/sv.po"));
+      },
+      summary: "1 messages; wrote 0 file(s)\n",
+      nb: "",
+    },
+    {
+      link: "a hard link",
+      command: "extract",
+      setup: (project) => {
+        project.write("messages/nb.po", "");
+        linkSync(project.path("messages/nb.po"), project.path("messages/sv.po"));
+      },
+      summary: "1 messages; wrote 0 file(s)\n",
+      nb: "",
+    },
+    {
+      link: "a dangling symbolic link",
+      command: "extract",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("nb.po", project.path("messages/sv.po"));
+      },
+      summary: "1 messages; wrote 0 file(s)\n",
+      nb: "absent",
+    },
+    {
+      link: "a symbolic link",
+      command: "check",
+      setup: (project) => {
+        project.write("messages/nb.po", "");
+        symlinkSync("nb.po", project.path("messages/sv.po"));
+      },
+      // Besides sv's `CatalogShared`, each locale's read of the one empty file has no serializer header and misses the
+      // message: 1 + 2 × 2.
+      summary: "1 messages; 5 problem(s)\n",
+      nb: "",
+    },
+    {
+      link: "a hard link",
+      command: "check",
+      setup: (project) => {
+        project.write("messages/nb.po", "");
+        linkSync(project.path("messages/nb.po"), project.path("messages/sv.po"));
+      },
+      summary: "1 messages; 5 problem(s)\n",
+      nb: "",
+    },
+  ])(
+    "refuses sv's catalog as $link to nb's in $command, writing nothing",
+    ({ command, setup, summary, nb }, { project }) =>
+      Effect.gen(function* () {
+        configure(project, { locales: ["nb", "sv"] });
+        setup(project);
+        const { exit, output } = yield* run(project, command);
+
+        expect({
+          exit,
+          shared: output.includes(shared(SV, NB)),
+          once: output.split("CatalogShared").length - 1,
+          summary: output.endsWith(summary),
+          nb: existsSync(project.path("messages/nb.po")) ? project.read("messages/nb.po") : "absent",
+        }).toEqual({ exit: Exit.succeed("problems"), shared: true, once: 1, summary: true, nb });
+      })
+  );
+
+  // The `:433` sequence in one-shot `extract`: da's write creates `messages/da`, so `sv/catalog.po ->
+  // ../da/../nb/catalog.po`, which named no file before, now names nb's catalog: da is written, sv's write is refused
+  // naming nb, and nb's is not made.
+  it.effect(
+    "writes da, then refuses sv's write a link da's directory made reach nb's catalog",
+    ({ project }) =>
+      Effect.gen(function* () {
+        project.write("src/page.tsx", `export const page = "no message";\n`);
+        project.write("messages/nb/catalog.po", formatPo("da", []));
+        mkdirSync(project.path("messages/sv"));
+        symlinkSync("../da/../nb/catalog.po", project.path("messages/sv/catalog.po"));
+        configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv", "nb"] });
+        const { exit, output } = yield* run(project, "extract");
+
+        expect({
+          exit,
+          output,
+          da: project.read("messages/da/catalog.po"),
+          nb: project.read("messages/nb/catalog.po"),
+        }).toEqual({
+          exit: Exit.succeed("problems"),
+          output:
+            shared(
+              { locale: "sv", file: "messages/sv/catalog.po" },
+              { locale: "nb", file: "messages/nb/catalog.po" }
+            ) + "0 messages; wrote 1 file(s)\n",
+          da: formatPo("da", []),
+          nb: formatPo("da", []),
+        });
+      })
+  );
+
+  // `sv/catalog.po -> ../da/../da/catalog.po`, with da first: da's own directory makes both paths one missing file, so
+  // da's write is refused after it made `messages/da/`, and no catalog is written.
+  it.effect("refuses da's write once its own directory makes sv's link reach it", ({ project }) =>
+    Effect.gen(function* () {
+      project.write("src/page.tsx", `export const page = "no message";\n`);
+      mkdirSync(project.path("messages/sv"), { recursive: true });
+      symlinkSync("../da/../da/catalog.po", project.path("messages/sv/catalog.po"));
+      configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv"] });
+      const { exit, output } = yield* run(project, "extract");
+
+      expect({ exit, output, da: readdirSync(project.path("messages/da")) }).toEqual({
+        exit: Exit.succeed("problems"),
+        output:
+          shared(
+            { locale: "da", file: "messages/da/catalog.po" },
+            { locale: "sv", file: "messages/sv/catalog.po" }
+          ) + "0 messages; wrote 0 file(s)\n",
+        da: [],
+      });
+    })
+  );
+});
