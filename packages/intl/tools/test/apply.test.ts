@@ -1,6 +1,14 @@
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { execPath } from "node:process";
 import { fileURLToPath } from "node:url";
 import { describe, expect } from "vitest";
@@ -550,7 +558,7 @@ export function Order() {
     };
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, holds) => writeCatalogFile(ops, path, text, holds),
+      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
     };
 
     expect(await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files })).toStrictEqual({
@@ -561,6 +569,53 @@ export function Order() {
     expect(project.read("messages/nb.po")).toBe(
       nbCatalog({ hello: "Hei {name}", ok: "Greit", order: "", count: "" })
     );
+  });
+
+  // nb.po a link to nb.a.po, saved and retargeted to nb.b.po (both the extracted catalog) after the first write's
+  // temporary file is flushed, through Node's own write operations: the rename would land on nb.a.po, which the path no
+  // longer names, over the save. Oracle: the contract by hand: nothing is renamed; the retry judges the catalog the link
+  // now names and writes the fill into it. nb.a.po keeps the save byte for byte, the link stays as retargeted.
+  it("retries when its link is retargeted while its write flushed", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const extracted = project.read("messages/nb.po");
+    rmSync(project.path("messages/nb.po"));
+    project.write("messages/nb.a.po", extracted);
+    project.write("messages/nb.b.po", extracted);
+    symlinkSync("nb.a.po", project.path("messages/nb.po"));
+    let saves = 0;
+    const ops = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd: number) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+
+        if (saves === 0) {
+          saves += 1;
+          translate(project, "nb", "OK", "Greit");
+          symlinkSync("nb.b.po", project.path("messages/nb.next"));
+          renameSync(project.path("messages/nb.next"), project.path("messages/nb.po"));
+        }
+      },
+    };
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+    };
+
+    expect(await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files })).toStrictEqual({
+      code: 0,
+      document: { schemaVersion: 1, ok: true, problems: [], applied: [HELLO], unchanged: [], rejected: [] },
+    });
+    expect({
+      saves,
+      a: project.read("messages/nb.a.po"),
+      link: readlinkSync(project.path("messages/nb.po")),
+      b: project.read("messages/nb.b.po"),
+    }).toStrictEqual({
+      saves: 1,
+      a: nbCatalog({ hello: "", ok: "Greit", order: "", count: "" }),
+      link: "nb.b.po",
+      b: nbCatalog({ hello: "Hei {name}", ok: "", order: "", count: "" }),
+    });
   });
 
   // Saves that change only bytes the lenient decoding reads alike: a literal U+FFFD (EF BF BD) in OK's msgstr becomes
