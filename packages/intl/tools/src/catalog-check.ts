@@ -1,12 +1,17 @@
 // What `check` finds, decided from what it read: the scanned sources and each locale's PO. Pure: the reads are
 // `commands.ts`'s, so `check` judges a project the same way whatever the file system is.
-import type { Formats } from "@elmeragroup/intl/internal/icu";
+import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
+import type { Formats, ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf, SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogText } from "./catalog-plan";
 import { parseCatalog, RUN_EXTRACT, serializerMismatch } from "./catalog-plan";
 import type { CompileProblem, UnreachableArm } from "./compile";
 import { compileCatalog } from "./compile";
+import { createStyleTable } from "./compile-ir";
+import type { MessageFailure } from "./compile-message";
+import { compileMessage } from "./compile-message";
+import type { MessageSlots } from "./message-slots";
 import { kindConflicts, kindMismatches, messageSlots } from "./message-slots";
 import type { PoEntry } from "./po";
 import { SERIALIZER_HEADER } from "./po";
@@ -16,10 +21,30 @@ import type { ProjectMessage } from "./project";
 // Weblate's flag for its "unchanged translation" check: the English is correct in this locale as it stands.
 const IGNORE_SAME = "ignore-same";
 
-type SlotsOrError = ReturnType<typeof messageSlots>;
+/** A message's parse and slots, or why it does not compile as ICU. */
+export type SlotsOrError = ReturnType<typeof messageSlots>;
 
 /** A scanned message with its source compiled once; every locale compares its translations against these slots. */
 export type CompiledSource = { readonly message: ProjectMessage; readonly slots: SlotsOrError };
+
+/** What judging one translation found. */
+export type JudgedTranslation = {
+  readonly problems: ReadonlyArray<Problem>;
+  /** The arms the translation's dry-format does not reach: information, not problems. */
+  readonly unreachable: ReadonlyArray<UnreachableArm>;
+};
+
+/**
+ * The slots a key's translations must keep, read from its English source: the scanned source for `check`, or the PO
+ * entry's msgid, which is that source once extracted. Every rule that compares a translation against its source reads
+ * them from here, so each command judges a translation against the same slots.
+ *
+ * @param source - The English source message (a msgid).
+ * @returns Its parse and slots, or why it does not compile as ICU.
+ */
+export function sourceSlots(source: string): SlotsOrError {
+  return messageSlots(source, SOURCE_LOCALE);
+}
 
 /** What compiling one locale's catalog found. */
 export type CompiledLocale = {
@@ -38,25 +63,23 @@ export type CheckedSources = {
 
 /**
  * Check the sources: no include pattern matches nothing, no two keys share a wire key, and every source compiles as
- * ICU with each argument of one kind.
+ * ICU with each argument of one kind and dry-formats in `en` with the app's formats.
  *
  * @param scanned - The messages the sources declare, and the include patterns that match no file.
+ * @param formats - The app's named styles, resolved.
  * @returns The problems found, and the compiled sources `checkLocale` compares each catalog against.
  */
-export function checkSources(scanned: {
-  readonly messages: ReadonlyArray<ProjectMessage>;
-  readonly unmatched: ReadonlyArray<Problem>;
-}): CheckedSources {
-  const compiled = scanned.messages.map((message) => ({
-    message,
-    slots: messageSlots(message.source, "en"),
-  }));
+export function checkSources(
+  scanned: { readonly messages: ReadonlyArray<ProjectMessage>; readonly unmatched: ReadonlyArray<Problem> },
+  formats: ResolvedFormats
+): CheckedSources {
+  const compiled = scanned.messages.map((message) => ({ message, slots: sourceSlots(message.source) }));
 
   return {
     problems: [
       ...scanned.unmatched,
       ...keyCollisions(scanned.messages),
-      ...compiled.flatMap(({ message, slots }) => checkSource(message, slots)),
+      ...compiled.flatMap(({ message, slots }) => checkSource(message, slots, formats)),
     ],
     compiled,
   };
@@ -112,7 +135,7 @@ function keyCollisions(messages: ReadonlyArray<ProjectMessage>): Array<Problem> 
   });
 }
 
-function checkSource(message: ProjectMessage, slots: SlotsOrError): Array<Problem> {
+function checkSource(message: ProjectMessage, slots: SlotsOrError, formats: ResolvedFormats): Array<Problem> {
   const at = { file: message.references[0], key: message.key };
 
   if (slots._tag === "IcuSyntaxError") {
@@ -126,24 +149,39 @@ function checkSource(message: ProjectMessage, slots: SlotsOrError): Array<Proble
     ];
   }
 
-  return kindConflicts(slots.slots).map(({ name, kinds }) => ({
-    code: "ArgumentKindConflict",
-    message: `source uses {${name}} as ${kinds.join(" and ")}, and no one value renders in every use`,
-    fix: `format {${name}} as one kind in every branch (e.g. {${name}, number} everywhere), or pass a separate argument for the text`,
-    ...at,
-  }));
+  const conflicts = kindConflicts(slots.slots);
+
+  if (conflicts.length > 0) {
+    return conflicts.map(({ name, kinds }) => ({
+      code: "ArgumentKindConflict",
+      message: `source uses {${name}} as ${kinds.join(" and ")}, and no one value renders in every use`,
+      fix: `format {${name}} as one kind in every branch (e.g. {${name}, number} everywhere), or pass a separate argument for the text`,
+      ...at,
+    }));
+  }
+
+  // As the English catalog compiles it, on its own: a fresh style table, since no catalog ships from this compile.
+  const [failure] = compileMessage(slots.ast, SOURCE_LOCALE, formats, createStyleTable()).failures;
+
+  return failure === undefined
+    ? []
+    : [failureProblem(failure, { english: true, file: at.file, key: at.key })];
 }
 
 /**
  * Check one locale's catalog against the sources: it exists and parses, its serializer version matches, each source
- * message is present and translated, no entry is obsolete, and each translation parses and keeps its source's
- * arguments and tags.
+ * message is present and translated, no entry is obsolete, and each translation passes `judgeTranslation`.
  *
  * @param catalog - The locale's PO as read.
  * @param sources - The compiled sources, from `checkSources`.
+ * @param formats - The app's named styles, resolved.
  * @returns Every problem found, each naming its fix.
  */
-export function checkLocale(catalog: CatalogText, sources: ReadonlyArray<CompiledSource>): Array<Problem> {
+export function checkLocale(
+  catalog: CatalogText,
+  sources: ReadonlyArray<CompiledSource>,
+  formats: ResolvedFormats
+): Array<Problem> {
   const po = catalog.shown;
   const read = parseCatalog(catalog);
 
@@ -209,20 +247,17 @@ export function checkLocale(catalog: CatalogText, sources: ReadonlyArray<Compile
       continue;
     }
 
-    problems.push(...checkTranslation(entry, key, source, at));
+    problems.push(...judgeTranslation(entry, key, source, { ...at, formats }).problems);
   }
 
   return problems;
 }
 
-function compileProblem(
-  problem: CompileProblem,
-  at: { readonly file: string; readonly locale: string }
-): Problem {
+function compileProblem(problem: CompileProblem, at: Pick<Problem, "file" | "locale">): Problem {
   const where = { ...at, key: problem.key };
   const fix = problem.english
     ? "fix the message in the source file"
-    : `fix the msgstr in ${at.file} (an option Intl rejects: a currency code, a time zone, a skeleton)`;
+    : `fix the msgstr in ${at.file ?? "the catalog"} (an option Intl rejects: a currency code, a time zone, a skeleton)`;
 
   switch (problem.pass) {
     case "node":
@@ -254,87 +289,133 @@ function compileProblem(
   }
 }
 
-function checkTranslation(
+// One message's first dry-format failure as `compileCatalog` would report it: its other samples usually fail for the same
+// option.
+function failureProblem(
+  failure: MessageFailure,
+  at: { readonly english: boolean; readonly key: string } & Pick<Problem, "file" | "locale">
+): Problem {
+  const { english, key, ...where } = at;
+
+  return compileProblem({ key, pass: failure.pass, reason: failure.reason, english }, where);
+}
+
+/**
+ * Judge one translation by every translation-level rule: it is translated, not the English source unless flagged
+ * `ignore-same` (and not flagged when it differs), it parses in its locale, it keeps its source's arguments, their
+ * kinds and its tags, and it compiles and dry-formats as the loaders will. The msgstr is parsed once, and that parse
+ * serves every rule.
+ *
+ * @param entry - The PO entry.
+ * @param key - `keyOf(source, context)` of the entry.
+ * @param source - The source's slots, from `sourceSlots`.
+ * @param at - The PO as problems show it, the locale it translates into, and the app's named styles, resolved.
+ * @returns Every problem found, each naming its fix, and the arms the dry-format does not reach.
+ */
+export function judgeTranslation(
   entry: PoEntry,
   key: string,
   source: SlotsOrError,
-  at: { readonly file: string; readonly locale: string }
-): Array<Problem> {
+  at: { readonly file: string; readonly locale: string; readonly formats: ResolvedFormats }
+): JudgedTranslation {
+  const where = { file: at.file, locale: at.locale, key };
+
   if (entry.translation === "") {
-    return [
-      {
-        code: "TranslationMissing",
-        message: "untranslated",
-        fix: `translate it in ${at.file}, then ${RUN_EXTRACT}`,
-        ...at,
-        key,
-      },
-    ];
+    return {
+      problems: [
+        {
+          code: "TranslationMissing",
+          message: "untranslated",
+          fix: `translate it in ${at.file}, then ${RUN_EXTRACT}`,
+          ...where,
+        },
+      ],
+      unreachable: [],
+    };
   }
 
+  const problems: Array<Problem> = [];
   const ignoresSame = entry.flags.includes(IGNORE_SAME);
-
   // Exact: whitespace is part of the rendered text, and no catalog holds a near-identical pair.
-  if (entry.translation === entry.source) {
-    return ignoresSame
-      ? []
-      : [
-          {
-            code: "TranslationIdenticalToSource",
-            message: "translation is the English source",
-            fix: `translate it in ${at.file}, or flag the entry \`#, ${IGNORE_SAME}\` when the English is correct in ${at.locale} (a loanword, a name, placeholders only)`,
-            ...at,
-            key,
-          },
-        ];
+  const isIdentical = entry.translation === entry.source;
+
+  // The flag answers this one rule: a flagged identical msgstr is still judged by every other rule in its locale.
+  if (isIdentical && !ignoresSame) {
+    problems.push({
+      code: "TranslationIdenticalToSource",
+      message: "translation is the English source",
+      fix: `translate it in ${at.file}, or flag the entry \`#, ${IGNORE_SAME}\` when the English is correct in ${at.locale} (a loanword, a name, placeholders only)`,
+      ...where,
+    });
   }
 
   // Like a lint disable that suppresses nothing: a stale flag would let a later English msgstr pass.
-  const problems: Array<Problem> = ignoresSame
-    ? [
-        {
-          code: "IgnoreSameUnused",
-          message: `flagged ${IGNORE_SAME}, and the translation differs from the source`,
-          fix: `remove \`${IGNORE_SAME}\` from the entry's \`#,\` flags in ${at.file}`,
-          ...at,
-          key,
-        },
-      ]
-    : [];
+  if (!isIdentical && ignoresSame) {
+    problems.push({
+      code: "IgnoreSameUnused",
+      message: `flagged ${IGNORE_SAME}, and the translation differs from the source`,
+      fix: `remove \`${IGNORE_SAME}\` from the entry's \`#,\` flags in ${at.file}`,
+      ...where,
+    });
+  }
 
   const translated = messageSlots(entry.translation, at.locale);
 
   if (translated._tag === "IcuSyntaxError") {
-    return [
-      ...problems,
-      {
-        code: "TranslationInvalid",
-        message: `translation does not compile as ICU: ${translated.reason}`,
-        fix: `fix the msgstr in ${at.file}`,
-        ...at,
-        key,
-      },
-    ];
+    problems.push({
+      code: "TranslationInvalid",
+      message: `translation does not compile as ICU: ${translated.reason}`,
+      fix: `fix the msgstr in ${at.file}`,
+      ...where,
+    });
+
+    return { problems, unreachable: [] };
   }
 
-  if (source._tag === "IcuSyntaxError") {
-    return problems;
+  if (source._tag === "Slots") {
+    problems.push(...slotProblems(source.slots, translated.slots, where));
   }
 
-  if (source.slots.args.join(",") !== translated.slots.args.join(",")) {
+  // The samples give each argument one value, so a message using one as two kinds is reported as the conflict alone
+  // (by the source when it conflicts too), never dry-formatted.
+  if (kindConflicts(translated.slots).length > 0) {
+    return { problems, unreachable: [] };
+  }
+
+  const compiled = compileMessage(translated.ast, at.locale, at.formats, createStyleTable());
+  const [failure] = compiled.failures;
+
+  if (failure !== undefined) {
+    problems.push(failureProblem(failure, { english: false, ...where }));
+  }
+
+  return {
+    problems,
+    unreachable: compiled.unreachable.map(({ arm, reason }) => ({ locale: at.locale, key, arm, reason })),
+  };
+}
+
+// The rules comparing a translation's slots with its source's: arguments, their kinds, and tags.
+function slotProblems(
+  source: MessageSlots,
+  translated: MessageSlots,
+  at: { readonly file: string; readonly locale: string; readonly key: string }
+): Array<Problem> {
+  const problems: Array<Problem> = [];
+
+  if (source.args.join(",") !== translated.args.join(",")) {
     problems.push({
       code: "PlaceholderMismatch",
-      message: `translation uses {${translated.slots.args.join("}, {")}}, the source {${source.slots.args.join("}, {")}}`,
+      message: `translation uses {${translated.args.join("}, {")}}, the source {${source.args.join("}, {")}}`,
       fix: `use exactly the source's placeholders in the msgstr in ${at.file}`,
       ...at,
-      key,
     });
   }
 
   // A source conflict is reported once, on the source, and an argument the source lacks as a PlaceholderMismatch.
-  const sourceConflicts = new Set(kindConflicts(source.slots).map(({ name }) => name));
-  const conflicts = kindConflicts(translated.slots).flatMap(({ name, kinds }) => {
-    const expected = source.slots.kinds.get(name);
+  const sourceConflicts = new Set(kindConflicts(source).map(({ name }) => name));
+  const conflicts = kindConflicts(translated).flatMap(({ name, kinds }) => {
+    const expected = source.kinds.get(name);
 
     return expected === undefined || sourceConflicts.has(name)
       ? []
@@ -346,13 +427,12 @@ function checkTranslation(
       message: `translation uses {${name}} as ${kinds.join(" and ")}, and no one value renders in every use`,
       fix: `format {${name}} as ${expected.join(" or ")} in every branch of the msgstr in ${at.file}`,
       ...at,
-      key,
     });
   }
 
   // A conflict implies a mismatch whenever the source is consistent; report it once, as the conflict.
   const conflicted = new Set(conflicts.map(({ name }) => name));
-  for (const { name, used, expected } of kindMismatches(source.slots, translated.slots)) {
+  for (const { name, used, expected } of kindMismatches(source, translated)) {
     if (conflicted.has(name)) {
       continue;
     }
@@ -362,17 +442,15 @@ function checkTranslation(
       message: `translation uses {${name}} as ${used}, the source as ${expected.join(" or ")}`,
       fix: `format {${name}} as ${expected.join(" or ")} in the msgstr in ${at.file} (plain {x} or select for text; number, plural or selectordinal for a number; date or time for a date)`,
       ...at,
-      key,
     });
   }
 
-  if (source.slots.tags.join(",") !== translated.slots.tags.join(",")) {
+  if (source.tags.join(",") !== translated.tags.join(",")) {
     problems.push({
       code: "TagMismatch",
-      message: `translation has tags <${translated.slots.tags.join(">, <")}>, the source <${source.slots.tags.join(">, <")}>`,
+      message: `translation has tags <${translated.tags.join(">, <")}>, the source <${source.tags.join(">, <")}>`,
       fix: `keep each of the source's tags exactly once in the msgstr in ${at.file} (order may change)`,
       ...at,
-      key,
     });
   }
 

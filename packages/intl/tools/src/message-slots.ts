@@ -31,16 +31,23 @@ const KIND_BY_TYPE: ReadonlyMap<number, ArgKind> = new Map([
 ]);
 
 /**
- * Compile a message and read its shape.
+ * Parse a message and read its shape. The parse comes back with the slots, so a caller that also compiles or inspects
+ * the message parses it once.
  *
  * @param message - The ICU message.
  * @param locale - The locale it is written in.
- * @returns Its arguments (with kinds) and tag names, or why it does not compile.
+ * @returns Its parsed elements, its arguments (with kinds) and tag names, or why it does not compile.
  */
 export function messageSlots(
   message: string,
   locale: string
-): { readonly _tag: "Slots"; readonly slots: MessageSlots } | IcuSyntaxError {
+):
+  | {
+      readonly _tag: "Slots";
+      readonly ast: ReadonlyArray<MessageFormatElement>;
+      readonly slots: MessageSlots;
+    }
+  | IcuSyntaxError {
   const parsed = parseIcu(message, locale);
 
   if (parsed._tag === "IcuSyntaxError") {
@@ -71,7 +78,7 @@ export function messageSlots(
   };
   walk(ast);
 
-  return { _tag: "Slots", slots: { args: [...kinds.keys()].toSorted(), kinds, tags: tags.toSorted() } };
+  return { _tag: "Slots", ast, slots: { args: [...kinds.keys()].toSorted(), kinds, tags: tags.toSorted() } };
 }
 
 // The value each kind renders: plain `{x}` and select take text.
