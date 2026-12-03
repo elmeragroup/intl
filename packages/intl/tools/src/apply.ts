@@ -14,7 +14,7 @@ import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { JudgeAt } from "./catalog-check";
-import { judgeTranslation, sourceSlots } from "./catalog-check";
+import { IGNORE_SAME, judgeTranslation, sourceSlots } from "./catalog-check";
 import { CatalogFiles, sameBytes } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalog } from "./catalog-preflight";
@@ -28,9 +28,6 @@ import { canonicalFlags, formatPo } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectConfig } from "./project-config";
 import { Reporter } from "./reporter";
-
-// Weblate's flag for an msgstr that is the English on purpose, as `judgeTranslation` reads it.
-const IGNORE_SAME = "ignore-same";
 
 /** The version of the patch's shape, as the `--json` documents' `schemaVersion`. */
 const PATCH_VERSION = 1;

@@ -30,8 +30,8 @@ import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectMessage } from "./project";
 
-// Weblate's flag for its "unchanged translation" check: the English is correct in this locale as it stands.
-const IGNORE_SAME = "ignore-same";
+/** Weblate's flag for its "unchanged translation" check: the English is correct in this locale as it stands. */
+export const IGNORE_SAME = "ignore-same";
 
 /** A message's parse and slots, or why it does not compile as ICU. */
 export type SlotsOrError = ReturnType<typeof messageSlots>;
