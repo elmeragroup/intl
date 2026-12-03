@@ -369,7 +369,7 @@
     // The compiler reads intl-messageformat's parsed AST element TYPE values as plain numbers (0 for literal through 8
     // for tag) and compares them against the parser's enum.
     {
-      "files": ["packages/intl/tools/src/compile.ts", "packages/intl/tools/src/compile-ir.ts"],
+      "files": ["packages/intl/tools/src/compile-message.ts", "packages/intl/tools/src/compile-ir.ts"],
       "rules": {
         "typescript/no-unsafe-enum-comparison": "off",
         "typescript/no-unsafe-enum-assignment": "off"

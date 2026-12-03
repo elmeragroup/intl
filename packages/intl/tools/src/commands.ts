@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { relative } from "node:path";
 
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
+import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 
 import { checkLocale, checkSources, compileLocale } from "./catalog-check";
 import { CatalogFiles, readCatalog, sharedCatalogProblems } from "./catalog-files";
@@ -57,9 +58,9 @@ export const runExtract = /* @__PURE__ */ Effect.fn("elmera-intl.extract")(funct
 /**
  * Check that every catalog is in sync with the sources and compiles: no two locales' catalogs are one file, each
  * source message is present and translated, no entry is obsolete, every msgid and msgstr parses, each translation
- * keeps its source's arguments and tags, no two keys share a wire key, the serializer version matches, and each
- * locale's catalog (and the English one) compiles and dry-formats with the app's `formats`, as the loaders will
- * compile it.
+ * keeps its source's arguments and tags, no two keys share a wire key, the serializer version matches, every source
+ * and translation dry-formats with the app's `formats` (reported beside the other rules' problems), and, once all of
+ * that passed, each locale's catalog (and the English one) compiles whole, as the loaders will compile it.
  *
  * @param config - The project config.
  * @returns Every problem found, each naming its fix, and the arms the compile does not reach, with the source files
@@ -87,7 +88,8 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
 
   const messages = scanned.messages.length;
   // The sources are analysed once; each locale's PO is read and checked against them in turn, holding one at a time.
-  const sources = checkSources(scanned);
+  const resolved = resolveFormats(formats.formats);
+  const sources = checkSources(scanned, resolved);
   // Two locales whose catalogs are one file (a link, a hard link) are refused, as `extract` refuses them (#120), and
   // end the catalog phase there: reading a catalog of a refused config only adds noise, and a shared file the user
   // cannot read would fail the whole command where `extract` reports the refusal.
@@ -102,7 +104,7 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
 
   const problems: Array<Problem> = [...sources.problems];
   for (const locale of config.locales) {
-    problems.push(...checkLocale(yield* readCatalog(config, locale), sources.compiled));
+    problems.push(...checkLocale(yield* readCatalog(config, locale), sources.compiled, resolved));
   }
 
   if (problems.length > 0) {

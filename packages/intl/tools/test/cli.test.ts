@@ -147,6 +147,7 @@ type CheckReport = {
     readonly file?: string;
     readonly line?: number;
     readonly column?: number;
+    readonly locale?: string;
   }>;
   readonly messages: number;
   readonly unreachable: ReadonlyArray<object>;
@@ -408,6 +409,31 @@ describe("check", () => {
     ]);
   });
 
+  // Each translation is dry-formatted with the other rules, not only once they all passed: one run names both fixes.
+  // Oracle: Intl rejects the currency NOKK, and `{nr}` is not the source's `{id}`.
+  it("reports a translation that throws beside another entry's slot problem", async ({ project }) => {
+    project.write(
+      "src/price.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const P = msg("{n, number, ::currency/NOK}");\n`
+    );
+    await cli(project, "extract");
+    await translateAll(project);
+    project.write(
+      "messages/nb.po",
+      project
+        .read("messages/nb.po")
+        .replace('msgstr "Ordre {id}"', 'msgstr "Ordre {nr}"')
+        .replace(
+          'msgid "{n, number, ::currency/NOK}"\nmsgstr ""',
+          'msgid "{n, number, ::currency/NOK}"\nmsgstr "{n, number, ::currency/NOKK}"'
+        )
+    );
+    expect((await check(project)).report.problems.map(({ code, key }) => [code, key])).toEqual([
+      ["PlaceholderMismatch", "Order {id}"],
+      ["TranslationUnformattable", "{n, number, ::currency/NOK}"],
+    ]);
+  });
+
   // Oracle: Intl rejects `currency: "NOKK"`; the named style is only invalid through the app's formats module.
   it("dry-formats with the formats module the config names, and reports one that does not load", async ({
     project,
@@ -433,10 +459,11 @@ describe("check", () => {
     );
     expect(await codes(project)).toEqual([]);
 
+    // The source is judged with the sources, before any catalog, so its problem comes first.
     project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, formats: "intl-formats.ts" }));
     expect((await check(project)).report.problems.map(({ code, key }) => [code, key])).toEqual([
-      ["TranslationUnformattable", "{n, number, money}"],
       ["SourceUnformattable", "{n, number, money}"],
+      ["TranslationUnformattable", "{n, number, money}"],
     ]);
 
     project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, formats: "missing.ts" }));
@@ -698,6 +725,33 @@ describe("check", () => {
     expect(project.read("messages/nb.po")).toContain(flagged);
     const { code, report } = await check(project);
     expect([code, report.problems]).toEqual([0, []]);
+  });
+
+  // The flag answers only whether the English may stand: the msgstr is still formatted in nb, so an identical translation
+  // that throws there is reported for nb as well as for its source. Oracle: Intl rejects the currency NOKK.
+  it("dry-formats an identical translation flagged ignore-same", async ({ project }) => {
+    const price = "{n, number, ::currency/NOKK}";
+    project.write(
+      "src/price.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const P = msg(${JSON.stringify(price)});\n`
+    );
+    await cli(project, "extract");
+    await translateAll(project);
+    project.write(
+      "messages/nb.po",
+      project
+        .read("messages/nb.po")
+        .replace(
+          `msgid ${JSON.stringify(price)}\nmsgstr ""`,
+          `#, ignore-same\nmsgid ${JSON.stringify(price)}\nmsgstr ${JSON.stringify(price)}`
+        )
+    );
+    expect(
+      (await check(project)).report.problems.map(({ code, file, locale }) => [code, file, locale])
+    ).toEqual([
+      ["SourceUnformattable", "src/price.tsx", undefined],
+      ["TranslationUnformattable", "messages/nb.po", "nb"],
+    ]);
   });
 
   // Oracle: GNU msgcat 1.0, which reads every `#,` line of an entry and writes one, comma-separated, `fuzzy` first.
