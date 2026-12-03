@@ -13,7 +13,9 @@ import type { MessageNode } from "@elmeragroup/intl/internal/message";
 import {
   describeArgProblem,
   describeInvalidCase,
+  describeUnselectedCategory,
   isPluralForm,
+  pluralProp,
   recordArg,
   selectProp,
   serialize,
@@ -332,7 +334,15 @@ function valueNode(
 
   const forms: Record<string, string> = {};
   for (const [form, formValue] of values) {
-    if (!isPluralForm(form)) {
+    const prop = pluralProp(form);
+
+    if (prop._tag === "NotForm") {
+      continue;
+    }
+
+    // The runtime would render the form for no count, and a translator would copy it into every locale's msgstr.
+    if (prop._tag === "UnselectedCategory") {
+      reader.fail(formValue, `<Plural> form \`${form}\`: ${describeUnselectedCategory(prop.category)}`);
       continue;
     }
 

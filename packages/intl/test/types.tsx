@@ -7,7 +7,7 @@ import { createIntl, msg, negotiateLocale } from "@elmeragroup/intl/core";
 import { CurrentIntl } from "@elmeragroup/intl/effect";
 import type { RequestConfig } from "@elmeragroup/intl/next/server";
 import { createRequestConfig } from "@elmeragroup/intl/next/server";
-import { Select, Val } from "@elmeragroup/intl/react";
+import { Plural, Select, Val } from "@elmeragroup/intl/react";
 
 import { english } from "./catalogs";
 
@@ -88,6 +88,17 @@ intl.t.from(msg("{v}"), { v: null });
 <Select kind={1} _a="A" other="O" />;
 // @ts-expect-error a branch is text
 <Select kind="a" _a={1} other="O" />;
+<Plural n={1} _0="none" one="# item" other="# items" />;
+// @ts-expect-error English never selects `zero`: `_0` is exactly zero
+<Plural n={0} zero="none" other="# items" />;
+// @ts-expect-error English never selects `two`
+<Plural n={2} two="a pair" other="# items" />;
+// @ts-expect-error English never selects `few`
+<Plural n={3} few="a few" other="# items" />;
+// @ts-expect-error English never selects `many`
+<Plural n={9} many="many" other="# items" />;
+// @ts-expect-error a plural needs `other`, as ICU does
+<Plural n={1} one="# item" />;
 
 // The Effect service: `yield* CurrentIntl` is the IntlInstance, so `t` is typed from its literal as above.
 const greet = Effect.gen(function* () {

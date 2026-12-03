@@ -25,6 +25,7 @@ export const PROBLEM_CODES = [
   "KeyCollision",
   "OutsideTurbopackRoots",
   "PlaceholderMismatch",
+  "PluralCategoryUnreachable",
   "SerializerMismatch",
   "SourceInvalid",
   "SourceUnformattable",

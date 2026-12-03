@@ -56,6 +56,7 @@ describe("problem pages", () => {
     KeyCollision: [],
     OutsideTurbopackRoots: [],
     PlaceholderMismatch: [P, P],
+    PluralCategoryUnreachable: [P, P],
     SerializerMismatch: [P],
     SourceInvalid: [],
     SourceUnformattable: [],

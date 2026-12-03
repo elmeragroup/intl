@@ -434,6 +434,139 @@ describe("check", () => {
     ]);
   });
 
+  // Oracle: CLDR's plural rules, as the category table in plural-categories.test.ts holds them: nb cardinals are one and
+  // other, nb ordinals other alone, so no count selects `few` or an ordinal `one`; exact `=0` always applies.
+  it("reports a translation's arm keyed by a category its locale never selects", async ({ project }) => {
+    const plural = "{n, plural, one {# item} other {# items}}";
+    const ordinal = "{n, selectordinal, one {#st} other {#th}}";
+    project.write(
+      "src/count.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const P = msg(${JSON.stringify(plural)});\nexport const O = msg(${JSON.stringify(ordinal)});\n`
+    );
+    await cli(project, "extract");
+    await translateAll(project);
+    project.write(
+      "messages/nb.po",
+      project
+        .read("messages/nb.po")
+        .replace(
+          `msgid ${JSON.stringify(plural)}\nmsgstr ""`,
+          `msgid ${JSON.stringify(plural)}\nmsgstr "{n, plural, =0 {ingen} one {# vare} few {# varer} other {# varer}}"`
+        )
+        .replace(
+          `msgid ${JSON.stringify(ordinal)}\nmsgstr ""`,
+          `msgid ${JSON.stringify(ordinal)}\nmsgstr "{n, selectordinal, one {#.} other {#.}}"`
+        )
+    );
+    const { code, report } = await check(project);
+
+    expect(code).toBe(1);
+    expect(
+      report.problems.map(({ code: problem, key, message, fix }) => [problem, key, message, fix])
+    ).toEqual([
+      [
+        "PluralCategoryUnreachable",
+        plural,
+        "{n, plural} arm `few` is a category nb never selects (its cardinal categories: one, other)",
+        "remove the `few` arm from the msgstr in messages/nb.po, or key it `=N` for an exact number",
+      ],
+      [
+        "PluralCategoryUnreachable",
+        ordinal,
+        "{n, selectordinal} arm `one` is a category nb never selects (its ordinal categories: other)",
+        "remove the `one` arm from the msgstr in messages/nb.po, or key it `=N` for an exact number",
+      ],
+    ]);
+  });
+
+  // An English source is judged in en, apart from its translations: `zero` is no English cardinal category, and `many`
+  // no English ordinal one (CLDR: one, two, few, other), while the translation's arms are nb's own.
+  it("reports a source's arm keyed by a category English never selects", async ({ project }) => {
+    const plural = "{n, plural, zero {none} one {# item} other {# items}}";
+    const ordinal = "{n, selectordinal, one {#st} two {#nd} few {#rd} many {#th!} other {#th}}";
+    project.write(
+      "src/count.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const P = msg(${JSON.stringify(plural)});\nexport const O = msg(${JSON.stringify(ordinal)});\n`
+    );
+    await cli(project, "extract");
+    await translateAll(project);
+    project.write(
+      "messages/nb.po",
+      project
+        .read("messages/nb.po")
+        .replace(
+          `msgid ${JSON.stringify(plural)}\nmsgstr ""`,
+          `msgid ${JSON.stringify(plural)}\nmsgstr "{n, plural, =0 {ingen} one {# vare} other {# varer}}"`
+        )
+        .replace(
+          `msgid ${JSON.stringify(ordinal)}\nmsgstr ""`,
+          `msgid ${JSON.stringify(ordinal)}\nmsgstr "{n, selectordinal, other {#.}}"`
+        )
+    );
+
+    expect(
+      (await check(project)).report.problems.map(({ code, file, locale, key, message }) => [
+        code,
+        file,
+        locale,
+        key,
+        message,
+      ])
+    ).toEqual([
+      [
+        "PluralCategoryUnreachable",
+        "src/count.tsx",
+        undefined,
+        plural,
+        "{n, plural} arm `zero` is a category en never selects (its cardinal categories: one, other)",
+      ],
+      [
+        "PluralCategoryUnreachable",
+        "src/count.tsx",
+        undefined,
+        ordinal,
+        "{n, selectordinal} arm `many` is a category en never selects (its ordinal categories: one, two, few, other)",
+      ],
+    ]);
+  });
+
+  // `ignore-same` lets the English stand, not its plural arms: copied into ja, whose only cardinal category is other
+  // (CLDR), the English `one` arm is text no count renders.
+  it("judges the arms of an identical translation flagged ignore-same in its locale", async ({ project }) => {
+    const plural = "{n, plural, one {# item} other {# items}}";
+    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["ja"] }));
+    project.write(
+      "src/page.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const P = msg(${JSON.stringify(plural)});\n`
+    );
+    await cli(project, "extract");
+    project.write(
+      "messages/ja.po",
+      project
+        .read("messages/ja.po")
+        .replace(
+          `msgid ${JSON.stringify(plural)}\nmsgstr ""`,
+          `#, ignore-same\nmsgid ${JSON.stringify(plural)}\nmsgstr ${JSON.stringify(plural)}`
+        )
+    );
+
+    expect(
+      (await check(project)).report.problems.map(({ code, locale, key, message }) => [
+        code,
+        locale,
+        key,
+        message,
+      ])
+    ).toEqual([
+      [
+        "PluralCategoryUnreachable",
+        "ja",
+        plural,
+        "{n, plural} arm `one` is a category ja never selects (its cardinal categories: other)",
+      ],
+    ]);
+  });
+
   // Oracle: Intl rejects `currency: "NOKK"`; the named style is only invalid through the app's formats module.
   it("dry-formats with the formats module the config names, and reports one that does not load", async ({
     project,
@@ -1101,7 +1234,7 @@ describe("usage", BIN_TEST, () => {
 `;
   // Oracle: every problem code, written out by hand in the registry's order.
   const CODES =
-    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
+    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, PluralCategoryUnreachable, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
 
   it.for([
     ["an unknown command", ["translate"], "unknown command: translate"],

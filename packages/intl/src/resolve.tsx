@@ -24,18 +24,20 @@ type Primitive = string | number;
  */
 export type ValProps = Readonly<Record<string, string>>;
 
+// English selects only `one` and `other`. The other categories stay declared as `never`: left out, the count's index
+// signature would accept `zero="…"`, which English never renders (`_0` is exactly zero).
 type PluralCategories = {
-  readonly zero?: string;
+  readonly zero?: never;
   readonly one?: string;
-  readonly two?: string;
-  readonly few?: string;
-  readonly many?: string;
+  readonly two?: never;
+  readonly few?: never;
+  readonly many?: never;
   readonly other: string;
 };
 
 /**
- * Props of `<Plural>`: the plural forms as string literals (`_0` for an exact `=0`, `#` for the count) and exactly
- * one other prop, the count, whose name is the ICU argument.
+ * Props of `<Plural>`: the English plural forms `one` and `other` as string literals (`_0` for an exact `=0`, `#` for
+ * the count) and exactly one other prop, the count, whose name is the ICU argument.
  */
 export type PluralProps = PluralCategories & { readonly [exact: `_${number}`]: string } & Readonly<
     Record<string, Primitive>

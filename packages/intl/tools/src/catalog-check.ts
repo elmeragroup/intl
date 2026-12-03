@@ -11,8 +11,10 @@ import { compileCatalog } from "./compile";
 import { createStyleTable } from "./compile-ir";
 import type { MessageFailure } from "./compile-message";
 import { compileMessage } from "./compile-message";
+import type { MessageFormatElement } from "./icu-parse";
 import type { MessageSlots } from "./message-slots";
 import { kindConflicts, kindMismatches, messageSlots } from "./message-slots";
+import { unselectedArms } from "./plural-categories";
 import type { PoEntry } from "./po";
 import { SERIALIZER_HEADER } from "./po";
 import type { Problem } from "./problem";
@@ -67,7 +69,8 @@ export type CheckedSources = {
 
 /**
  * Check the sources: no include pattern matches nothing, no two keys share a wire key, and every source compiles as
- * ICU with each argument of one kind and dry-formats in `en` with the app's formats.
+ * ICU with each argument of one kind, keys no plural arm by a category English never selects, and dry-formats in `en`
+ * with the app's formats.
  *
  * @param scanned - The messages the sources declare, and the include patterns that match no file.
  * @param formats - The app's named styles, resolved.
@@ -153,23 +156,56 @@ function checkSource(message: ProjectMessage, slots: SlotsOrError, formats: Reso
     ];
   }
 
-  const conflicts = kindConflicts(slots.slots);
+  const conflicts = kindConflicts(slots.slots).map(({ name, kinds }): Problem => ({
+    code: "ArgumentKindConflict",
+    message: `source uses {${name}} as ${kinds.join(" and ")}, and no one value renders in every use`,
+    fix: `format {${name}} as one kind in every branch (e.g. {${name}, number} everywhere), or pass a separate argument for the text`,
+    ...at,
+  }));
+  const categories = categoryProblems(slots.ast, SOURCE_LOCALE, {
+    fix: (arm) =>
+      `remove the \`${arm}\` arm from the message in the source file, or key it \`=N\` for an exact number (\`=0\` for zero)`,
+    ...at,
+  }).problems;
 
   if (conflicts.length > 0) {
-    return conflicts.map(({ name, kinds }) => ({
-      code: "ArgumentKindConflict",
-      message: `source uses {${name}} as ${kinds.join(" and ")}, and no one value renders in every use`,
-      fix: `format {${name}} as one kind in every branch (e.g. {${name}, number} everywhere), or pass a separate argument for the text`,
-      ...at,
-    }));
+    return [...conflicts, ...categories];
   }
 
   // As the English catalog compiles it, on its own: a fresh style table, since no catalog ships from this compile.
   const [failure] = compileMessage(slots.ast, SOURCE_LOCALE, formats, createStyleTable()).failures;
 
   return failure === undefined
-    ? []
-    : [failureProblem(failure, { english: true, file: at.file, key: at.key })];
+    ? [...categories]
+    : [...categories, failureProblem(failure, { english: true, file: at.file, key: at.key })];
+}
+
+// What the category rule found in one message: `judged` is false when it stood down for the locale.
+type CategoryProblems = { readonly problems: ReadonlyArray<Problem>; readonly judged: boolean };
+
+// `PluralCategoryUnreachable`: an arm keyed by a category the message's locale never selects is text no count renders,
+// so a translator's (or an English author's) wording there never shows. `judged` is false when the rule stood down.
+function categoryProblems(
+  ast: ReadonlyArray<MessageFormatElement>,
+  locale: string,
+  at: { readonly fix: (key: string) => string } & Pick<Problem, "file" | "locale" | "key">
+): CategoryProblems {
+  const { fix, ...where } = at;
+  const found = unselectedArms(ast, locale);
+
+  if (found._tag === "StoodDown") {
+    return { problems: [], judged: false };
+  }
+
+  return {
+    problems: found.arms.map(({ argument, type, key, categories }) => ({
+      code: "PluralCategoryUnreachable",
+      message: `{${argument}, ${type === "ordinal" ? "selectordinal" : "plural"}} arm \`${key}\` is a category ${locale} never selects (its ${type} categories: ${categories.join(", ")})`,
+      fix: fix(key),
+      ...where,
+    })),
+    judged: true,
+  };
 }
 
 /**
@@ -307,8 +343,8 @@ function failureProblem(
 /**
  * Judge one translation by every translation-level rule: it is translated, not the English source unless flagged
  * `ignore-same` (and not flagged when it differs), it parses in its locale, it keeps its source's arguments, their
- * kinds and its tags, and it compiles and dry-formats as the loaders will. The msgstr is parsed once, and that parse
- * serves every rule.
+ * kinds and its tags, it keys no plural arm by a category its locale never selects, and it compiles and dry-formats as
+ * the loaders will. The msgstr is parsed once, and that parse serves every rule.
  *
  * @param entry - The PO entry.
  * @param key - `keyOf(source, context)` of the entry.
@@ -378,6 +414,13 @@ export function judgeTranslation(
   if (source._tag === "Slots") {
     problems.push(...slotProblems(source.slots, translated.slots, where));
   }
+
+  const categories = categoryProblems(translated.ast, at.locale, {
+    fix: (arm) =>
+      `remove the \`${arm}\` arm from the msgstr in ${at.file}, or key it \`=N\` for an exact number`,
+    ...where,
+  });
+  problems.push(...categories.problems);
 
   // The samples give each argument one value, so a message using one as two kinds is reported as the conflict alone
   // (by the source when it conflicts too), never dry-formatted.
