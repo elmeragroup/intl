@@ -1,13 +1,16 @@
 import { describe, expect } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import {
   closeSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   symlinkSync,
 } from "node:fs";
@@ -171,6 +174,33 @@ describe("catalogTarget", () => {
       setup: (project) => {
         mkdirSync(project.path("messages"));
         symlinkSync("nb.po/", project.path("messages/sv.po"));
+      },
+      expected: "none: ENOENT",
+    },
+    // A dangling link whose final component is `.` or `..` names a directory too, however `join` would collapse it.
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("missing.po/.", project.path("messages/sv.po"));
+      },
+      expected: "none: ENOENT",
+    },
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("missing/..", project.path("messages/sv.po"));
+      },
+      expected: "none: ENOENT",
+    },
+    // Through a second dangling link: `da.po/.` is `absent.po/.`, no file either.
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("da.po/.", project.path("messages/sv.po"));
+        symlinkSync("absent.po", project.path("messages/da.po"));
       },
       expected: "none: ENOENT",
     },
@@ -397,6 +427,62 @@ describe("locales whose catalogs are one file", () => {
           summary: output.endsWith(summary),
           nb: existsSync(project.path("messages/nb.po")) ? project.read("messages/nb.po") : "absent",
         }).toEqual({ exit: Exit.succeed("problems"), shared: true, once: 1, summary: true, nb });
+      })
+  );
+
+  // Unit under test: one-shot `extract` writing sv's catalog through a dangling link whose final component is `.`.
+  // Oracle: Node's own write on the path, by hand: `open` follows the links to `missing.po/.` or `absent.po/.`, a
+  // directory that does not exist, and fails ENOENT, creating nothing. So the run crashes with ENOENT on sv's write,
+  // which comes first, and every entry under `messages` is as the test made it (the code before created `missing.po`,
+  // and replaced da's link with a regular file).
+  it.effect.each<{
+    readonly case: string;
+    readonly setup: (project: Project) => void;
+    readonly after: Record<string, string>;
+  }>([
+    {
+      case: "missing.po/.",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("missing.po/.", project.path("messages/sv.po"));
+      },
+      after: { "sv.po": "-> missing.po/." },
+    },
+    {
+      case: "da.po/., da.po a link to absent.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("da.po/.", project.path("messages/sv.po"));
+        symlinkSync("absent.po", project.path("messages/da.po"));
+      },
+      after: { "da.po": "-> absent.po", "sv.po": "-> da.po/." },
+    },
+  ])(
+    "fails sv's write through a link to $case with ENOENT, creating nothing",
+    ({ setup, after }, { project }) =>
+      Effect.gen(function* () {
+        configure(project, { locales: ["sv", "nb"] });
+        setup(project);
+        const { exit } = yield* run(project, "extract");
+        const entries = Object.fromEntries(
+          readdirSync(project.path("messages"))
+            .toSorted()
+            .map((name) => {
+              const at = project.path(`messages/${name}`);
+
+              return [
+                name,
+                lstatSync(at).isSymbolicLink() ? `-> ${readlinkSync(at)}` : project.read(`messages/${name}`),
+              ];
+            })
+        );
+
+        const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : "succeeded";
+
+        expect({
+          code: failure instanceof Error && "code" in failure ? failure.code : failure,
+          entries,
+        }).toEqual({ code: "ENOENT", entries: after });
       })
   );
 

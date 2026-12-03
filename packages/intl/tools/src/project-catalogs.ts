@@ -89,8 +89,8 @@ export type CatalogTarget =
  *
  * @param path - The catalog's path, absolute.
  * @returns The target; `NoTarget` with the kernel's error when there is none: the kernel refuses the path, a `..`
- *   follows a directory that does not exist, or the missing file is named with a trailing separator, all of which a
- *   write fails on as Node's does, creating nothing.
+ *   follows a directory that does not exist, or the missing file is named by a trailing separator, `.` or `..`, all of
+ *   which a write fails on as Node's does, creating nothing.
  */
 export function catalogTarget(path: string): CatalogTarget {
   try {
@@ -140,9 +140,12 @@ function danglingTarget(path: string, missing: Error): CatalogTarget {
     at = isAbsolute(link) ? link : `${dirname(at)}${sep}${link}`;
   }
 
-  // `missing.po/` names a directory, so no write creates it as a file (ENOENT), while `dirname` and `basename` drop
-  // the separator.
-  if (at.endsWith(sep) || at.endsWith("/")) {
+  // The file the write creates is the final component, read before any normalization: `missing.po/` (empty),
+  // `missing.po/.` and `missing.po/..` name a directory, so no write creates a file there (ENOENT), while `join` and
+  // `dirname` would drop or collapse them onto `missing.po` or its parent.
+  const name = at.slice(Math.max(at.lastIndexOf(sep), at.lastIndexOf("/")) + 1);
+
+  if (name === "" || name === "." || name === "..") {
     return none;
   }
 
