@@ -5,7 +5,7 @@ import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 import { judgeTranslation, sourceSlots } from "../src/catalog-check";
 import { parseIcu } from "../src/icu-parse";
 import type { PluralType } from "../src/plural-categories";
-import { pluralCategories, unselectedArms } from "../src/plural-categories";
+import { ownsPluralRules, pluralCategories, unselectedArms } from "../src/plural-categories";
 
 // Oracle: CLDR's plural rules chart (unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html), written
 // out by hand: the categories each locale selects, cardinal and ordinal. `PluralCategoryUnreachable` fails an arm keyed
@@ -51,6 +51,19 @@ describe("plural categories", () => {
       ["one", "other", "two"],
       undefined,
     ]);
+  });
+
+  // The guard's two conditions, as the pure function they are, since a test cannot set the host's default locale. Oracle:
+  // what Node 24 answers, written down by hand. Under `LC_ALL=oc_FR.UTF-8`, `new Intl.PluralRules("oc")` resolves to
+  // `oc-FR`, the same language, yet `supportedLocalesOf(["oc"])` is empty: Node has no `oc` rules. `iw` canonicalizes to
+  // `he`, resolves to `he` and is supported as `he`.
+  test.for([
+    ["oc under an oc_FR host", "oc", "oc-FR", [], false],
+    ["oc under an en_US host", "oc", "en-US", [], false],
+    ["iw, Hebrew", "he", "he", ["he"], true],
+    ["pt", "pt", "pt", ["pt"], true],
+  ] as const)("owns its rules: %s", ([, canonical, resolved, supported, owns]) => {
+    expect(ownsPluralRules(canonical, resolved, supported)).toBe(owns);
   });
 });
 

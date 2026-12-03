@@ -20,7 +20,7 @@ export type UnselectedArm = {
 
 /**
  * What the rule found in one message: the arms no count selects, or that it stood down for a locale Node has no plural
- * rules for, which `Intl.PluralRules` answers with another language's (`oc` resolves to the host's default).
+ * rules for, which `Intl.PluralRules` answers with another language's (`oc` resolves to the host's default locale).
  */
 export type UnselectedArms =
   | { readonly _tag: "Judged"; readonly arms: ReadonlyArray<UnselectedArm> }
@@ -30,9 +30,27 @@ export type UnselectedArms =
 const CATEGORIES = new Map<string, ReadonlyArray<string> | undefined>();
 
 /**
- * The categories `locale`'s plural rules of `type` select, or `undefined` when Node's rules for it are another
- * language's: the language `Intl.PluralRules` resolves differs from the canonical locale's (`iw` is `he` both ways and
- * applies; `oc` falls back to the host's default and does not).
+ * Whether the plural rules `Intl.PluralRules` resolved for a locale are that locale's own: Node lists the locale as
+ * supported, and the language it resolved is the canonical locale's. The language alone is fooled when the host's
+ * default locale is in that language: under `LC_ALL=oc_FR.UTF-8`, `oc` resolves to the host's `oc-FR`, which Node has no
+ * rules for either. `supportedLocalesOf` answers without the host.
+ *
+ * @param canonical - The locale, canonicalized (`iw` is `he`).
+ * @param resolved - The locale `Intl.PluralRules` resolved it to.
+ * @param supported - `Intl.PluralRules.supportedLocalesOf` for the locale: empty when Node has no rules for it.
+ * @returns Whether the rules apply to the locale.
+ */
+export function ownsPluralRules(
+  canonical: string,
+  resolved: string,
+  supported: ReadonlyArray<string>
+): boolean {
+  return supported.length > 0 && new Intl.Locale(resolved).language === new Intl.Locale(canonical).language;
+}
+
+/**
+ * The categories `locale`'s plural rules of `type` select, or `undefined` when Node's rules for it are not its own (see
+ * `ownsPluralRules`): `iw` is `he` both ways and applies; `oc` resolves to the host's default and does not.
  *
  * @param locale - A locale `Intl.getCanonicalLocales` accepts, as the project config requires.
  * @param type - Cardinal (`plural`) or ordinal (`selectordinal`).
@@ -47,10 +65,13 @@ export function pluralCategories(locale: string, type: PluralType): ReadonlyArra
 
   const resolved = new Intl.PluralRules(locale, { type }).resolvedOptions();
   const canonical = Intl.getCanonicalLocales(locale)[0] ?? locale;
-  const categories =
-    new Intl.Locale(resolved.locale).language === new Intl.Locale(canonical).language
-      ? resolved.pluralCategories
-      : undefined;
+  const categories = ownsPluralRules(
+    canonical,
+    resolved.locale,
+    Intl.PluralRules.supportedLocalesOf([locale])
+  )
+    ? resolved.pluralCategories
+    : undefined;
   CATEGORIES.set(id, categories);
 
   return categories;
