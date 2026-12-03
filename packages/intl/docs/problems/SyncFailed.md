@@ -4,7 +4,7 @@
 
 ## What it means
 
-A sync read the project and failed: a catalog or source it could not read or write, or a catalog it refused to rewrite. The message names the error. The watch keeps running. A sync that fails partway may have written some catalogs before the failure; those stay written.
+A sync read the project and failed: a catalog or source it could not read or write, or a catalog it refused to rewrite. A sync whose catalogs were all written also fails when its report cannot be written (a logger that throws). The message names the error. The watch keeps running. A sync that fails partway may have written some catalogs before the failure; those stay written.
 
 ## Why it fails
 
