@@ -272,7 +272,8 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
       context: string | undefined;
       references: Set<string>;
       comments: Set<string>;
-      sites: Array<MessageSite>;
+      /** Its first sites; undefined unless the scan asked for them, so the default scan allocates none. */
+      sites: Array<MessageSite> | undefined;
     }
   >();
   const scannedPaths = new Set<string>();
@@ -316,11 +317,11 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
         context: message.context,
         references: new Set<string>(),
         comments: new Set<string>(),
-        sites: [],
+        sites: options.sites ? [] : undefined,
       };
       entry.references.add(path);
 
-      if (message.site !== undefined && entry.sites.length < MAX_SITES) {
+      if (message.site !== undefined && entry.sites !== undefined && entry.sites.length < MAX_SITES) {
         entry.sites.push({ file: path, ...message.site });
       }
 
@@ -348,7 +349,7 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
       comments: [...entry.comments].toSorted(),
     };
 
-    return options.sites ? { ...message, sites: entry.sites } : message;
+    return entry.sites === undefined ? message : { ...message, sites: entry.sites };
   });
 
   return { _tag: "Scanned", messages, unmatched, sources: read } satisfies ScanResult;
