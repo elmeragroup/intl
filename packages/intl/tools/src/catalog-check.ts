@@ -152,6 +152,29 @@ function keyCollisions(messages: ReadonlyArray<ProjectMessage>): Array<Problem> 
   });
 }
 
+/**
+ * `ArgumentKindConflict` for a source message: each argument it uses as kinds no one value renders in every use. The
+ * compiler rejects such a message in any catalog, so `check` reports it on the source, and `apply` refuses to write a
+ * translation of it, the judge leaving the conflict it shares with its source to this check.
+ *
+ * @param slots - The source's slots.
+ * @param at - Where the problems point.
+ * @param then - What the fix adds after fixing the source: nothing for `check`, the extract for a catalog's entry.
+ * @returns A problem per conflicting argument; none when each is of one kind.
+ */
+export function sourceKindConflicts(
+  slots: MessageSlots,
+  at: Pick<Problem, "file" | "locale" | "key">,
+  then: string
+): Array<Problem> {
+  return kindConflicts(slots).map(({ name, kinds }): Problem => ({
+    code: "ArgumentKindConflict",
+    message: `source uses {${name}} as ${kinds.join(" and ")}, and no one value renders in every use`,
+    fix: `format {${name}} as one kind in every branch (e.g. {${name}, number} everywhere), or pass a separate argument for the text${then}`,
+    ...at,
+  }));
+}
+
 function checkSource(message: ProjectMessage, slots: SlotsOrError, formats: ResolvedFormats): Array<Problem> {
   const at = { file: message.references[0], key: message.key };
 
@@ -166,12 +189,7 @@ function checkSource(message: ProjectMessage, slots: SlotsOrError, formats: Reso
     ];
   }
 
-  const conflicts = kindConflicts(slots.slots).map(({ name, kinds }): Problem => ({
-    code: "ArgumentKindConflict",
-    message: `source uses {${name}} as ${kinds.join(" and ")}, and no one value renders in every use`,
-    fix: `format {${name}} as one kind in every branch (e.g. {${name}, number} everywhere), or pass a separate argument for the text`,
-    ...at,
-  }));
+  const conflicts = sourceKindConflicts(slots.slots, at, "");
   const categories = categoryProblems(slots.ast, SOURCE_LOCALE, {
     fix: (arm) =>
       `remove the \`${arm}\` arm from the message in the source file, or key it \`=N\` for an exact number (\`=0\` for zero)`,

@@ -14,7 +14,7 @@ import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { JudgeAt } from "./catalog-check";
-import { IGNORE_SAME, judgeTranslation, sourceSlots } from "./catalog-check";
+import { IGNORE_SAME, judgeTranslation, sourceKindConflicts, sourceSlots } from "./catalog-check";
 import { CatalogFiles, sameBytes } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalog } from "./catalog-preflight";
@@ -307,6 +307,14 @@ function judgeEntry(
         ...where,
       },
     ]);
+  }
+
+  // The compiler rejects a source whose argument has two kinds in any catalog; the judge leaves that conflict to the
+  // source's check, so a translation sharing it would pass the judge and still fail the catalog's compile.
+  const conflicts = sourceKindConflicts(slots.slots, where, ", then run `elmera-intl extract`");
+
+  if (conflicts.length > 0) {
+    return reject(conflicts);
   }
 
   const next = requested(entry, value);

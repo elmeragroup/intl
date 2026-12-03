@@ -206,6 +206,43 @@ describe("apply", () => {
     });
   });
 
+  // A msgid using {x} as text and as a number: the compiler rejects it in any catalog, and the judge leaves the conflict
+  // a translation shares with its source to the source's check. Oracle: the contract by hand: the entry is rejected
+  // with the source's `ArgumentKindConflict`, so no catalog the loaders cannot compile is written.
+  it("rejects an entry whose msgid uses an argument as two kinds", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    project.write(
+      "messages/nb.po",
+      `${project.read("messages/nb.po")}\nmsgid "{x} items ({x, number})"\nmsgstr ""\n`
+    );
+    const before = project.read("messages/nb.po");
+
+    expect(await apply(project, patchText("nb", { z3xpqrb: "{x} varer ({x, number})" }))).toMatchObject({
+      code: 1,
+      document: {
+        ok: false,
+        applied: [],
+        rejected: [
+          {
+            wire: "z3xpqrb",
+            problems: [
+              {
+                code: "ArgumentKindConflict",
+                message: "source uses {x} as plain and number, and no one value renders in every use",
+                fix: "format {x} as one kind in every branch (e.g. {x, number} everywhere), or pass a separate argument for the text, then run `elmera-intl extract`",
+                file: "messages/nb.po",
+                locale: "nb",
+                key: "{x} items ({x, number})",
+                wire: "z3xpqrb",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(project.read("messages/nb.po")).toBe(before);
+  });
+
   // JSON carries a lone surrogate; the UTF-8 catalog cannot, so the text read back would differ from the text sent.
   it("rejects text that is not well-formed Unicode", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
