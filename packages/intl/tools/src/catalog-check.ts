@@ -14,6 +14,7 @@ import { compileMessage } from "./compile-message";
 import type { MessageFormatElement } from "./icu-parse";
 import type { MessageSlots } from "./message-slots";
 import { kindConflicts, kindMismatches, messageSlots } from "./message-slots";
+import type { PluralType } from "./plural-categories";
 import { unselectedArms } from "./plural-categories";
 import type { PoEntry } from "./po";
 import { SERIALIZER_HEADER } from "./po";
@@ -180,6 +181,10 @@ function checkSource(message: ProjectMessage, slots: SlotsOrError, formats: Reso
     : [...categories, failureProblem(failure, { english: true, file: at.file, key: at.key })];
 }
 
+// A plural selector as a message writes it: `{n, plural}` or `{n, selectordinal}`.
+const selectorOf = (argument: string, type: PluralType) =>
+  `{${argument}, ${type === "ordinal" ? "selectordinal" : "plural"}}`;
+
 // What the category rule found in one message: `judged` is false when it stood down for the locale.
 type CategoryProblems = { readonly problems: ReadonlyArray<Problem>; readonly judged: boolean };
 
@@ -200,7 +205,7 @@ function categoryProblems(
   return {
     problems: found.arms.map(({ argument, type, key, categories }) => ({
       code: "PluralCategoryUnreachable",
-      message: `{${argument}, ${type === "ordinal" ? "selectordinal" : "plural"}} arm \`${key}\` is a category ${locale} never selects (its ${type} categories: ${categories.join(", ")})`,
+      message: `${selectorOf(argument, type)} arm \`${key}\` is a category ${locale} never selects (its ${type} categories: ${categories.join(", ")})`,
       fix: fix(key),
       ...where,
     })),
