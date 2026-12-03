@@ -450,6 +450,62 @@ describe("apply", () => {
     expect(project.read("messages/nb.po")).toBe(before);
   });
 
+  // The value defines the entry's flags: any text clears `ignore-same` and keeps the rest (`fuzzy`); `same` sets
+  // `ignore-same` and writes the msgid, with a basis when it repairs. Bases computed apart, as above: `kKVGsGIF` is
+  // `["Ordre",["fuzzy"]]` (the to-do list's tests pin it), `x0FrrJKh` `["Greit",["ignore-same"]]` and `E6WWakgS`
+  // `["Hello {name}",[]]`.
+  it("clears ignore-same on text, keeps other flags, and sets ignore-same on same", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const po = project.read("messages/nb.po");
+    project.write(
+      "messages/nb.po",
+      po
+        .replace('msgid "Order {id}"\nmsgstr ""', '#, fuzzy\nmsgid "Order {id}"\nmsgstr "Ordre"')
+        .replace('msgid "OK"\nmsgstr ""', '#, ignore-same\nmsgid "OK"\nmsgstr "Greit"')
+        .replace('msgid "Hello {name}"\nmsgstr ""', 'msgid "Hello {name}"\nmsgstr "Hello {name}"')
+    );
+
+    expect(
+      await apply(
+        project,
+        patchText("nb", {
+          [ORDER]: { text: "Ordre {id}", basis: "kKVGsGIF" },
+          [OK]: { text: "Greit", basis: "x0FrrJKh" },
+          [HELLO]: { same: true, basis: "E6WWakgS" },
+        })
+      )
+    ).toStrictEqual({
+      code: 0,
+      document: {
+        schemaVersion: 1,
+        ok: true,
+        problems: [],
+        applied: [ORDER, OK, HELLO],
+        unchanged: [],
+        rejected: [],
+      },
+    });
+    expect(project.read("messages/nb.po")).toBe(`${HEADER("nb")}
+#: src/page.tsx
+#, ignore-same
+msgid "Hello {name}"
+msgstr "Hello {name}"
+
+#: src/page.tsx
+msgid "OK"
+msgstr "Greit"
+
+#: src/page.tsx
+#, fuzzy
+msgid "Order {id}"
+msgstr "Ordre {id}"
+
+#: src/page.tsx
+msgid ${JSON.stringify(PLURAL)}
+msgstr ""
+`);
+  });
+
   // A matching basis on a translation that passes: never overwritten.
   it("never overwrites a passing translation", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
@@ -603,6 +659,12 @@ describe("apply", () => {
       "a text without its basis",
       `{"schemaVersion":1,"locale":"nb","translations":{"${HELLO}":{"text":"Hei {name}"}}}`,
       `"message": "the patch does not parse: Missing key at [\\"translations\\"][\\"${HELLO}\\"][\\"basis\\"]"`,
+    ],
+    // A Schema union reports the last form it tried: the wording is effect's, the path names the value.
+    [
+      "same that is not true",
+      `{"schemaVersion":1,"locale":"nb","translations":{"${HELLO}":{"same":false}}}`,
+      `at [\\"translations\\"][\\"${HELLO}\\"][\\"same\\"]"`,
     ],
   ] as const)("refuses a patch with %s", async ([, text, message], { project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
