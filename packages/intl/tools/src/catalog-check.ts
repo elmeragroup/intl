@@ -5,7 +5,13 @@ import type { Formats, ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogText } from "./catalog-plan";
-import { isSourceLocale, parseCatalog, RUN_EXTRACT, serializerHeaderProblem } from "./catalog-plan";
+import {
+  duplicateEntryProblem,
+  isSourceLocale,
+  parseCatalog,
+  RUN_EXTRACT,
+  serializerHeaderProblem,
+} from "./catalog-plan";
 import type { CompileProblem, UnreachableArm } from "./compile";
 import { compileCatalog } from "./compile";
 import { createStyleTable } from "./compile-ir";
@@ -209,8 +215,8 @@ function categoryProblems(
 }
 
 /**
- * Check one locale's catalog against the sources: it exists and parses, its serializer version matches, each source
- * message is present, no entry is obsolete, and, in a catalog that is not the source's (`isSourceLocale`), each entry
+ * Check one locale's catalog against the sources: it exists and parses, its serializer version matches, it holds each
+ * message once (`CatalogDuplicateEntry`), each source message is present, no entry is obsolete, and, in a catalog that is not the source's (`isSourceLocale`), each entry
  * is translated and its translation passes `judgeTranslation`.
  *
  * @param catalog - The locale's PO as read.
@@ -251,7 +257,18 @@ export function checkLocale(
     problems.push(header);
   }
 
-  const entries = new Map(file.entries.map((entry) => [keyOf(entry.source, entry.context), entry]));
+  // Every entry, before the map below keeps one per key: a message held twice is the catalog's own problem.
+  const entries = new Map<string, PoEntry>();
+  for (const entry of file.entries) {
+    const key = keyOf(entry.source, entry.context);
+
+    if (entries.has(key)) {
+      problems.push(duplicateEntryProblem(key, at));
+    }
+
+    entries.set(key, entry);
+  }
+
   for (const { message } of sources) {
     if (!entries.has(message.key)) {
       problems.push({

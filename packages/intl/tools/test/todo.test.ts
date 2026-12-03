@@ -69,7 +69,11 @@ async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
 }
 
 // `cli`, its catalogs read and written through `files`.
-async function cliWith(project: Project, files: CatalogFileSystem, args: ReadonlyArray<string>): Promise<CliRun> {
+async function cliWith(
+  project: Project,
+  files: CatalogFileSystem,
+  args: ReadonlyArray<string>
+): Promise<CliRun> {
   let stdout = "";
   let stderr = "";
   const io = Reporter.layer({
@@ -507,8 +511,8 @@ export function Order() {
 // Oracle: the compiler's rule (compile.ts renders `en` from its msgids and ignores its msgstrs), so a loop the to-do
 // list reports done passes `check` with `en.po` untranslated, while `en.po`'s sync with the sources is still checked.
 describe("check with en configured", () => {
-  const filled = async (project: Project) => {
-    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["en", "nb"] }));
+  const filled = async (project: Project, locales: ReadonlyArray<string> = ["en", "nb"]) => {
+    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales }));
     expect((await cli(project, "extract")).code).toBe(0);
     translate(project, "nb", "Open", "Åpen");
     translate(project, "nb", "Order {id}", "Ordre {id}");
@@ -526,6 +530,42 @@ describe("check with en configured", () => {
       code: 0,
       stdout: "3 messages; 0 problem(s)\n",
       stderr: "",
+    });
+  });
+
+  // `en` is checked and compiled from its own PO wherever the config lists it, so a message en.po holds twice (`Open`,
+  // its context included) is one problem naming en.po, whether `en` comes first or second; the clean pair passes in
+  // either order.
+  it.for([
+    ["en", "nb"],
+    ["nb", "en"],
+  ] as const)("refuses a message en.po holds twice, with locales %j", async (locales, { project }) => {
+    await filled(project, locales);
+    expect(await cli(project, "check")).toStrictEqual({
+      code: 0,
+      stdout: "3 messages; 0 problem(s)\n",
+      stderr: "",
+    });
+    project.write(
+      "messages/en.po",
+      `${project.read("messages/en.po")}\nmsgctxt "status"\nmsgid "Open"\nmsgstr ""\n`
+    );
+    const run = await cli(project, "check", "--json");
+
+    expect(run.code).toBe(1);
+    expect(JSON.parse(run.stdout)).toMatchObject({
+      ok: false,
+      problems: [
+        {
+          code: "CatalogDuplicateEntry",
+          message: "the catalog holds this message more than once",
+          fix: "delete all but one of its entries in messages/en.po, keeping the msgstr you want",
+          file: "messages/en.po",
+          locale: "en",
+          // `keyOf`'s form: the context, U+0004, the msgid.
+          key: "status\u0004Open",
+        },
+      ],
     });
   });
 

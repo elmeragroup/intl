@@ -48,6 +48,27 @@ export type CatalogText = {
   readonly climbsOutOf: string | undefined;
 };
 
+/**
+ * The problem with an entry a catalog holds a second time (the same msgid and msgctxt), as `check` and the `todo`/`apply`
+ * preflight report it: the catalog's tools read only one of the two.
+ *
+ * @param key - The message's key.
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `CatalogDuplicateEntry` problem.
+ */
+export function duplicateEntryProblem(
+  key: string,
+  at: { readonly file: string; readonly locale: string }
+): Problem {
+  return {
+    code: "CatalogDuplicateEntry",
+    message: "the catalog holds this message more than once",
+    fix: `delete all but one of its entries in ${at.file}, keeping the msgstr you want`,
+    ...at,
+    key,
+  };
+}
+
 /** A catalog file with the exact text written to it. */
 export type WrittenCatalog = { readonly locale: string; readonly path: string; readonly text: string };
 

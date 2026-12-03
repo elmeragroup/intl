@@ -128,6 +128,47 @@ describe("check reads each catalog again to compile it", () => {
   );
 });
 
+// With `en` configured after `nb`, `check` compiles `en` from its own PO, `en.po`, never from the first locale's. Unit
+// under test: `oneShot("check")` on the project's services on Node, a malformed `en.po` swapped in right after the
+// rules read it. Oracle: the contract by hand: the compile reads `en.po` again, so the malformed text is a
+// CatalogInvalid naming `messages/en.po` (compiled from `nb.po`, `en` would pass).
+describe("check compiles a configured en from en.po", () => {
+  it.effect("reports a malformed en.po swapped in after its first read", ({ project }) =>
+    Effect.gen(function* () {
+      project.write(
+        "elmera-intl.json",
+        '{ "include": ["src/**/*.{ts,tsx}"], "catalogs": "messages/{locale}.po", "locales": ["nb", "en"] }'
+      );
+      yield* run(project, "extract", CatalogFiles.layer());
+      project.write(
+        "messages/nb.po",
+        project.read("messages/nb.po").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "Hei"`)
+      );
+      const en = project.path("messages/en.po");
+      let swapped = false;
+      const files = wrapped((live) => ({
+        ...live,
+        read: (path: string) =>
+          live.read(path).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (!swapped && path === en) {
+                  swapped = true;
+                  project.write("messages/en.po", `${project.read("messages/en.po")}msgid "Broken\n`);
+                }
+              })
+            )
+          ),
+      }));
+      const { exit, output } = yield* run(project, "check", files);
+
+      expect(swapped).toBe(true);
+      expect(output).toContain("messages/en.po: CatalogInvalid");
+      expect(exit).toEqual(Exit.succeed("problems"));
+    })
+  );
+});
+
 // A one-shot `extract` is the developer's own command: it writes the catalog it planned over whatever the PO holds by
 // then, a msgstr saved since its read included, where a watch's sync yields to such a save. Unit under test:
 // `oneShot("extract")`, the in-process run the hosts share, on the project's services on Node with a hook after its

@@ -15,6 +15,7 @@ import { CatalogFiles, ioFailureReason, readCatalog } from "./catalog-files";
 import type { CatalogText } from "./catalog-plan";
 import {
   catalogShared,
+  duplicateEntryProblem,
   isSourceLocale,
   parseCatalog,
   RUN_EXTRACT,
@@ -93,15 +94,7 @@ export function entryProblems(
     const key = keyOf(entry.source, entry.context);
 
     if (keys.has(key)) {
-      return [
-        {
-          code: "CatalogDuplicateEntry",
-          message: "the catalog holds this message more than once",
-          fix: `delete all but one of its entries in ${at.file}, keeping the msgstr you want`,
-          ...at,
-          key,
-        },
-      ];
+      return [duplicateEntryProblem(key, at)];
     }
 
     keys.add(key);
@@ -275,6 +268,9 @@ export const preflightCatalogWith = /* @__PURE__ */ Effect.fn("elmera-intl.prefl
  * @param locale - The locale as given.
  * @returns As `preflightCatalogWith`.
  */
-export const preflightCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig, locale: string) {
+export const preflightCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (
+  config: ProjectConfig,
+  locale: string
+) {
   return yield* preflightCatalogWith(config, locale, yield* catalogIdentities(config));
 });

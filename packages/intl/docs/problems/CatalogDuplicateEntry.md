@@ -4,11 +4,11 @@ A locale's catalog holds one message more than once.
 
 ## What it means
 
-Two entries share a msgid and a msgctxt (none, or the same one), so they are one message. `extract` never writes a catalog like this; a hand edit or a merge of two branches does. The problem names the message's key; `todo` and `apply` refuse the catalog before they list or write anything.
+Two entries share a msgid and a msgctxt (none, or the same one), so they are one message. `extract` never writes a catalog like this; a hand edit or a merge of two branches does. The problem names the message's key; `check` fails on it, and `todo` and `apply` refuse the catalog before they list or write anything.
 
 ## Why it fails
 
-Each tool reads such a catalog its own way: `check` and `extract` keep one of the entries and drop the other, a PO editor may show both, and a translation in the dropped entry is lost on the next `extract`. Work handed out against one of the entries could be written to the other.
+Each tool reads such a catalog its own way: `extract` and the compiler keep one of the entries and drop the other, a PO editor may show both, and a translation in the dropped entry is lost on the next `extract`. Work handed out against one of the entries could be written to the other.
 
 ## Fix
 
