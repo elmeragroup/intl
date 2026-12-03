@@ -8,7 +8,7 @@ import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
-import type { CompiledSource } from "./catalog-check";
+import type { CompiledSource, JudgeAt } from "./catalog-check";
 import { checkSources, judgeTranslation } from "./catalog-check";
 import { catalogIdentities } from "./catalog-files";
 import { isSourceLocale, missingMessageProblem } from "./catalog-plan";
@@ -90,7 +90,7 @@ function workProblems(
   entry: PoEntry,
   key: string,
   source: CompiledSource,
-  at: Parameters<typeof judgeTranslation>[3]
+  at: JudgeAt
 ): ReadonlyArray<Problem> | undefined {
   if (entry.translation === "") {
     return [];
