@@ -23,7 +23,7 @@ import { extractMsg, extractT, literalValue, propertyKey, stringValue } from "./
 import type { Scope, ScopeTree } from "./scopes.ts";
 import { analyzeScopes, resolveName } from "./scopes.ts";
 import type { SourcePosition } from "./source-position.ts";
-import { createSourceMapper, positionAt } from "./source-position.ts";
+import { createSourceMapper, positionAt, positionsIn } from "./source-position.ts";
 
 /** A message found in a source file. */
 export type ExtractedMessage = {
@@ -142,12 +142,18 @@ export function extractMessages(
   const source = parseSync(filename, code);
   const importsPackage = importsPackageIn(source.program);
   const toSource = createSourceMapper(compiled.map.mappings);
-  const sourcePosition = (offset: number) =>
-    toSource(positionAt(compiled.code, offset)) ?? { line: 1, column: 0 };
+  // The compiled code's line starts, indexed on the first lookup only: a file with no failure and no sites asks none.
+  let compiledPosition: ((offset: number) => SourcePosition) | undefined;
+  const sourcePosition = (offset: number) => {
+    compiledPosition ??= positionsIn(compiled.code);
+
+    return toSource(compiledPosition(offset)) ?? { line: 1, column: 0 };
+  };
   const extraction = new Extraction(
     { importsPackage, classicJsx: source.comments.some((comment) => CLASSIC_PRAGMA.test(comment.value)) },
     compiled.code,
-    analyzeScopes(program)
+    analyzeScopes(program),
+    options
   );
   extraction.run(program);
 
@@ -169,11 +175,14 @@ export function extractMessages(
     return { _tag: "Failed", failures };
   }
 
+  const { messages, offsets } = extraction;
+
   return {
     _tag: "Extracted",
-    messages: extraction.messages.map(({ offset, ...message }) =>
-      options.sites ? { ...message, site: sourcePosition(offset) } : message
-    ),
+    messages:
+      offsets === undefined
+        ? messages
+        : messages.map((message, index) => ({ ...message, site: sourcePosition(offsets[index] ?? 0) })),
   };
 }
 
@@ -189,14 +198,16 @@ type Use = { readonly parent: Node | undefined; readonly child: Node | undefined
 // imports are erased) and whether its JSX compiles to the classic runtime's calls.
 type SourceFacts = { readonly importsPackage: boolean; readonly classicJsx: boolean };
 type PendingFailure = { readonly message: string; readonly offset: number };
-// A message as the walk finds it: the offset of the node it was read at, in the compiled code, mapped to its site only
-// when asked.
-type PendingMessage = Omit<ExtractedMessage, "site"> & { readonly offset: number };
 
 // One file's walk. Names resolve through the scope tree; the walk itself only tracks where it is (current scope,
 // ancestors) and collects messages and failures.
 class Extraction {
-  readonly messages: Array<PendingMessage> = [];
+  readonly messages: Array<ExtractedMessage> = [];
+  /**
+   * When sites are asked for, the offset in the compiled code of the node each message was read at, by the message's
+   * index; undefined otherwise, so the default walk records and allocates nothing for them.
+   */
+  readonly offsets: Array<number> | undefined;
   readonly failures: Array<PendingFailure> = [];
   private readonly bindings = new Bindings();
   private readonly ancestors: Array<Node> = [];
@@ -207,7 +218,13 @@ class Extraction {
   private readonly code: string;
   private readonly tree: ScopeTree;
 
-  constructor({ importsPackage, classicJsx }: SourceFacts, code: string, tree: ScopeTree) {
+  constructor(
+    { importsPackage, classicJsx }: SourceFacts,
+    code: string,
+    tree: ScopeTree,
+    options: ExtractOptions
+  ) {
+    this.offsets = options.sites ? [] : undefined;
     this.importsPackage = importsPackage;
     this.classicJsx = classicJsx;
     this.code = code;
@@ -924,8 +941,8 @@ class Extraction {
 
   private push(source: string, context: string | undefined, tags: ReadonlyArray<string>): void {
     // Every message is read while its call (or `<T>`'s jsx call) is the node being visited.
-    const offset = this.ancestors.at(-1)?.start ?? 0;
-    this.messages.push({ key: keyOf(source, context), source, context, tags, offset });
+    this.offsets?.push(this.ancestors.at(-1)?.start ?? 0);
+    this.messages.push({ key: keyOf(source, context), source, context, tags });
   }
 
   // Message reading at the visited node, in its scope.

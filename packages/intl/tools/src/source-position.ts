@@ -20,6 +20,37 @@ export function positionAt(text: string, offset: number): SourcePosition {
 }
 
 /**
+ * The positions of offsets in one text, by an index of its line starts built once: each lookup is a binary search, so
+ * mapping every message of a file costs the file's length once, not once per message.
+ *
+ * @param text - The text.
+ * @returns A function from a UTF-16 offset into the text to its line (1-based) and column (0-based), as `positionAt`.
+ */
+export function positionsIn(text: string): (offset: number) => SourcePosition {
+  const starts = [0];
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
+    starts.push(at + 1);
+  }
+
+  return (offset) => {
+    // The last line start at or before the offset.
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+
+      if ((starts[middle] ?? 0) <= offset) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+
+    return { line: low + 1, column: offset - (starts[low] ?? 0) };
+  };
+}
+
+/**
  * Build a mapper from compiled-code positions to source positions.
  *
  * @param mappings - The source map's `mappings` field (one source, as a single-file compiler emits).
