@@ -445,9 +445,6 @@ export function judgeTranslation(
   return { problems };
 }
 
-const selectorOf = (argument: string, type: PluralType) =>
-  `{${argument}, ${type === "ordinal" ? "selectordinal" : "plural"}}`;
-
 const armSelector = ({ argument, kind }: Arm) =>
   kind === "select" ? `{${argument}, select}` : selectorOf(argument, kind);
 
