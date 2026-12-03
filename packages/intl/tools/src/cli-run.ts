@@ -1,7 +1,7 @@
 // The `elmera-intl` executable's program: the arguments parse into a command line, read once left to right by the
 // command's own parser (`COMMANDS`), a one-shot command runs through command-run.ts (which the hosts call directly), a
-// watch runs until a signal stops it, the to-do list prints translation work and `apply` writes it (from modules only
-// the CLI loads), and `explain` prints a problem's page or the agent guide. Standard input is read here, for `apply`
+// watch runs until a signal stops it, the to-do list prints translation work, `apply` writes it and `init --agent`
+// writes the agent block (from modules only the CLI loads), and `explain` prints a problem's page or the agent guide. Standard input is read here, for `apply`
 // alone: it reaches no module the hosts load.
 
 import * as NodeStdio from "@effect/platform-node-shared/NodeStdio";
@@ -22,6 +22,7 @@ import { Buffer } from "node:buffer";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import process from "node:process";
 
+import { runInit } from "./agent-init";
 import type { PatchRead, PatchSource } from "./apply";
 import { runApply } from "./apply";
 import { decodeUtf8, nodeSyncError } from "./catalog-files";
@@ -53,6 +54,7 @@ const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to ${
        elmera-intl extract --watch [--poll <ms>] [--config <path to ${CONFIG_FILE}>]
        elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl apply [<patch file> | -] [--json] [--config <path to ${CONFIG_FILE}>]
+       elmera-intl init --agent [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl explain <problem code | ${AGENTS_TOPIC}>`;
 
 /** Arguments the CLI refuses, with the reason it prints above the usage text. Exit code 2. */
@@ -77,6 +79,7 @@ type CommandLine =
   | { readonly _tag: "Watch"; readonly config: string; readonly mode: WatchMode }
   | { readonly _tag: "Todo"; readonly request: TodoRequest; readonly json: boolean; readonly config: string }
   | { readonly _tag: "Apply"; readonly patch: PatchSource; readonly json: boolean; readonly config: string }
+  | { readonly _tag: "Init"; readonly json: boolean; readonly config: string }
   | { readonly _tag: "Explain"; readonly topic: ProblemCode | typeof AGENTS_TOPIC };
 
 const WATCH_WITHOUT_EXTRACT = "--watch goes with extract only, without --json";
@@ -97,18 +100,35 @@ function parsePoll(value: string): WatchMode | UsageError {
     : mode;
 }
 
+/** What a command's own reading did with one argument. */
+type ArgumentRead =
+  /** It was the command's, alone (`--watch`). */
+  | "Flag"
+  /** It was the command's, with the next argument as its value (`--locale nb`). */
+  | "FlagAndValue"
+  /** It is no argument of the command's. */
+  | "Unknown";
+
 /**
- * `extract` and `check`'s syntax: the command, then each flag once, a flag's value as the next argument, and every argument one
- * whole token (no `--flag=value`, no `--` terminator, no `-abc` cluster). The line is read left to right and the first
- * syntax error wins. An invalid `--poll` value is judged where it is read, so it wins over an error in a later
- * argument. The rules between flags apply after the whole line is read.
+ * Read a command's arguments left to right, every argument one whole token (no `--flag=value`, no `--` terminator, no
+ * `-abc` cluster), each given once (a repeat is an unexpected argument), the first syntax error winning. The flags
+ * every command shares are read here: `--json`, presence-only (`--no-json`, `--json=…` and a following `false` are
+ * arguments no command knows), and `--config <path>`, which takes the next argument unless that starts with `--`
+ * (`-x` is a path, `--draft.json` is not). Every other argument goes to `own`, the command's reading, which may judge
+ * a value where it is read, so an invalid value wins over an error in a later argument. Rules between flags are the
+ * command's, after the whole line is read.
+ *
+ * @param rest - The arguments after the command.
+ * @param own - The command's reading of an argument it may take, given the next argument as its possible value.
+ * @returns `--json` and the config path as given, or the first usage error.
  */
-function parseRun(command: OneShotCommand, rest: ReadonlyArray<string>): CommandLine | UsageError {
+function readArguments(
+  rest: ReadonlyArray<string>,
+  own: (arg: string, value: string | undefined) => ArgumentRead | UsageError
+): { readonly _tag: "Arguments"; readonly json: boolean; readonly config: string } | UsageError {
   let json = false;
-  let watch = false;
   let config = CONFIG_FILE;
-  let poll: WatchMode | undefined;
-  // The flags given so far: a second of any is a repeat.
+  // The arguments given so far: a second of any is a repeat.
   const given = new Set<string>();
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index] ?? "";
@@ -120,45 +140,76 @@ function parseRun(command: OneShotCommand, rest: ReadonlyArray<string>): Command
 
     given.add(arg);
 
-    // Every command reads every flag, so that a flag used with the wrong command gets its own reason (`check --watch`),
-    // not "unexpected argument". The booleans are presence-only: `--no-json`, `--json=…` and a following `false` are
-    // arguments no case knows.
-    switch (arg) {
-      case "--json": {
-        json = true;
-        break;
-      }
-      case "--watch": {
-        watch = true;
-        break;
-      }
-      case "--config": {
-        // `--config` takes the next argument unless that starts with `--`: `-x` is a path, `--draft.json` is not.
-        if (value === undefined || value.startsWith("--")) {
-          return refuse("--config needs a path");
-        }
+    if (arg === "--json") {
+      json = true;
+      continue;
+    }
 
-        config = value;
-        index += 1;
-        break;
+    if (arg === "--config") {
+      if (value === undefined || value.startsWith("--")) {
+        return refuse("--config needs a path");
       }
-      case "--poll": {
-        // `--poll` takes the next argument, or none at the end, as its value, whatever it reads like.
-        const parsed = parsePoll(value ?? "");
 
-        if (parsed._tag === "UsageError") {
-          return parsed;
-        }
+      config = value;
+      index += 1;
+      continue;
+    }
 
-        poll = parsed;
-        index += 1;
-        break;
-      }
-      default: {
-        return refuse(`unexpected argument: ${arg}`);
-      }
+    const read = own(arg, value);
+
+    if (read === "Unknown") {
+      return refuse(`unexpected argument: ${arg}`);
+    }
+
+    if (read === "FlagAndValue") {
+      index += 1;
+    } else if (read !== "Flag") {
+      return read;
     }
   }
+
+  return { _tag: "Arguments", json, config };
+}
+
+/** What `extract` and `check`'s own flags set while the line is read. */
+type RunFlags = { watch: boolean; poll: WatchMode | undefined };
+
+/**
+ * `extract` and `check`'s syntax (`readArguments`), with `--watch` and `--poll <ms>`. Every command reads every flag,
+ * so that a flag used with the wrong command gets its own reason (`check --watch`), not "unexpected argument".
+ */
+function parseRun(command: OneShotCommand, rest: ReadonlyArray<string>): CommandLine | UsageError {
+  // What the command's own flags set, as `readArguments` hands them over.
+  const own: RunFlags = { watch: false, poll: undefined };
+  const common = readArguments(rest, (arg, value) => {
+    if (arg === "--watch") {
+      own.watch = true;
+
+      return "Flag";
+    }
+
+    if (arg !== "--poll") {
+      return "Unknown";
+    }
+
+    // `--poll` takes the next argument, or none at the end, as its value, whatever it reads like.
+    const parsed = parsePoll(value ?? "");
+
+    if (parsed._tag === "UsageError") {
+      return parsed;
+    }
+
+    own.poll = parsed;
+
+    return "FlagAndValue";
+  });
+
+  if (common._tag === "UsageError") {
+    return common;
+  }
+
+  const { json, config } = common;
+  const { watch, poll } = own;
 
   if (watch && (command !== "extract" || json)) {
     return refuse(WATCH_WITHOUT_EXTRACT);
@@ -182,66 +233,47 @@ function parseLimit(
     : refuse("--limit needs a number of items, at least 1, such as --limit 40");
 }
 
+/** What `todo`'s own flags set while the line is read. */
+type TodoFlags = { locale: string | undefined; limit: number | undefined };
+
 /**
- * `todo`'s syntax, by `extract` and `check`'s rules (each flag once, a value as the next argument, the first syntax
- * error wins): `--json`, `--config <path>`, `--locale <locale>` and `--limit <n>`, which goes with `--locale` only. A
+ * `todo`'s syntax (`readArguments`), with `--locale <locale>` and `--limit <n>`, which goes with `--locale` only. A
  * locale is checked against the config when the command runs, not here.
  */
 function parseTodo(rest: ReadonlyArray<string>): CommandLine | UsageError {
-  let json = false;
-  let config = CONFIG_FILE;
-  let locale: string | undefined;
-  let limit: number | undefined;
-  const given = new Set<string>();
-  for (let index = 0; index < rest.length; index += 1) {
-    const arg = rest[index] ?? "";
-    const value = rest[index + 1];
+  const own: TodoFlags = { locale: undefined, limit: undefined };
+  const common = readArguments(rest, (arg, value) => {
+    if (arg === "--locale") {
+      // As `--config` reads it: the next argument unless that starts with `--`.
+      if (value === undefined || value.startsWith("--")) {
+        return refuse("--locale needs a locale, such as --locale nb");
+      }
 
-    if (given.has(arg)) {
-      return refuse(`unexpected argument: ${arg}`);
+      own.locale = value;
+
+      return "FlagAndValue";
     }
 
-    given.add(arg);
-
-    switch (arg) {
-      case "--json": {
-        json = true;
-        break;
-      }
-      case "--config":
-      case "--locale": {
-        // As `--config` reads it: the next argument unless that starts with `--`.
-        if (value === undefined || value.startsWith("--")) {
-          return refuse(
-            arg === "--config" ? "--config needs a path" : "--locale needs a locale, such as --locale nb"
-          );
-        }
-
-        if (arg === "--config") {
-          config = value;
-        } else {
-          locale = value;
-        }
-
-        index += 1;
-        break;
-      }
-      case "--limit": {
-        const parsed = parseLimit(value);
-
-        if (parsed._tag === "UsageError") {
-          return parsed;
-        }
-
-        limit = parsed.items;
-        index += 1;
-        break;
-      }
-      default: {
-        return refuse(`unexpected argument: ${arg}`);
-      }
+    if (arg !== "--limit") {
+      return "Unknown";
     }
+
+    const parsed = parseLimit(value);
+
+    if (parsed._tag === "UsageError") {
+      return parsed;
+    }
+
+    own.limit = parsed.items;
+
+    return "FlagAndValue";
+  });
+
+  if (common._tag === "UsageError") {
+    return common;
   }
+
+  const { locale, limit } = own;
 
   if (limit !== undefined && locale === undefined) {
     return refuse("--limit goes with --locale only");
@@ -250,47 +282,61 @@ function parseTodo(rest: ReadonlyArray<string>): CommandLine | UsageError {
   return {
     _tag: "Todo",
     request: locale === undefined ? { _tag: "Summary" } : { _tag: "Locale", locale, limit },
-    json,
-    config,
+    json: common.json,
+    config: common.config,
   };
 }
 
+/** The patch file `apply`'s line names, once it is read. */
+type ApplyOperands = { patch: PatchSource | undefined };
+
 /**
- * `apply`'s syntax, by the same rules: `--json`, `--config <path>`, and at most one patch file, any argument not
- * starting with `--`; `-`, or none, reads the patch from standard input. The patch itself is read when the command runs.
+ * `apply`'s syntax (`readArguments`), with at most one patch file, any argument not starting with `--`; `-`, or none,
+ * reads the patch from standard input. The patch itself is read when the command runs.
  */
 function parseApply(rest: ReadonlyArray<string>): CommandLine | UsageError {
-  let json = false;
-  let config = CONFIG_FILE;
-  let patch: PatchSource | undefined;
-  const given = new Set<string>();
-  for (let index = 0; index < rest.length; index += 1) {
-    const arg = rest[index] ?? "";
-    const value = rest[index + 1];
-
-    if (given.has(arg) || (patch !== undefined && !arg.startsWith("--"))) {
-      return refuse(`unexpected argument: ${arg}`);
+  const own: ApplyOperands = { patch: undefined };
+  const common = readArguments(rest, (arg) => {
+    if (arg.startsWith("--") || own.patch !== undefined) {
+      return "Unknown";
     }
 
-    given.add(arg);
+    own.patch = arg === "-" ? { _tag: "Stdin" } : { _tag: "File", path: arg };
 
-    if (arg === "--json") {
-      json = true;
-    } else if (arg === "--config") {
-      if (value === undefined || value.startsWith("--")) {
-        return refuse("--config needs a path");
-      }
+    return "Flag";
+  });
 
-      config = value;
-      index += 1;
-    } else if (arg.startsWith("--")) {
-      return refuse(`unexpected argument: ${arg}`);
-    } else {
-      patch = arg === "-" ? { _tag: "Stdin" } : { _tag: "File", path: arg };
+  return common._tag === "UsageError"
+    ? common
+    : { _tag: "Apply", patch: own.patch ?? { _tag: "Stdin" }, json: common.json, config: common.config };
+}
+
+/** What `init`'s own flag sets while the line is read. */
+type InitFlags = { agent: boolean };
+
+/**
+ * `init`'s syntax (`readArguments`), with `--agent`, which is required, checked once the whole line is read: the agent
+ * block is the one thing `init` writes, and a bare `init` must not read as a setup it does not do.
+ */
+function parseInit(rest: ReadonlyArray<string>): CommandLine | UsageError {
+  const own: InitFlags = { agent: false };
+  const common = readArguments(rest, (arg) => {
+    if (arg !== "--agent") {
+      return "Unknown";
     }
+
+    own.agent = true;
+
+    return "Flag";
+  });
+
+  if (common._tag === "UsageError") {
+    return common;
   }
 
-  return { _tag: "Apply", patch: patch ?? { _tag: "Stdin" }, json, config };
+  return own.agent
+    ? { _tag: "Init", json: common.json, config: common.config }
+    : refuse("init needs --agent: it writes the agent block to AGENTS.md");
 }
 
 // Every code, for an argument that names none and is near none.
@@ -335,6 +381,7 @@ const COMMANDS = {
   check: (rest) => parseRun("check", rest),
   todo: parseTodo,
   apply: parseApply,
+  init: parseInit,
   explain: parseExplain,
 } as const satisfies Record<string, (rest: ReadonlyArray<string>) => CommandLine | UsageError>;
 
@@ -380,6 +427,10 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
 
     if (line._tag === "Todo") {
       return yield* runTodo(configPath, line.request, line.json);
+    }
+
+    if (line._tag === "Init") {
+      return yield* runInit(configPath, line.json);
     }
 
     if (line._tag === "Apply") {

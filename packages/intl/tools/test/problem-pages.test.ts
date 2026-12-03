@@ -37,6 +37,7 @@ describe("problem pages", () => {
   // about a catalog, a reader can copy every example, and the one that shows an unreadable catalog is unreadable.
   const P = "Parsed";
   const EXAMPLES = {
+    AgentsBlockInvalid: [],
     ArgumentKindConflict: [P],
     ArgumentKindMismatch: [P, P],
     ArmProbeMismatch: [],

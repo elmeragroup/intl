@@ -1,6 +1,6 @@
 # Translating with a coding agent
 
-This guide is for the coding agent that writes an app's source in English, then fills and repairs its catalogs. `elmera-intl explain agents` prints it. Each command's `--json` document is the contract to read: parse it, and do not scrape the text output.
+This guide is for the coding agent that writes an app's source in English, then fills and repairs its catalogs. `elmera-intl explain agents` prints it, and `elmera-intl init --agent` writes the loop below, in brief, into `AGENTS.md` beside `elmera-intl.json`, so an agent working in the project finds it. Each command's `--json` document is the contract to read: parse it, and do not scrape the text output.
 
 ## The loop
 
