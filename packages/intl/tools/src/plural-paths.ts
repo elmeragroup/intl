@@ -95,8 +95,14 @@ export type PluralPaths =
     }
   | { readonly _tag: "StoodDown"; readonly reason: "locale" | "paths" | "candidates" | "kinds" };
 
-// One side of the comparison: a message and the locale whose rules its plurals select by.
-type Side = { readonly ast: ReadonlyArray<Element>; readonly locale: string };
+// One side of the comparison: a message, the locale whose rules its plurals select by, and the categories asked of those
+// rules in this judgement (every argument of an entry asks for the same sample), keyed by type and value. Scoped to one
+// judgement: a memo kept across entries grew with every distinct offset in a catalog.
+type Side = {
+  readonly ast: ReadonlyArray<Element>;
+  readonly locale: string;
+  readonly categories: Map<string, string>;
+};
 
 // A dispatch class: its position among its argument's classes, the value the paths render it with, how many sampled
 // counts it holds (none for a select argument, an exact key outside the sample, or a value a negative offset shifted
@@ -139,8 +145,8 @@ export function judgePluralPaths(
     translation: selectorsOf(translation),
   };
   const sides = {
-    source: { ast: source, locale: SOURCE_LOCALE },
-    translation: { ast: translation, locale },
+    source: { ast: source, locale: SOURCE_LOCALE, categories: new Map() },
+    translation: { ast: translation, locale, categories: new Map() },
   } as const satisfies Record<string, Side>;
   const all = [
     ...selectors.source.map((s) => ({ s, side: sides.source })),
@@ -255,7 +261,7 @@ function dispatchClasses(
 
   const classes = new Map<string, { value: Value; counts: number; smallest: Array<number> }>();
   for (const value of candidates.values()) {
-    const signature = on.map(({ s, side }) => armOf(s, value, side.locale)).join("\u0000");
+    const signature = on.map(({ s, side }) => armOf(s, value, side)).join("\u0000");
     const found = classes.get(signature) ?? { value, counts: 0, smallest: [] };
     classes.set(signature, found);
 
@@ -279,7 +285,7 @@ function enumeratePaths(
 }
 
 // The arm the runtime takes at `selector` for `value`.
-function armOf(selector: Selector, value: Value, locale: string): string {
+function armOf(selector: Selector, value: Value, side: Side): string {
   if (selector.type === 5) {
     return value._tag === "Key" && Object.hasOwn(selector.options, value.key) ? value.key : "other";
   }
@@ -297,21 +303,29 @@ function armOf(selector: Selector, value: Value, locale: string): string {
     return "other";
   }
 
-  const category = categoryOf(locale, selector.pluralType ?? "cardinal", value.count - selector.offset);
+  const category = categoryOf(side, selector.pluralType ?? "cardinal", value.count - selector.offset);
 
   return Object.hasOwn(selector.options, category) ? category : "other";
 }
 
-// One `Intl.PluralRules` per locale and type, a handful in a process. Categories are not memoized: an entry asks for at
-// most `MAX_CANDIDATES` per selector, and a memo kept across entries grew with every distinct offset in a catalog.
+// One `Intl.PluralRules` per locale and type, a handful in a process.
 const RULES = new Map<string, Intl.PluralRules>();
 
-function categoryOf(locale: string, type: PluralType, value: number): string {
-  const id = `${locale}\u0000${type}`;
-  const rules = RULES.get(id) ?? new Intl.PluralRules(locale, { type });
-  RULES.set(id, rules);
+function categoryOf(side: Side, type: PluralType, value: number): string {
+  const id = `${type}\u0000${value}`;
+  const known = side.categories.get(id);
 
-  return rules.select(value);
+  if (known !== undefined) {
+    return known;
+  }
+
+  const rulesId = `${side.locale}\u0000${type}`;
+  const rules = RULES.get(rulesId) ?? new Intl.PluralRules(side.locale, { type });
+  RULES.set(rulesId, rules);
+  const category = rules.select(value);
+  side.categories.set(id, category);
+
+  return category;
 }
 
 // Whether a plural has an arm keyed by a category, which dispatch must ask the rules for. Weakly held by the parsed
@@ -365,7 +379,7 @@ function render(side: Side, path: Path): Rendered {
         case 6: {
           const one = path.get(element.value);
           // Every selector's argument has its classes on the path, so the fallback is never taken.
-          const key = armOf(element, one?.value ?? NO_MATCH, side.locale);
+          const key = armOf(element, one?.value ?? NO_MATCH, side);
           entered.push({ selector: element, key });
           walk(element.options[key]?.value ?? [], element.type === 6 ? element : undefined);
           break;
