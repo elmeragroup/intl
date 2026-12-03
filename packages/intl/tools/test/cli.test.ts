@@ -530,6 +530,54 @@ describe("check", () => {
     ]);
   });
 
+  // Oracle: CLDR's nb cardinals (0 and 2 are `other`, 1 is `one`) and the runtime's dispatch, by hand: the msgstr's
+  // `other` renders "mål" alone for 0, 2 and up, where the source shows the count, and keeps no `=0` for the source's.
+  it("reports a translation that drops its source's count or exact case", async ({ project }) => {
+    const plural = "{n, plural, =0 {No goals} one {# goal} other {# goals}}";
+    project.write(
+      "src/goals.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const G = msg(${JSON.stringify(plural)});\n`
+    );
+    await cli(project, "extract");
+    await translateAll(project);
+    project.write(
+      "messages/nb.po",
+      project
+        .read("messages/nb.po")
+        .replace(
+          `msgid ${JSON.stringify(plural)}\nmsgstr ""`,
+          `msgid ${JSON.stringify(plural)}\nmsgstr "{n, plural, one {# mål} other {mål}}"`
+        )
+    );
+    const { code, report } = await check(project);
+
+    expect(code).toBe(1);
+    expect(
+      report.problems.map(({ code: problem, locale, key, message, fix }) => [
+        problem,
+        locale,
+        key,
+        message,
+        fix,
+      ])
+    ).toEqual([
+      [
+        "PluralCountDropped",
+        "nb",
+        plural,
+        "{n, plural} arm `other` renders one text for 0 and 2 without showing the count, where the source tells them apart",
+        "show the count in that arm (`#` or {n, number}), or give the counts it covers arms of their own (`=N` for one number) in the msgstr in messages/nb.po",
+      ],
+      [
+        "ExactCaseDropped",
+        "nb",
+        plural,
+        "the source's {n, plural} arm `=0` renders for n = 0, and the translation renders no `=0` arm of a {n, plural} there",
+        "add a `=0` arm to {n, plural} in the msgstr in messages/nb.po, in every branch that renders for n = 0",
+      ],
+    ]);
+  });
+
   // `ignore-same` lets the English stand, not its plural arms: copied into ja, whose only cardinal category is other
   // (CLDR), the English `one` arm is text no count renders.
   it("judges the arms of an identical translation flagged ignore-same in its locale", async ({ project }) => {
@@ -1234,7 +1282,7 @@ describe("usage", BIN_TEST, () => {
 `;
   // Oracle: every problem code, written out by hand in the registry's order.
   const CODES =
-    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, PluralCategoryUnreachable, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
+    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogClimbsMissing, CatalogCodecMismatch, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, ExactCaseDropped, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, OutsideTurbopackRoots, PlaceholderMismatch, PluralCategoryUnreachable, PluralCountDropped, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
 
   it.for([
     ["an unknown command", ["translate"], "unknown command: translate"],

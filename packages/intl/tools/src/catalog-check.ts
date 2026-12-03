@@ -16,6 +16,8 @@ import type { MessageSlots } from "./message-slots";
 import { kindConflicts, kindMismatches, messageSlots } from "./message-slots";
 import type { PluralType } from "./plural-categories";
 import { unselectedArms } from "./plural-categories";
+import type { Arm, DroppedCount } from "./plural-paths";
+import { judgePluralPaths } from "./plural-paths";
 import type { PoEntry } from "./po";
 import { SERIALIZER_HEADER } from "./po";
 import type { Problem } from "./problem";
@@ -342,12 +344,13 @@ function failureProblem(
 /**
  * Judge one translation by every translation-level rule: it is translated, not the English source unless flagged
  * `ignore-same` (and not flagged when it differs), it parses in its locale, it keeps its source's arguments, their
- * kinds and its tags, it keys no plural arm by a category its locale never selects, and it compiles and dry-formats as
- * the loaders will. The msgstr is parsed once, and that parse serves every rule.
+ * kinds and its tags, it keys no plural arm by a category its locale never selects, its plurals show the count wherever
+ * the source's do and keep the source's exact `=N` cases (`PluralCountDropped`, `ExactCaseDropped`), and it compiles
+ * and dry-formats as the loaders will. The msgstr is parsed once, and that parse serves every rule.
  *
  * @param entry - The PO entry.
  * @param key - `keyOf(source, context)` of the entry.
- * @param source - The source's slots, from `sourceSlots`.
+ * @param source - The source's parse and slots, from `sourceSlots`.
  * @param at - The PO as problems show it, the locale it translates into, and the app's named styles, resolved.
  * @returns Every problem found, each naming its fix.
  */
@@ -428,6 +431,10 @@ export function judgeTranslation(
     return { problems };
   }
 
+  if (source._tag === "Slots") {
+    problems.push(...pathProblems(source.ast, translated.ast, where));
+  }
+
   const compiled = compileMessage(translated.ast, at.locale, at.formats, createStyleTable());
   const [failure] = compiled.failures;
 
@@ -436,6 +443,78 @@ export function judgeTranslation(
   }
 
   return { problems };
+}
+
+const armSelector = ({ argument, kind }: Arm) =>
+  kind === "select" ? `{${argument}, select}` : selectorOf(argument, kind);
+
+// A `PluralCountDropped`'s message and fix, naming where the one text renders.
+function droppedCountText(
+  { argument, witnesses: [first, second], through }: DroppedCount,
+  file: string
+): Pick<Problem, "message" | "fix"> {
+  const where = `where the source tells them apart`;
+  const shown = `(\`#\` or {${argument}, number})`;
+  const exact = `(\`=N\` for one number)`;
+  const addPlural = `show the count ({${argument}, number}), or select its words with a plural on ${argument}`;
+  const counts = `${argument} = ${first} and ${argument} = ${second}, with no plural on ${argument} and without showing it`;
+
+  switch (through._tag) {
+    case "Shared":
+      return {
+        message: `${armSelector(through.arm)} arm \`${through.arm.key}\` renders one text for ${first} and ${second} without showing the count, ${where}`,
+        fix: `show the count in that arm ${shown}, or give the counts it covers arms of their own ${exact} in the msgstr in ${file}`,
+      };
+    case "Each": {
+      const [one, other] = through.arms;
+      const arms =
+        armSelector(one) === armSelector(other)
+          ? `${armSelector(one)} arms \`${one.key}\` for ${first} and \`${other.key}\` for ${second}`
+          : `${armSelector(one)} arm \`${one.key}\` for ${first} and ${armSelector(other)} arm \`${other.key}\` for ${second}`;
+
+      return {
+        message: `${arms} render one text without showing the count, ${where}`,
+        fix: `show the count in those arms ${shown}, or give the counts they cover arms of their own ${exact} in the msgstr in ${file}`,
+      };
+    }
+    case "Branch":
+      return {
+        message: `${armSelector(through.arm)} arm \`${through.arm.key}\` renders one text for ${counts}, ${where}`,
+        fix: `in that arm, ${addPlural} in the msgstr in ${file}`,
+      };
+    case "Message":
+      return {
+        message: `the translation renders one text for ${counts}, ${where}`,
+        fix: `${addPlural} in the msgstr in ${file}`,
+      };
+  }
+}
+
+// `PluralCountDropped` and `ExactCaseDropped`: what the translation's plurals render for each count, against the source's.
+function pathProblems(
+  source: ReadonlyArray<MessageFormatElement>,
+  translation: ReadonlyArray<MessageFormatElement>,
+  at: { readonly file: string; readonly locale: string; readonly key: string }
+): Array<Problem> {
+  const judged = judgePluralPaths(source, translation, at.locale);
+
+  if (judged._tag === "StoodDown") {
+    return [];
+  }
+
+  return [
+    ...judged.droppedCounts.map((dropped): Problem => ({
+      code: "PluralCountDropped",
+      ...droppedCountText(dropped, at.file),
+      ...at,
+    })),
+    ...judged.droppedExactCases.map(({ argument, type, key, path }): Problem => ({
+      code: "ExactCaseDropped",
+      message: `the source's ${selectorOf(argument, type)} arm \`${key}\` renders for ${path.join(", ")}, and the translation renders no \`${key}\` arm of a ${selectorOf(argument, type)} there`,
+      fix: `add a \`${key}\` arm to ${selectorOf(argument, type)} in the msgstr in ${at.file}, in every branch that renders for ${argument} = ${key.slice(1)}`,
+      ...at,
+    })),
+  ];
 }
 
 // The rules comparing a translation's slots with its source's: arguments, their kinds, and tags.
