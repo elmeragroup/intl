@@ -178,7 +178,8 @@ describe("init --agent", () => {
 
   // A file whose first line ends in one kind of break and whose last ends in another: the block takes the first break,
   // and the file's last line already ends in a break, so one more makes the blank line before the block. After a lone
-  // CR, an LF would join it into one CRLF break, so two LFs do. Oracle: the bytes written out by hand per case.
+  // CR, an LF would join it into one CRLF break, so two LFs do; a file already ending in a blank line (an LF, then a
+  // lone CR) gets no break at all, the block right after its CR. Oracle: the bytes written out by hand per case.
   it.for([
     [
       "a lone CR first, a CRLF last",
@@ -186,6 +187,7 @@ describe("init --agent", () => {
       `# Project\rworking notes\r\n\r${BLOCK.join("\r")}\r`,
     ],
     ["an LF first, a lone CR last", "first\nlast\r", `first\nlast\r\n\n${LF_BLOCK}\n`],
+    ["an LF first, a blank line ending in a lone CR last", "first\nlast\n\r", `first\nlast\n\r${LF_BLOCK}\n`],
   ] as const)(
     "appends after one blank line to a file ending in a break of another kind: %s",
     async ([, before, after], { project }) => {

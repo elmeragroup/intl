@@ -127,9 +127,11 @@ function planBlock(existing: string | undefined): BlockPlan {
 
   if (start === undefined && end === undefined) {
     // After a blank line: as many line breaks as the file's end lacks for one, its own counted whatever their kind. A
-    // lone CR the file ends with joins an LF written after it into one CRLF break, so the LF block takes one LF more.
-    const joins = eol === "\n" && existing.endsWith("\r") ? 1 : 0;
-    const separator = existing === "" ? "" : eol.repeat(2 - trailingBreaks(lines, 2) + joins);
+    // lone CR the file ends with joins an LF written after it into one CRLF break, so when the LF block appends any
+    // separator it takes one LF more; with none appended, the block's first character is no LF and joins nothing.
+    const lacking = 2 - trailingBreaks(lines, 2);
+    const joins = lacking > 0 && eol === "\n" && existing.endsWith("\r") ? 1 : 0;
+    const separator = existing === "" ? "" : eol.repeat(lacking + joins);
     text = `${existing}${separator}${block}${eol}`;
   } else if (starts.length === 1 && ends.length === 1 && start !== undefined && end !== undefined) {
     if (end < start) {
