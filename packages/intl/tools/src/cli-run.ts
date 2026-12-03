@@ -1,7 +1,7 @@
 // The `elmera-intl` executable's program: the arguments parse into a command line, read once left to right by the
 // command's own parser (`COMMANDS`), a one-shot command runs through command-run.ts (which the hosts call directly), a
-// watch runs until a signal stops it, the to-do list prints translation work and `apply` writes it (from modules only
-// the CLI loads), and `explain` prints a problem's page or the agent guide. Standard input is read here, for `apply`
+// watch runs until a signal stops it, the to-do list prints translation work, `apply` writes it and `init --agent`
+// writes the agent block (from modules only the CLI loads), and `explain` prints a problem's page or the agent guide. Standard input is read here, for `apply`
 // alone: it reaches no module the hosts load.
 
 import * as NodeStdio from "@effect/platform-node-shared/NodeStdio";
@@ -22,6 +22,7 @@ import { Buffer } from "node:buffer";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import process from "node:process";
 
+import { runInit } from "./agent-init";
 import type { PatchRead, PatchSource } from "./apply";
 import { runApply } from "./apply";
 import { decodeUtf8, nodeSyncError } from "./catalog-files";
@@ -53,6 +54,7 @@ const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to ${
        elmera-intl extract --watch [--poll <ms>] [--config <path to ${CONFIG_FILE}>]
        elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl apply [<patch file> | -] [--json] [--config <path to ${CONFIG_FILE}>]
+       elmera-intl init --agent [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl explain <problem code | ${AGENTS_TOPIC}>`;
 
 /** Arguments the CLI refuses, with the reason it prints above the usage text. Exit code 2. */
@@ -77,6 +79,7 @@ type CommandLine =
   | { readonly _tag: "Watch"; readonly config: string; readonly mode: WatchMode }
   | { readonly _tag: "Todo"; readonly request: TodoRequest; readonly json: boolean; readonly config: string }
   | { readonly _tag: "Apply"; readonly patch: PatchSource; readonly json: boolean; readonly config: string }
+  | { readonly _tag: "Init"; readonly json: boolean; readonly config: string }
   | { readonly _tag: "Explain"; readonly topic: ProblemCode | typeof AGENTS_TOPIC };
 
 const WATCH_WITHOUT_EXTRACT = "--watch goes with extract only, without --json";
@@ -293,6 +296,47 @@ function parseApply(rest: ReadonlyArray<string>): CommandLine | UsageError {
   return { _tag: "Apply", patch: patch ?? { _tag: "Stdin" }, json, config };
 }
 
+/**
+ * `init`'s syntax, by the same rules: `--agent`, `--json` and `--config <path>`. `--agent` is required, checked once the
+ * whole line is read: the agent block is the one thing `init` writes, and a bare `init` must not read as a setup it
+ * does not do.
+ */
+function parseInit(rest: ReadonlyArray<string>): CommandLine | UsageError {
+  let agent = false;
+  let json = false;
+  let config = CONFIG_FILE;
+  const given = new Set<string>();
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index] ?? "";
+    const value = rest[index + 1];
+
+    if (given.has(arg)) {
+      return refuse(`unexpected argument: ${arg}`);
+    }
+
+    given.add(arg);
+
+    if (arg === "--agent") {
+      agent = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--config") {
+      if (value === undefined || value.startsWith("--")) {
+        return refuse("--config needs a path");
+      }
+
+      config = value;
+      index += 1;
+    } else {
+      return refuse(`unexpected argument: ${arg}`);
+    }
+  }
+
+  return agent
+    ? { _tag: "Init", json, config }
+    : refuse("init needs --agent: it writes the agent block to AGENTS.md");
+}
+
 // Every code, for an argument that names none and is near none.
 const everyCode = () => `the codes are ${PROBLEM_CODES.join(", ")}`;
 
@@ -335,6 +379,7 @@ const COMMANDS = {
   check: (rest) => parseRun("check", rest),
   todo: parseTodo,
   apply: parseApply,
+  init: parseInit,
   explain: parseExplain,
 } as const satisfies Record<string, (rest: ReadonlyArray<string>) => CommandLine | UsageError>;
 
@@ -380,6 +425,10 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
 
     if (line._tag === "Todo") {
       return yield* runTodo(configPath, line.request, line.json);
+    }
+
+    if (line._tag === "Init") {
+      return yield* runInit(configPath, line.json);
     }
 
     if (line._tag === "Apply") {

@@ -1,0 +1,251 @@
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import { existsSync, realpathSync, statSync, utimesSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+
+import { CliPlatform, cliProgram, exitCodeOf } from "../src/cli-run";
+import { projectServices } from "../src/project-services";
+import { Reporter } from "../src/reporter";
+import { CatalogSync } from "../src/watch";
+import { FileEvents } from "../src/watch-trees";
+import type { Project } from "./project-fixture";
+import { openProject } from "./project-fixture";
+
+const CONFIG = { include: ["src/**/*.tsx"], catalogs: "messages/{locale}.po", locales: ["nb"] };
+
+// Oracle: the block, written out by hand from the plan's list (stack layer 9), every command and flag in it one the
+// usage text in cli.test.ts lists.
+const BLOCK = [
+  "<!-- elmera-intl:start -->",
+  "## Translations (elmera-intl)",
+  "",
+  "- Write UI text in English, with `<T>` or `useT`. Never edit a locale's PO catalog by hand.",
+  "- After changing UI text, run `elmera-intl extract`.",
+  "- Run `elmera-intl todo --json` to see which locales have work left.",
+  '- For each locale with work, run `elmera-intl todo --locale <locale> --json`, translate its items into a patch, and run `elmera-intl apply <patch file> --json`. Fix each rejected entry and apply again. Repeat until `todo --locale <locale> --json` reports `"remaining": 0`.',
+  "- Then run `elmera-intl check`, which must pass.",
+  "- `elmera-intl explain agents` prints the full guide: the patch, what `apply` answers, and the rules it judges by.",
+  "<!-- elmera-intl:end -->",
+];
+const LF_BLOCK = BLOCK.join("\n");
+const CRLF_BLOCK = BLOCK.join("\r\n");
+
+const FIX =
+  "keep exactly one <!-- elmera-intl:start --> line before one <!-- elmera-intl:end --> line around the elmera-intl block, or remove every marker to have the block appended, then run `elmera-intl init --agent` again";
+
+// Each test owns its project (see `Project`).
+const it = test.extend("project", ({ task }, { onCleanup }) => {
+  const { project, close } = openProject("elmera-intl-init-", task.timeout);
+  onCleanup(close);
+  project.write("elmera-intl.json", JSON.stringify(CONFIG));
+
+  return project;
+});
+
+type CliRun = { readonly code: number; readonly stdout: string; readonly stderr: string };
+
+// `cliProgram` in-process, its exit read as the executable reads it; a crash rejects with the thrown Error.
+async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
+  let stdout = "";
+  let stderr = "";
+  const io = Reporter.layer({
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+  });
+  const exit = await project.within(
+    Effect.runPromiseExit(
+      cliProgram(args, { cwd: project.root }).pipe(
+        Effect.provide([
+          CliPlatform,
+          io,
+          Layer.provideMerge(CatalogSync.layer(), projectServices()),
+          FileEvents.layer(),
+        ])
+      )
+    ),
+    `elmera-intl ${args.join(" ")}`
+  );
+
+  if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
+    throw Cause.squash(exit.cause);
+  }
+
+  return { code: exitCodeOf(exit), stdout, stderr };
+}
+
+// The `--json` document of a run that wrote or kept the file, written out by hand: the envelope's fields first.
+const doneDocument = (file: string, action: string) =>
+  `{\n  "schemaVersion": 1,\n  "ok": true,\n  "problems": [],\n  "file": ${JSON.stringify(file)},\n  "action": "${action}"\n}\n`;
+
+// The file's path as the document names it: absolute, under the config's root at its real path.
+const agentsPath = (project: Project, directory = "") =>
+  join(realpathSync(project.root), directory, "AGENTS.md");
+
+// Backdates the file, so a write in the next run would move its mtime.
+function backdate(project: Project, relative: string): number {
+  const past = new Date("2020-01-01T00:00:00Z");
+  utimesSync(project.path(relative), past, past);
+
+  return statSync(project.path(relative)).mtimeMs;
+}
+
+// Unit under test: `elmera-intl init --agent`. Oracle: the before and after files, written out by hand per case.
+describe("init --agent", () => {
+  it("creates AGENTS.md beside the config", async ({ project }) => {
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "created"), stderr: "" });
+    expect(project.read("AGENTS.md")).toBe(`${LF_BLOCK}\n`);
+  });
+
+  it.for([
+    ["ending in a line break", "# Project\n\nRun `pnpm test`.\n", "# Project\n\nRun `pnpm test`.\n\n"],
+    ["ending without a line break", "# Project", "# Project\n\n"],
+    ["ending in a blank line", "# Project\n\n", "# Project\n\n"],
+    ["empty", "", ""],
+  ] as const)(
+    "appends the block after a blank line to a file %s",
+    async ([_label, before, kept], { project }) => {
+      project.write("AGENTS.md", before);
+      const run = await cli(project, "init", "--agent", "--json");
+
+      expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+      expect(project.read("AGENTS.md")).toBe(`${kept}${LF_BLOCK}\n`);
+    }
+  );
+
+  it("replaces only the block, keeping the text around it byte for byte", async ({ project }) => {
+    const before =
+      "# Project\n\nBefore.\n<!-- elmera-intl:start -->\nOld instructions.\n<!-- elmera-intl:end -->\nAfter, no break";
+    project.write("AGENTS.md", before);
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+    expect(project.read("AGENTS.md")).toBe(`# Project\n\nBefore.\n${LF_BLOCK}\nAfter, no break`);
+  });
+
+  // The rerun finds the block it wrote: nothing to write, so the file's bytes and its mtime stay.
+  it("leaves the file unwritten on a rerun", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\n");
+    expect((await cli(project, "init", "--agent")).code).toBe(0);
+    const after = `# Project\n\n${LF_BLOCK}\n`;
+    expect(project.read("AGENTS.md")).toBe(after);
+    const mtime = backdate(project, "AGENTS.md");
+
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "unchanged"), stderr: "" });
+    expect(project.read("AGENTS.md")).toBe(after);
+    expect(statSync(project.path("AGENTS.md")).mtimeMs).toBe(mtime);
+  });
+
+  it("writes a CRLF block into a CRLF file, and keeps it on a rerun", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\r\n\r\nRules.\r\n");
+    expect((await cli(project, "init", "--agent", "--json")).code).toBe(0);
+    const after = `# Project\r\n\r\nRules.\r\n\r\n${CRLF_BLOCK}\r\n`;
+    expect(project.read("AGENTS.md")).toBe(after);
+
+    const rerun = await cli(project, "init", "--agent", "--json");
+
+    expect(rerun.stdout).toBe(doneDocument(agentsPath(project), "unchanged"));
+    expect(project.read("AGENTS.md")).toBe(after);
+  });
+
+  it("replaces a block in a CRLF file with a CRLF block", async ({ project }) => {
+    project.write(
+      "AGENTS.md",
+      "# Project\r\n<!-- elmera-intl:start -->\r\nOld.\r\n<!-- elmera-intl:end -->\r\n"
+    );
+    expect((await cli(project, "init", "--agent")).code).toBe(0);
+    expect(project.read("AGENTS.md")).toBe(`# Project\r\n${CRLF_BLOCK}\r\n`);
+  });
+
+  // Any marker layout but one start before one end leaves no one span that is the block: refused, the file untouched.
+  it.for([
+    [
+      "a duplicate start marker",
+      "<!-- elmera-intl:start -->\nOne.\n<!-- elmera-intl:start -->\nTwo.\n<!-- elmera-intl:end -->\n",
+      "AGENTS.md holds 2 start and 1 end markers",
+    ],
+    [
+      "the end marker before the start marker",
+      "# Project\n<!-- elmera-intl:end -->\nText.\n<!-- elmera-intl:start -->\n",
+      "AGENTS.md has its end marker before its start marker",
+    ],
+    [
+      "a start marker alone",
+      "# Project\n<!-- elmera-intl:start -->\n",
+      "AGENTS.md has a start marker without an end marker",
+    ],
+    [
+      "an end marker alone",
+      "<!-- elmera-intl:end -->\n",
+      "AGENTS.md has an end marker without a start marker",
+    ],
+  ] as const)("refuses %s, the file untouched", async ([_label, before, message], { project }) => {
+    project.write("AGENTS.md", before);
+    const mtime = backdate(project, "AGENTS.md");
+
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect([run.code, run.stderr]).toEqual([1, ""]);
+    expect(JSON.parse(run.stdout)).toEqual({
+      schemaVersion: 1,
+      ok: false,
+      problems: [{ code: "AgentsBlockInvalid", message, fix: FIX, file: "AGENTS.md" }],
+    });
+    expect(project.read("AGENTS.md")).toBe(before);
+    expect(statSync(project.path("AGENTS.md")).mtimeMs).toBe(mtime);
+  });
+
+  it("prints a refusal's problem on stderr without --json", async ({ project }) => {
+    project.write("AGENTS.md", "<!-- elmera-intl:end -->\n");
+    const run = await cli(project, "init", "--agent");
+
+    expect(run).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `AGENTS.md: AgentsBlockInvalid: AGENTS.md has an end marker without a start marker\n  fix: ${FIX}\n`,
+    });
+  });
+
+  it("prints the file and what it did without --json", async ({ project }) => {
+    expect(await cli(project, "init", "--agent")).toEqual({
+      code: 0,
+      stdout: `${agentsPath(project)}: created\n`,
+      stderr: "",
+    });
+  });
+
+  // `--config` decides which directory: the file goes beside the config named, not in the working directory.
+  it("writes beside the config --config names", async ({ project }) => {
+    project.write("app/elmera-intl.json", JSON.stringify(CONFIG));
+    const run = await cli(project, "init", "--config", "app/elmera-intl.json", "--agent", "--json");
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project, "app"), "created"), stderr: "" });
+    expect(project.read("app/AGENTS.md")).toBe(`${LF_BLOCK}\n`);
+    expect(existsSync(project.path("AGENTS.md"))).toBe(false);
+  });
+
+  // The project loads as for every command: a config that does not is the usual refusal, and nothing is written.
+  it("refuses a missing config, writing nothing", async ({ project }) => {
+    const missing = join(project.root, "app", "elmera-intl.json");
+    project.write("app/.keep", "");
+    const run = await cli(project, "init", "--agent", "--json", "--config", "app/elmera-intl.json");
+
+    expect([run.code, run.stderr]).toEqual([1, ""]);
+    expect(JSON.parse(run.stdout)).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      problems: [{ code: "ConfigInvalid", message: `${missing} not found` }],
+    });
+    expect(existsSync(project.path("app/AGENTS.md"))).toBe(false);
+  });
+});

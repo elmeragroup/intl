@@ -6,6 +6,7 @@
  * `elmera-intl explain <code>` prints; a code joins this list with its page (tools/test/problem-pages.test.ts).
  */
 export const PROBLEM_CODES = [
+  "AgentsBlockInvalid",
   "ArgumentKindConflict",
   "ArgumentKindMismatch",
   "ArmProbeMismatch",

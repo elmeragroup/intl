@@ -3,6 +3,7 @@
 
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
+import type { InitFields } from "./agent-init";
 import type { ApplyFields } from "./apply";
 import type { CommandReport } from "./commands";
 import type { Problem } from "./problem";
@@ -10,9 +11,14 @@ import type { TodoFields, TodoItem } from "./todo";
 
 /**
  * A command's own fields in its `--json` document, after the envelope's: `extract` and `check`'s report, `todo`'s,
- * `apply`'s, or none (a refusal of a command that leaves its fields empty).
+ * `apply`'s, `init`'s, or none (a refusal of a command that leaves its fields empty).
  */
-type CommandFields = Omit<CommandReport, "problems"> | TodoFields | ApplyFields | Record<string, never>;
+type CommandFields =
+  | Omit<CommandReport, "problems">
+  | TodoFields
+  | ApplyFields
+  | InitFields
+  | Record<string, never>;
 
 /** The version of the `--json` document's shape. */
 const SCHEMA_VERSION = 1;

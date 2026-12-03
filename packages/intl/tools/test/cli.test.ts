@@ -1280,11 +1280,12 @@ describe("usage", BIN_TEST, () => {
        elmera-intl extract --watch [--poll <ms>] [--config <path to elmera-intl.json>]
        elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to elmera-intl.json>]
        elmera-intl apply [<patch file> | -] [--json] [--config <path to elmera-intl.json>]
+       elmera-intl init --agent [--json] [--config <path to elmera-intl.json>]
        elmera-intl explain <problem code | agents>
 `;
   // Oracle: every problem code, written out by hand in the registry's order.
   const CODES =
-    "the codes are ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogChanged, CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, EntryAlreadyTranslated, EntryChanged, EntryUnknown, ExactCaseDropped, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, LocaleNotTranslatable, OutsideTurbopackRoots, PatchInvalid, PlaceholderMismatch, PluralCategoryUnreachable, PluralCountDropped, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
+    "the codes are AgentsBlockInvalid, ArgumentKindConflict, ArgumentKindMismatch, ArmProbeMismatch, CatalogChanged, CatalogClimbsMissing, CatalogCodecMismatch, CatalogDuplicateEntry, CatalogInvalid, CatalogMissing, CatalogOutOfSync, CatalogShared, CatalogUnreadable, ConfigInvalid, EmptyMessage, EntryAlreadyTranslated, EntryChanged, EntryUnknown, ExactCaseDropped, ExtractFailed, FormatsInvalid, IgnoreSameUnused, IncludeUnmatched, KeyCollision, LocaleNotTranslatable, OutsideTurbopackRoots, PatchInvalid, PlaceholderMismatch, PluralCategoryUnreachable, PluralCountDropped, SerializerMismatch, SourceInvalid, SourceUnformattable, SyncFailed, TagMismatch, TranslationIdenticalToSource, TranslationInvalid, TranslationMissing, TranslationUnformattable, WatchFailed";
 
   it.for([
     ["an unknown command", ["translate"], "unknown command: translate"],
@@ -1405,6 +1406,20 @@ describe("usage", BIN_TEST, () => {
     ["apply --watch", ["apply", "--watch"], "unexpected argument: --watch"],
     ["apply --config without a path", ["apply", "a.json", "--config"], "--config needs a path"],
     ["a repeated apply --json", ["apply", "--json", "--json"], "unexpected argument: --json"],
+    // `init` writes the agent block only, so `--agent` is required; it reads the to-do list's flags but `--locale`.
+    ["init without --agent", ["init"], "init needs --agent: it writes the agent block to AGENTS.md"],
+    [
+      "init --json without --agent",
+      ["init", "--json"],
+      "init needs --agent: it writes the agent block to AGENTS.md",
+    ],
+    [
+      "init --agent with a stray argument",
+      ["init", "--agent", "AGENTS.md"],
+      "unexpected argument: AGENTS.md",
+    ],
+    ["a repeated init --agent", ["init", "--agent", "--agent"], "unexpected argument: --agent"],
+    ["init --agent --config without a path", ["init", "--agent", "--config"], "--config needs a path"],
     // `explain` takes one problem code, exactly as problems carry it, and names the codes near one it does not know.
     ["explain without a code", ["explain"], `explain needs a problem code; ${CODES}`],
     [
