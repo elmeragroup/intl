@@ -4,14 +4,16 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execPath } from "node:process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 import type { CatalogFileSystem } from "../src/catalog-files";
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
+import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
 import { cliProgram, exitCodeOf } from "../src/cli-run";
 import { projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
@@ -683,6 +685,85 @@ export function Order() {
     );
   });
 
+  // A save landing after the first write's temporary file is flushed, before its rename, through Node's own write
+  // operations: the check asked last sees it, so nothing is renamed over it; the retry judges the saved catalog and
+  // writes over it, keeping the save.
+  it("keeps a save made while its write flushed", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    let saves = 0;
+    const ops = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd: number) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+
+        if (saves === 0) {
+          saves += 1;
+          translate(project, "nb", "OK", "Greit");
+        }
+      },
+    };
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, holds) => writeCatalogFile(ops, path, text, holds),
+    };
+
+    expect(await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files })).toStrictEqual({
+      code: 0,
+      document: { schemaVersion: 1, ok: true, problems: [], applied: [HELLO], unchanged: [], rejected: [] },
+    });
+    expect(saves).toBe(1);
+    expect(project.read("messages/nb.po")).toBe(
+      nbCatalog({ hello: "Hei {name}", ok: "Greit", order: "", count: "" })
+    );
+  });
+
+  // Saves that change only bytes the lenient decoding reads alike: a literal U+FFFD (EF BF BD) in OK's msgstr becomes
+  // a Windows-1252 `é` (E9) before the first guarded read, and U+FFFD again before the retry's. Both decode to the
+  // same text, so only a byte comparison sees either save: nothing is written, and the file holds the last save.
+  it("takes a save of bytes that decode alike for a change", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    translate(project, "nb", "OK", "Gr\uFFFDit");
+    const literal = readFileSync(project.path("messages/nb.po"));
+    const windows1252 = Buffer.from(
+      literal.toString("latin1").replace("\u00EF\u00BF\u00BD", "\u00E9"),
+      "latin1"
+    );
+    expect(windows1252.length).toBe(literal.length - 2);
+    let saves = 0;
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      read: (path) => {
+        if (saves < 2) {
+          saves += 1;
+          writeFileSync(path, saves === 1 ? windows1252 : literal);
+        }
+
+        return NODE_CATALOG_FILES.read(path);
+      },
+    };
+
+    expect(await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files })).toStrictEqual({
+      code: 1,
+      document: {
+        schemaVersion: 1,
+        ok: false,
+        problems: [
+          {
+            code: "CatalogChanged",
+            message: "messages/nb.po changed while apply wrote it, on the retry too; nothing was written",
+            fix: "rerun `elmera-intl todo --locale nb --json` and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)",
+            file: "messages/nb.po",
+            locale: "nb",
+          },
+        ],
+        applied: [],
+        unchanged: [],
+        rejected: [],
+      },
+    });
+    expect(readFileSync(project.path("messages/nb.po"))).toStrictEqual(literal);
+  });
+
   // A run that judged its entries keeps their results: the first guarded read finds the catalog changed (a directory
   // now stands at its path), and the retry's preflight refuses it. The document is the first judgment, nothing applied,
   // with the refusal as the run's problem. Pinned as bytes.
@@ -885,7 +966,10 @@ export function Order() {
     expect((await cli(project, ["extract"])).code).toBe(0);
     const before = project.read("messages/nb.po");
     // Each character below U+0100 as its one Latin-1 byte, as Latin-1 and Windows-1252 both encode these two.
-    const bytes = Uint8Array.from(patchText("nb", { [HELLO]: text }), (character) => character.codePointAt(0) ?? 0);
+    const bytes = Uint8Array.from(
+      patchText("nb", { [HELLO]: text }),
+      (character) => character.codePointAt(0) ?? 0
+    );
     expect(bytes).toContain(text.endsWith("plass") ? 0xe5 : 0xe9);
 
     if (file !== undefined) {

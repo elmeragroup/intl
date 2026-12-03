@@ -8,7 +8,7 @@ A locale's catalog changed while `apply` wrote it, on the retry too, so nothing 
 
 ## Why it fails
 
-Writing over the newer text would lose the other writer's save. The guard is exact within one process; another process's save is caught when it lands before the write's final read of the catalog, and lost when it lands between that read and the write. That is why completion is defined by state, not by reports: the loop is done when `todo` reports `remaining: 0` and `check` passes. A lost agent write reappears there as work.
+Writing over the newer text would lose the other writer's save. The guard compares the catalog's bytes and is exact within one process; another process's save is caught when it lands before the write's last check, made after the new text is flushed and right before it replaces the catalog, and lost when it lands between that check and the replacement. That is why completion is defined by state, not by reports: the loop is done when `todo` reports `remaining: 0` and `check` passes. A lost agent write reappears there as work.
 
 ## Fix
 
