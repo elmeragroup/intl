@@ -66,6 +66,15 @@ describe("writeCatalogFile on a failure up to its rename", () => {
       },
     },
     {
+      step: "the mode's copy",
+      ops: {
+        ...NODE_CATALOG_WRITE_OPS,
+        chmod: () => {
+          throw failing("the mode's copy");
+        },
+      },
+    },
+    {
       // Half the bytes land, as when a process dies mid-write.
       step: "the write",
       ops: {
