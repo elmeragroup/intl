@@ -488,6 +488,59 @@ describe("writeCatalogFile on a path with no target", () => {
 // Unit under test: `isCatalogTemp`. Oracle: the writer's name format, written out by hand:
 // `.elmera-intl.<pid>.<8 hex digits>.tmp`, and nothing else (a catalog, a source, the catalog-named form, a dotfile
 // ending `.tmp` without the pid and random part).
+// Unit under test: `NODE_CATALOG_FILES.read`, the guarded write's read, on Node's files, with the catalog removed
+// between its existence check and its read: the window an editor's delete or a checkout lands in. The child loads the
+// source with Node's type stripping (as above) and removes the file inside Node's own `existsSync`, after it answered.
+// Oracle: the contract by hand: a file gone by the time it is read is absent (`null` printed), not an ENOENT thrown.
+describe("NODE_CATALOG_FILES.read on a catalog removed while it is read", () => {
+  withProject("reads it as absent", ({ project }) => {
+    project.write("messages/nb.po", OLD);
+    const probe = `
+      import fs from "node:fs";
+      import { registerHooks, syncBuiltinESMExports } from "node:module";
+      registerHooks({
+        resolve: (specifier, context, next) => {
+          try {
+            return next(specifier, context);
+          } catch (error) {
+            if (specifier.startsWith(".")) return next(specifier + ".ts", context);
+            throw error;
+          }
+        },
+      });
+      const [files, catalog] = process.argv.slice(1);
+      const exists = fs.existsSync;
+      fs.existsSync = (path) => {
+        const present = exists(path);
+        if (present && path === catalog) fs.unlinkSync(path);
+        return present;
+      };
+      syncBuiltinESMExports();
+      const { NODE_CATALOG_FILES } = await import(files);
+      process.stdout.write(JSON.stringify(NODE_CATALOG_FILES.read(catalog) ?? null));
+    `;
+    const ran = spawnSync(
+      execPath,
+      [
+        "--conditions=elmera-source",
+        "--input-type=module",
+        "--eval",
+        probe,
+        new URL("../src/catalog-files.ts", import.meta.url).href,
+        project.path("messages/nb.po"),
+      ],
+      { encoding: "utf8", ...project.spawnGuard() }
+    );
+
+    expect({ status: ran.status, stdout: ran.stdout, stderr: ran.stderr }).toEqual({
+      status: 0,
+      stdout: "null",
+      stderr: "",
+    });
+    expect(existsSync(project.path("messages/nb.po"))).toBe(false);
+  });
+});
+
 describe("isCatalogTemp", () => {
   test.for([
     { path: "/app/src/messages/.elmera-intl.4242.0a1b2c3d.tmp", temp: true },

@@ -282,7 +282,7 @@ export type WriteOutcome =
  * yield in between.
  */
 export type CatalogFileSystem = {
-  /** A file's bytes; undefined when it does not exist. */
+  /** A file's bytes; undefined when it does not exist, or is removed while it is read. */
   readonly read: (path: string) => Uint8Array | undefined;
   /** Which file a catalog path names (`catalogIdentity`); undefined when it names none. */
   readonly identity: (path: string) => CatalogIdentity | undefined;
@@ -296,9 +296,27 @@ export type CatalogFileSystem = {
   readonly write: (path: string, text: string, check: FinalCheck) => CatalogFileWrite;
 };
 
+// A file's bytes, undefined when it does not exist: a file removed between the existence check and the read (ENOENT) is
+// absent too, which a guard holding bytes takes for a change, so the caller re-plans or refuses rather than crashing.
+function readIfExists(path: string): Uint8Array | undefined {
+  if (!existsSync(path)) {
+    return undefined;
+  }
+
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    if (Predicate.hasProperty(error, "code") && error.code === "ENOENT") {
+      return undefined;
+    }
+
+    throw error;
+  }
+}
+
 /** Node's synchronous file system, as `CatalogFiles.layer()` writes with it. */
 export const NODE_CATALOG_FILES: CatalogFileSystem = {
-  read: (path) => (existsSync(path) ? readFileSync(path) : undefined),
+  read: readIfExists,
   identity: catalogIdentity,
   makeDirectory: (path) => {
     mkdirSync(dirname(path), { recursive: true });
