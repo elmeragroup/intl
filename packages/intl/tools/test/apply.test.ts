@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { execPath } from "node:process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
@@ -681,6 +681,69 @@ export function Order() {
     expect(project.read("messages/nb.po")).toBe(
       nbCatalog({ hello: "Hei {name}", ok: "Greit", order: "", count: "" })
     );
+  });
+
+  // A run that judged its entries keeps their results: the first guarded read finds the catalog changed (a directory
+  // now stands at its path), and the retry's preflight refuses it. The document is the first judgment, nothing applied,
+  // with the refusal as the run's problem. Pinned as bytes.
+  it("keeps the judged results when the retry's preflight refuses the catalog", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    let replaced = false;
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      read: (path) => {
+        if (replaced) {
+          return NODE_CATALOG_FILES.read(path);
+        }
+
+        replaced = true;
+        rmSync(path);
+        mkdirSync(path);
+
+        return "a catalog another writer saved";
+      },
+    };
+    const run = await cli(project, ["apply", "--json"], {
+      stdin: [utf8(patchText("nb", { [HELLO]: "Hei {name}", [ORDER]: "Ordre" }))],
+      files,
+    });
+
+    expect(run).toStrictEqual({
+      code: 1,
+      stdout: `{
+  "schemaVersion": 1,
+  "ok": false,
+  "problems": [
+    {
+      "code": "CatalogUnreadable",
+      "message": "messages/nb.po cannot be read: EISDIR: illegal operation on a directory, read",
+      "fix": "put the locale's PO file at messages/nb.po, readable by you (run \`elmera-intl extract\` once nothing else is there)",
+      "file": "messages/nb.po",
+      "locale": "nb"
+    }
+  ],
+  "applied": [],
+  "unchanged": [],
+  "rejected": [
+    {
+      "wire": "${ORDER}",
+      "problems": [
+        {
+          "code": "PlaceholderMismatch",
+          "message": "translation uses {}, the source {id}",
+          "fix": "use exactly the source's placeholders in the msgstr in messages/nb.po",
+          "file": "messages/nb.po",
+          "locale": "nb",
+          "key": "Order {id}",
+          "wire": "${ORDER}"
+        }
+      ]
+    }
+  ]
+}
+`,
+      stderr: "",
+    });
   });
 
   // A refusal is the envelope alone, as the to-do list's is: nothing was judged.

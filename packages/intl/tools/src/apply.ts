@@ -444,7 +444,8 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
  * `apply` of `patch` on the project whose config is at `configPath`: refused on a config or formats module that does
  * not load, a locale that is not translatable, or a failed catalog preflight; otherwise each entry is judged and what
  * passes is written in one guarded write. When the catalog changed since the read, the run reads, judges and writes
- * once more; a second change writes nothing (`CatalogChanged`, `applied` empty).
+ * once more; a second change writes nothing (`CatalogChanged`, `applied` empty), and a retry the preflight refuses
+ * writes nothing either, reporting the first judgment's results with the refusal as the run's problems.
  *
  * @param configPath - The absolute path of the project's `elmera-intl.json`.
  * @param patch - The parsed patch.
@@ -481,7 +482,15 @@ export const applyReport = /* @__PURE__ */ Effect.fn("elmera-intl.apply")(
     const second = yield* attempt(config, patch, resolved);
 
     if (second._tag === "Done") {
-      return second.report;
+      // A run that judged its entries keeps their results: a retry refused before it judged (the catalog now unreadable,
+      // say) reports the first judgment, nothing written, and the refusal as the run's problems.
+      return second.report._tag === "Refused"
+        ? ({
+            _tag: "Judged",
+            problems: second.report.problems,
+            fields: fieldsOf(first.judged.results, "NotWritten"),
+          } satisfies ApplyReport)
+        : second.report;
     }
 
     const at = { file: second.shown, locale: patch.locale };
