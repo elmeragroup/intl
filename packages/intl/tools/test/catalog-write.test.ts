@@ -258,10 +258,11 @@ describe("writeCatalogFile on Node's files", () => {
   });
 });
 
-// Unit under test: `writeCatalogFile` with Node's operations on a path the kernel resolves to no file. Oracle: the error
-// Node's own `writeFileSync` throws on each path (ENOTDIR, ELOOP, ENOENT), written by hand, and every file the test made
-// byte for byte as it made it: no file opened, created or truncated (the code before replaced nb's catalog through
-// `sv.po -> nb.po/`, and opened the path with a truncating write when it named nothing).
+// Unit under test: `writeCatalogFile` with Node's operations on a path the kernel resolves to no file. Oracle: the
+// kernel's resolution error on each path (ENOTDIR, ELOOP, ENOENT), written by hand, no open at all, and every file the
+// test made byte for byte as it made it (the code before replaced nb's catalog through `sv.po -> nb.po/`, and opened
+// the path with a truncating write when it named nothing). The opens are counted because the kernel refuses these
+// paths to a truncating open too: only the count tells a write that opened nothing from one the kernel stopped.
 describe("writeCatalogFile on a path with no target", () => {
   // Every entry under `messages`, each file's bytes or each link's text.
   const entries = (project: Project) =>
@@ -332,14 +333,21 @@ describe("writeCatalogFile on a path with no target", () => {
       after: { "nb.po": OLD, "sv.po": "-> da/../nb.po" },
     },
   ])(
-    "fails on $case as writeFileSync does, touching no file",
+    "fails on $case with the kernel's error, opening no file",
     ({ path, setup, code, after }, { project }) => {
       setup(project);
+      let opens = 0;
+      const ops: CatalogWriteOps = {
+        ...NODE_CATALOG_WRITE_OPS,
+        open: (at, mode) => {
+          opens += 1;
 
-      expect(() => writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path(path), NEW)).toThrow(
-        expect.objectContaining({ code })
-      );
-      expect(entries(project)).toEqual(after);
+          return NODE_CATALOG_WRITE_OPS.open(at, mode);
+        },
+      };
+
+      expect(() => writeCatalogFile(ops, project.path(path), NEW)).toThrow(expect.objectContaining({ code }));
+      expect({ opens, entries: entries(project) }).toEqual({ opens: 0, entries: after });
     }
   );
 });
