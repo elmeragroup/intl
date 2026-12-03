@@ -30,11 +30,12 @@ export type CompiledSource = { readonly message: ProjectMessage; readonly slots:
 /** Where a judged translation's problems name its catalog, and the formats the judge dry-formats it with. */
 export type JudgeAt = { readonly file: string; readonly locale: string; readonly formats: ResolvedFormats };
 
-/** What judging one translation found. */
+/**
+ * What judging one translation found. The arms a catalog's compile does not reach are information `check` reports
+ * from its whole-catalog compile (`compileLocale`), not the judge's.
+ */
 export type JudgedTranslation = {
   readonly problems: ReadonlyArray<Problem>;
-  /** The arms the translation's dry-format does not reach: information, not problems. */
-  readonly unreachable: ReadonlyArray<UnreachableArm>;
 };
 
 /**
@@ -313,7 +314,7 @@ function failureProblem(
  * @param key - `keyOf(source, context)` of the entry.
  * @param source - The source's slots, from `sourceSlots`.
  * @param at - The PO as problems show it, the locale it translates into, and the app's named styles, resolved.
- * @returns Every problem found, each naming its fix, and the arms the dry-format does not reach.
+ * @returns Every problem found, each naming its fix.
  */
 export function judgeTranslation(
   entry: PoEntry,
@@ -333,7 +334,6 @@ export function judgeTranslation(
           ...where,
         },
       ],
-      unreachable: [],
     };
   }
 
@@ -372,7 +372,7 @@ export function judgeTranslation(
       ...where,
     });
 
-    return { problems, unreachable: [] };
+    return { problems };
   }
 
   if (source._tag === "Slots") {
@@ -382,7 +382,7 @@ export function judgeTranslation(
   // The samples give each argument one value, so a message using one as two kinds is reported as the conflict alone
   // (by the source when it conflicts too), never dry-formatted.
   if (kindConflicts(translated.slots).length > 0) {
-    return { problems, unreachable: [] };
+    return { problems };
   }
 
   const compiled = compileMessage(translated.ast, at.locale, at.formats, createStyleTable());
@@ -392,10 +392,7 @@ export function judgeTranslation(
     problems.push(failureProblem(failure, { english: false, ...where }));
   }
 
-  return {
-    problems,
-    unreachable: compiled.unreachable.map(({ arm, reason }) => ({ locale: at.locale, key, arm, reason })),
-  };
+  return { problems };
 }
 
 // The rules comparing a translation's slots with its source's: arguments, their kinds, and tags.
