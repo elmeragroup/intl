@@ -764,28 +764,28 @@ export function Order() {
     expect(readFileSync(project.path("messages/nb.po"))).toStrictEqual(literal);
   });
 
-  // A run that judged its entries keeps their results: the first guarded read finds the catalog changed (a directory
-  // now stands at its path), and the retry's preflight refuses it. The document is the first judgment, nothing applied,
-  // with the refusal as the run's problem. Pinned as bytes.
+  // A run that judged its entries keeps their results: a directory replaces the catalog just before the first guarded
+  // read, which Node's own read then fails on (EISDIR), a change; the retry's preflight refuses the path. The document
+  // is the first judgment (OK unchanged, Order rejected), nothing applied, with the refusal as the run's problem.
+  // Pinned as bytes.
   it("keeps the judged results when the retry's preflight refuses the catalog", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
+    translate(project, "nb", "OK", "Greit");
     let replaced = false;
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
       read: (path) => {
-        if (replaced) {
-          return NODE_CATALOG_FILES.read(path);
+        if (!replaced) {
+          replaced = true;
+          rmSync(path);
+          mkdirSync(path);
         }
 
-        replaced = true;
-        rmSync(path);
-        mkdirSync(path);
-
-        return "a catalog another writer saved";
+        return NODE_CATALOG_FILES.read(path);
       },
     };
     const run = await cli(project, ["apply", "--json"], {
-      stdin: [utf8(patchText("nb", { [HELLO]: "Hei {name}", [ORDER]: "Ordre" }))],
+      stdin: [utf8(patchText("nb", { [HELLO]: "Hei {name}", [OK]: "Greit", [ORDER]: "Ordre" }))],
       files,
     });
 
@@ -804,7 +804,9 @@ export function Order() {
     }
   ],
   "applied": [],
-  "unchanged": [],
+  "unchanged": [
+    "${OK}"
+  ],
   "rejected": [
     {
       "wire": "${ORDER}",
