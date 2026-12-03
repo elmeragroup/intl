@@ -20,15 +20,16 @@ const START = "<!-- elmera-intl:start -->";
 const END = "<!-- elmera-intl:end -->";
 
 // The block, markers included, with LF line breaks. It names commands only, never a path: the agent runs them from the
-// directory that holds the config, whatever the project's layout. Every command and flag here is one `cli-run.ts`
-// parses.
+// directory that holds the config, whatever the project's layout, and passes `--config` when the config is elsewhere.
+// Every command and flag here is one `cli-run.ts` parses.
 const BLOCK = `${START}
 ## Translations (elmera-intl)
 
 - Write UI text in English, with \`<T>\` or \`useT\`. Never edit a locale's PO catalog by hand.
+- If the project's config is not the \`elmera-intl.json\` in the directory you run commands from, pass \`--config <path>\` to every command below but \`explain\`, which reads no project.
 - After changing UI text, run \`elmera-intl extract\`.
 - Run \`elmera-intl todo --json\` to see which locales have work left.
-- For each locale with work, run \`elmera-intl todo --locale <locale> --json\`, translate its items into a patch, and run \`elmera-intl apply <patch file> --json\`. Fix each rejected entry and apply again. Repeat until \`todo --locale <locale> --json\` reports \`"remaining": 0\`.
+- For each locale with work, run \`elmera-intl todo --locale <locale> --json\`, translate its items into a patch, and run \`elmera-intl apply <patch file> --json\`. Fix each rejected entry and apply again. Repeat until \`elmera-intl todo --locale <locale> --json\` reports \`"remaining": 0\`.
 - Then run \`elmera-intl check\`, which must pass.
 - \`elmera-intl explain agents\` prints the full guide: the patch, what \`apply\` answers, and the rules it judges by.
 ${END}`;

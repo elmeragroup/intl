@@ -23,9 +23,10 @@ const BLOCK = [
   "## Translations (elmera-intl)",
   "",
   "- Write UI text in English, with `<T>` or `useT`. Never edit a locale's PO catalog by hand.",
+  "- If the project's config is not the `elmera-intl.json` in the directory you run commands from, pass `--config <path>` to every command below but `explain`, which reads no project.",
   "- After changing UI text, run `elmera-intl extract`.",
   "- Run `elmera-intl todo --json` to see which locales have work left.",
-  '- For each locale with work, run `elmera-intl todo --locale <locale> --json`, translate its items into a patch, and run `elmera-intl apply <patch file> --json`. Fix each rejected entry and apply again. Repeat until `todo --locale <locale> --json` reports `"remaining": 0`.',
+  '- For each locale with work, run `elmera-intl todo --locale <locale> --json`, translate its items into a patch, and run `elmera-intl apply <patch file> --json`. Fix each rejected entry and apply again. Repeat until `elmera-intl todo --locale <locale> --json` reports `"remaining": 0`.',
   "- Then run `elmera-intl check`, which must pass.",
   "- `elmera-intl explain agents` prints the full guide: the patch, what `apply` answers, and the rules it judges by.",
   "<!-- elmera-intl:end -->",
@@ -222,6 +223,39 @@ describe("init --agent", () => {
       stdout: `${agentsPath(project)}: created\n`,
       stderr: "",
     });
+  });
+
+  // Every command the block names is one the CLI runs, with `--config` where the block says to pass it: with its
+  // placeholders filled in, none is a usage error (exit 2).
+  it("names only commands and flags the CLI parses", async ({ project }) => {
+    const commands = [...LF_BLOCK.matchAll(/`elmera-intl ([^`]+)`/gu)].map(([, command]) => command ?? "");
+    expect(commands).toEqual([
+      "extract",
+      "todo --json",
+      "todo --locale <locale> --json",
+      "apply <patch file> --json",
+      "todo --locale <locale> --json",
+      "check",
+      "explain agents",
+    ]);
+    project.write("app/elmera-intl.json", JSON.stringify(CONFIG));
+    const filled = (command: string) =>
+      command.replace("<locale>", "nb").replace("<patch file>", "patch.json").split(" ");
+
+    // One after another (each may write the project's catalogs), `--config` on every command but `explain`, as the
+    // block says.
+    const exits = await commands.reduce<Promise<ReadonlyArray<readonly [string, number]>>>(
+      async (previous, command) => {
+        const done = await previous;
+        const config = command.startsWith("explain") ? [] : ["--config", "app/elmera-intl.json"];
+        const run = await cli(project, ...filled(command), ...config);
+
+        return [...done, [command, run.code] as const];
+      },
+      Promise.resolve([])
+    );
+    expect(exits.filter(([, code]) => code === 2)).toEqual([]);
+    expect(exits).toHaveLength(commands.length);
   });
 
   // `--config` decides which directory: the file goes beside the config named, not in the working directory.
