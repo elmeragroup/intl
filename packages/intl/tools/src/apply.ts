@@ -16,7 +16,7 @@ import { hashKey } from "@elmeragroup/intl/internal/message";
 import { judgeTranslation, sourceSlots } from "./catalog-check";
 import { CatalogFiles, sameBytes } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
-import { preflightCatalog, untranslatableLocale } from "./catalog-preflight";
+import { loadProject, preflightCatalog } from "./catalog-preflight";
 import { otherCatalogs, sharedAtWrite } from "./catalog-sync";
 import { printProblems, ProblemsFound } from "./command-run";
 import { entryBasis } from "./entry-basis";
@@ -26,8 +26,6 @@ import type { PoEntry } from "./po";
 import { canonicalFlags, formatPo } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectConfig } from "./project-config";
-import { readConfig } from "./project-config-read";
-import { ProjectFormats } from "./project-formats-service";
 import { Reporter } from "./reporter";
 
 // Weblate's flag for an msgstr that is the English on purpose, as `judgeTranslation` reads it.
@@ -486,26 +484,14 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
  */
 export const applyReport = /* @__PURE__ */ Effect.fn("elmera-intl.apply")(
   function* (configPath: string, patch: Patch) {
-    const loaded = yield* readConfig(configPath);
+    const loaded = yield* loadProject(configPath, patch.locale);
 
-    if (loaded._tag === "ConfigInvalid") {
-      return refuse([loaded.problem]);
+    if (loaded._tag === "Refused") {
+      return refuse(loaded.problems);
     }
 
     const { config } = loaded;
-    const untranslatable = untranslatableLocale(config, patch.locale);
-
-    if (untranslatable !== undefined) {
-      return refuse([untranslatable]);
-    }
-
-    const formats = yield* ProjectFormats.use((loader) => loader.load(config));
-
-    if (formats._tag === "ConfigInvalid") {
-      return refuse([formats.problem]);
-    }
-
-    const resolved = resolveFormats(formats.formats);
+    const resolved = resolveFormats(loaded.formats);
     const first = yield* attempt(config, patch, resolved);
 
     if (first._tag === "Done") {
