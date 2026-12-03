@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { execPath } from "node:process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
@@ -775,6 +776,59 @@ export function Order() {
           file: "missing.json",
         },
       ],
+    });
+  });
+
+  // A patch is JSON, so UTF-8 text: bytes in another encoding are refused, never written as U+FFFD. Latin-1 `å` is the
+  // lone byte 0xE5 and Windows-1252 `é` the lone byte 0xE9, neither a UTF-8 sequence (each needs two bytes there).
+  it.for([
+    ["Latin-1 `På plass` on standard input", "-", "P\u00E5 plass", undefined],
+    ["Windows-1252 `Café` in a file", "patch.json", "Caf\u00E9", "patch.json"],
+  ] as const)("refuses %s as PatchInvalid, writing nothing", async ([, from, text, file], { project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const before = project.read("messages/nb.po");
+    // Each character below U+0100 as its one Latin-1 byte, as Latin-1 and Windows-1252 both encode these two.
+    const bytes = Uint8Array.from(patchText("nb", { [HELLO]: text }), (character) => character.codePointAt(0) ?? 0);
+    expect(bytes).toContain(text.endsWith("plass") ? 0xe5 : 0xe9);
+
+    if (file !== undefined) {
+      writeFileSync(project.path(file), bytes);
+    }
+
+    const run = await cli(project, ["apply", from, "--json"], { stdin: file === undefined ? [bytes] : [] });
+
+    expect(run).toStrictEqual({
+      code: 1,
+      stdout: `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          ok: false,
+          problems: [
+            {
+              code: "PatchInvalid",
+              message: "the patch is not UTF-8 text: save it as UTF-8",
+              fix: PATCH_FIX,
+              // JSON.stringify drops an undefined field: standard input names no file.
+              file,
+            },
+          ],
+        },
+        null,
+        2
+      )}\n`,
+      stderr: "",
+    });
+    expect(project.read("messages/nb.po")).toBe(before);
+  });
+
+  // A byte order mark before the JSON (as some Windows editors save) is dropped, from a file as from standard input.
+  it("reads a patch that starts with a byte order mark", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    writeFileSync(project.path("patch.json"), `\uFEFF${patchText("nb", { [HELLO]: "Hei {name}" })}`);
+
+    expect(JSON.parse((await cli(project, ["apply", "patch.json", "--json"])).stdout)).toMatchObject({
+      ok: true,
+      applied: [HELLO],
     });
   });
 

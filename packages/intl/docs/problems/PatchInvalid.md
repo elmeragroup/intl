@@ -4,7 +4,7 @@ The patch given to `elmera-intl apply` is not one it reads.
 
 ## What it means
 
-`apply` reads one JSON document, from the file named on the command line or from standard input (`-`, or no file): `{ "schemaVersion": 1, "locale": "nb", "translations": { … } }` and no other field. Each value under `translations`, keyed by an entry's wire key, is one of three forms: a string (fill an empty entry), `{ "text", "basis" }` (repair the translation `basis` names, as `todo` listed it), or `{ "same": true }`, with an optional `basis` (the English is correct in this locale). This problem says what was wrong: the text is not JSON, a field is missing or unknown, the locale is empty, or a value has none of the three forms. A patch file that cannot be read is reported the same way.
+`apply` reads one JSON document, from the file named on the command line or from standard input (`-`, or no file): `{ "schemaVersion": 1, "locale": "nb", "translations": { … } }` and no other field. Each value under `translations`, keyed by an entry's wire key, is one of three forms: `{ "text", "basis" }` (write the text into the entry `basis` names, as `todo` listed it), `{ "same": true }`, with an optional `basis` (the English is correct in this locale), or a plain string (fill an empty entry). This problem says what was wrong: the bytes are not UTF-8 text, the text is not JSON, a field is missing or unknown, the locale is empty, or a value has none of the three forms. A patch file that cannot be read is reported the same way.
 
 ## Why it fails
 

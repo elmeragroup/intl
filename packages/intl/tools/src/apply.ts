@@ -505,6 +505,8 @@ export const applyReport = /* @__PURE__ */ Effect.fn("elmera-intl.apply")(
 /** A patch as read: its text, or why it could not be read, and the file it came from (undefined: standard input). */
 export type PatchRead =
   | { readonly _tag: "Read"; readonly text: string; readonly file: string | undefined }
+  /** The bytes read are not UTF-8: a patch is JSON, which is UTF-8 text. */
+  | { readonly _tag: "NotUtf8"; readonly file: string | undefined }
   | { readonly _tag: "Unreadable"; readonly reason: string; readonly file: string | undefined };
 
 // The report as text: one line of counts; the rejected entries' problems go to stderr.
@@ -536,7 +538,9 @@ export const runApply = /* @__PURE__ */ Effect.fn("elmera-intl.apply.report")(fu
   const parsed: ReturnType<typeof parsePatch> =
     read._tag === "Read"
       ? parsePatch(read.text)
-      : { _tag: "Invalid", reason: `cannot be read: ${read.reason}` };
+      : read._tag === "NotUtf8"
+        ? { _tag: "Invalid", reason: "is not UTF-8 text: save it as UTF-8" }
+        : { _tag: "Invalid", reason: `cannot be read: ${read.reason}` };
 
   if (parsed._tag === "Invalid") {
     return yield* refused([patchInvalid(parsed.reason, read.file)]);
