@@ -512,3 +512,48 @@ describe("extract beside an orphan temporary file", () => {
     })
   );
 });
+
+// Unit under test: one-shot `extract` in process on Node's files, rewriting a catalog whose mode carries the
+// set-user-ID bit (set-group-ID needs the file's group among the user's, which a test cannot rely on). Oracle: the
+// contract by hand: the catalog keeps its mode, 4750, whatever the kernel clears on a write to the temporary file
+// (a process without the privilege to keep the set-ID bits loses them on every write, so the mode is copied after).
+describe("extract on a catalog with the set-user-ID bit", () => {
+  it.effect("keeps the catalog's mode", ({ project }) =>
+    Effect.gen(function* () {
+      let output = "";
+      const extract = oneShot("extract", {
+        configPath: project.path("elmera-intl.json"),
+        crash: "reject",
+      }).pipe(
+        Effect.provide([
+          Reporter.layer({
+            stdout: (text) => {
+              output += text;
+            },
+            stderr: (text) => {
+              output += text;
+            },
+          }),
+          projectServices(CatalogFiles.layer()),
+        ])
+      );
+      yield* extract;
+      chmodSync(project.path("messages/nb.po"), 0o4750);
+      project.write("src/ready.tsx", component("Ready"));
+      output = "";
+      const exit = yield* Effect.exit(extract);
+
+      expect({
+        exit,
+        output,
+        ready: project.read("messages/nb.po").includes(`msgid "Ready"`),
+        mode: statSync(project.path("messages/nb.po")).mode & 0o7777,
+      }).toEqual({
+        exit: Exit.succeed("ok"),
+        output: "2 messages; wrote 1 file(s)\n",
+        ready: true,
+        mode: 0o4750,
+      });
+    })
+  );
+});

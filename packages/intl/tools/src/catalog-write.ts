@@ -95,8 +95,9 @@ export function isCatalogTemp(path: string): boolean {
  * Write a catalog's whole text, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
  * the target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), so the
  * target's directory must be writable. For an existing target it is created 0600, so no other user can open it while
- * it holds the bytes, then given the target's mode; a new catalog gets the default mode (`0o666` less the umask). ACLs,
- * extended attributes and ownership are not carried over. It is flushed, then renamed onto the target:
+ * it holds the bytes, then given the target's mode once they are written (its set-ID bits too, which a write clears);
+ * a new catalog gets the default mode (`0o666` less the umask). ACLs, extended attributes and ownership are not
+ * carried over. It is flushed, then renamed onto the target:
  * the rename is the commit point, so the target holds the old bytes or the new ones. A path with no target (the kernel
  * refuses it: a loop, a link through a file; or a `..` after a missing directory) fails with the kernel's error,
  * opening and creating nothing. An existing target the user cannot write fails with `EACCES` before any file is made,
@@ -133,16 +134,18 @@ export function writeCatalogFile(ops: CatalogWriteOps, path: string, text: strin
   const temp = `${dirname(target)}${sep}.elmera-intl.${ops.tag()}.tmp`;
   // A new catalog's temporary file is created as `writeFileSync` creates a file (`0o666` less the umask, which only the
   // kernel reads safely: `process.umask()` writes it to read it), so it is no more readable than the catalog will be.
-  // An existing catalog's is created 0600 and given the catalog's mode once open: no other user reads a 0600
-  // catalog's bytes from it in between.
+  // An existing catalog's is created 0600 and given the catalog's mode once its bytes are written, before they are
+  // flushed: no other user reads a 0600 catalog's bytes from it in between, and the kernel clears the set-user-ID and
+  // set-group-ID bits on a write, so a mode copied before it would lose them.
   const fd = ops.open(temp, existing === undefined ? 0o666 : 0o600);
   let open = true;
   try {
+    ops.write(fd, text);
+
     if (existing !== undefined) {
       ops.chmod(fd, existing.mode & 0o7777);
     }
 
-    ops.write(fd, text);
     ops.fsync(fd);
     open = false;
     ops.close(fd);
