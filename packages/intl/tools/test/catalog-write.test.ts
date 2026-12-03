@@ -37,8 +37,9 @@ const NEW = `${OLD}\nmsgid "Ready"\nmsgstr ""\n`;
 // A save another writer makes while a write runs.
 const SAVED = OLD.replace('msgstr "Hei"', 'msgstr "Hei, du"');
 
-// The last check of a write that replaces whatever is there.
-const ALWAYS: FinalCheck = { _tag: "Overwrite" };
+// The last check of a write that replaces whatever is there, with no other catalog configured.
+const NO_PEER = () => undefined;
+const ALWAYS: FinalCheck = { _tag: "Overwrite", sharedWith: NO_PEER };
 
 // A project of its own on Node's files: what a rename leaves, only the kernel can say.
 const withProject = test.extend("project", ({ task }, { onCleanup }) => {
@@ -158,6 +159,7 @@ describe("writeCatalogFile on a save made while it flushed", () => {
     expect(
       writeCatalogFile(ops, catalog, NEW, {
         _tag: "IfHolds",
+        sharedWith: NO_PEER,
         holds: (target) => readFileSync(target, "utf8") === OLD,
       })
     ).toEqual({ _tag: "Changed" });
@@ -194,6 +196,7 @@ describe("writeCatalogFile on a save made while it flushed", () => {
     expect(
       writeCatalogFile(ops, project.path("messages/nb.po"), NEW, {
         _tag: "IfHolds",
+        sharedWith: NO_PEER,
         holds: (target) => readFileSync(target, "utf8") === OLD,
       })
     ).toEqual({ _tag: "Changed" });
@@ -313,7 +316,7 @@ describe("writeCatalogFile on Node's files", () => {
         opened.push(statSync(path).mode & 0o777);
         return fd;
       };
-      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text, { _tag: "Overwrite" });
+      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text, { _tag: "Overwrite", sharedWith: () => undefined });
       process.stdout.write(JSON.stringify(opened));
     `;
     const ran = spawnSync(

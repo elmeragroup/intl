@@ -12,11 +12,15 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   symlinkSync,
 } from "node:fs";
 import { test } from "vitest";
 
-import { CatalogFiles } from "../src/catalog-files";
+import type { CatalogFileSystem, WriteGuard } from "../src/catalog-files";
+import { CatalogFiles, NODE_CATALOG_FILES, sameBytes } from "../src/catalog-files";
+import type { CatalogWriteOps } from "../src/catalog-write";
+import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
 import type { OneShotCommand } from "../src/command-run";
 import { oneShot } from "../src/command-run";
 import type { CatalogIdentity } from "../src/project-catalogs";
@@ -29,6 +33,7 @@ import { CONFIG, it } from "./watch-project";
 
 // A catalog written by hand: a header naming its locale, no entries.
 const HAND_WRITTEN_NB = 'msgid ""\nmsgstr ""\n"Language: nb\\n"\n';
+const HAND_WRITTEN_SV = 'msgid ""\nmsgstr ""\n"Language: sv\\n"\n';
 
 // Whether a catalog's header names `locale`, as `extract` writes it.
 const names = (text: string, locale: string) => text.includes(`"Language: ${locale}\\n"`);
@@ -593,5 +598,84 @@ describe("locales whose catalogs are one file", () => {
         da: [],
       });
     })
+  );
+});
+
+// Unit under test: `CatalogFiles.write` on Node's files in a real directory, under each guard, with nb's write the one
+// running and another configured catalog's path becoming nb's file between the write's own identity checks and its
+// rename: sv's path relinked to nb.po while nb's bytes flush, or nb's path relinked to ja.po (a file holding the same
+// bytes as nb's) after the checks, before the bytes are staged. Oracle: the contract by hand: the rename would show
+// nb's text through the other locale's path, so the write ends `Shared`, naming that path, and the file the other
+// locale's path names keeps the bytes it held.
+describe("a write whose file becomes another catalog's before its rename", () => {
+  const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
+  const NEW = `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`;
+  const GUARDS: ReadonlyArray<readonly [string, WriteGuard]> = [
+    ["Overwrite", { _tag: "Overwrite" }],
+    ["IfHolds", { _tag: "IfHolds", holds: (current) => sameBytes(current, OLD) }],
+  ];
+
+  // nb's write, its operations `fs`, the other catalogs `others`.
+  const write = (project: Project, fs: CatalogFileSystem, guard: WriteGuard, others: ReadonlyArray<string>) =>
+    Effect.runPromise(
+      CatalogFiles.use((files) =>
+        files.write({ path: project.path("messages/nb.po"), text: NEW, guard, others })
+      ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
+    );
+
+  withProject.for(GUARDS)(
+    "refuses nb's write once sv's path is linked to it while it flushes, %s",
+    async ([, guard], { project }) => {
+      project.write("messages/nb.po", HAND_WRITTEN_NB);
+      project.write("messages/sv.po", HAND_WRITTEN_SV);
+      const sv = project.path("messages/sv.po");
+      const ops: CatalogWriteOps = {
+        ...NODE_CATALOG_WRITE_OPS,
+        fsync: (fd) => {
+          NODE_CATALOG_WRITE_OPS.fsync(fd);
+          symlinkSync("nb.po", project.path("messages/sv.next"));
+          renameSync(project.path("messages/sv.next"), sv);
+        },
+      };
+      const fs: CatalogFileSystem = {
+        ...NODE_CATALOG_FILES,
+        write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      };
+
+      expect({
+        outcome: await write(project, fs, guard, [sv]),
+        nb: project.read("messages/nb.po"),
+        files: readdirSync(project.path("messages")).toSorted(),
+      }).toEqual({ outcome: { _tag: "Shared", other: sv }, nb: HAND_WRITTEN_NB, files: ["nb.po", "sv.po"] });
+    }
+  );
+
+  withProject.for(GUARDS)(
+    "refuses nb's write once its path is linked to ja's same bytes, %s",
+    async ([, guard], { project }) => {
+      project.write("messages/nb.po", HAND_WRITTEN_NB);
+      project.write("messages/ja.po", HAND_WRITTEN_NB);
+      const nb = project.path("messages/nb.po");
+      const ja = project.path("messages/ja.po");
+      const fs: CatalogFileSystem = {
+        ...NODE_CATALOG_FILES,
+        write: (path, text, check) => {
+          renameSync(nb, project.path("messages/old-nb.po"));
+          symlinkSync("ja.po", nb);
+
+          return NODE_CATALOG_FILES.write(path, text, check);
+        },
+      };
+
+      expect({
+        outcome: await write(project, fs, guard, [ja]),
+        ja: project.read("messages/ja.po"),
+        files: readdirSync(project.path("messages")).toSorted(),
+      }).toEqual({
+        outcome: { _tag: "Shared", other: ja },
+        ja: HAND_WRITTEN_NB,
+        files: ["ja.po", "nb.po", "old-nb.po"],
+      });
+    }
   );
 });

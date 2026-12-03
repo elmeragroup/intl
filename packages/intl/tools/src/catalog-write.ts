@@ -91,18 +91,35 @@ export function isCatalogTemp(path: string): boolean {
   return TEMP_NAME.test(basename(path));
 }
 
-/** What a catalog write did: renamed its bytes onto the target, or found the target changed before the rename. */
-export type CatalogFileWrite = { readonly _tag: "Written" } | { readonly _tag: "Changed" };
+/**
+ * What a catalog write did: renamed its bytes onto the target, found the target changed before the rename, or found
+ * it had become another configured catalog's file.
+ */
+export type CatalogFileWrite =
+  | { readonly _tag: "Written" }
+  | { readonly _tag: "Changed" }
+  | {
+      readonly _tag: "Shared";
+      /** The other catalog's path, as `sharedWith` named it. */ readonly other: string;
+    };
 
-/** What a catalog write checks last, right before its rename. */
+/**
+ * What a catalog write checks last, right before its rename. Under either guard, `sharedWith` names the other
+ * configured catalog whose path now lands on the file the rename replaces (its real path, `catalogTarget`), if any: a
+ * link made or retargeted while the bytes were written would otherwise have this locale's bytes show through it.
+ */
 export type FinalCheck =
-  /** Nothing: the write replaces whatever the target holds (`extract`). */
-  | { readonly _tag: "Overwrite" }
+  /** Only the peers: the write replaces whatever the target holds (`extract`). */
+  | { readonly _tag: "Overwrite"; readonly sharedWith: (target: string) => string | undefined }
   /**
-   * That the path still lands on the file the write staged its bytes beside, and that `holds` says that file, the one
-   * the rename replaces (its real path, `catalogTarget`), still holds what the write may replace.
+   * The peers, then that the path still lands on the file the write staged its bytes beside, and that `holds` says
+   * that file, the one the rename replaces, still holds what the write may replace.
    */
-  | { readonly _tag: "IfHolds"; readonly holds: (target: string) => boolean };
+  | {
+      readonly _tag: "IfHolds";
+      readonly sharedWith: (target: string) => string | undefined;
+      readonly holds: (target: string) => boolean;
+    };
 
 /**
  * Write a catalog's whole text, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
@@ -112,7 +129,8 @@ export type FinalCheck =
  * a new catalog gets the default mode (`0o666` less the umask). ACLs, extended attributes and ownership are not
  * carried over. It is flushed and closed, the final check runs, and only
  * then is it renamed onto the target: the rename is the commit point, so the target holds the old bytes or the new
- * ones. Under `IfHolds`, the path is resolved again first: when it no longer lands on the target the bytes were staged
+ * ones. When another configured catalog's path now lands on the target (`sharedWith`), the temporary file is removed
+ * and nothing is renamed (`Shared`), under either guard. Under `IfHolds`, the path is resolved again first: when it no longer lands on the target the bytes were staged
  * for (a link retargeted while they were written and flushed), or `holds` says that target changed (a save landed
  * meanwhile), the temporary file is removed and nothing is renamed (`Changed`). A save between that last check and the
  * rename is still lost: no lock excludes another process, so one writer per catalog stays the rule. A path with no target (the kernel
@@ -130,9 +148,10 @@ export type FinalCheck =
  * @param ops - The operations; Node's unless a test fails one.
  * @param path - The catalog's path, as configured.
  * @param text - The catalog's whole text.
- * @param check - What is checked right before the rename: nothing (`Overwrite`), or that the path still lands on the
- *   staged target and that target still holds what the write may replace (`IfHolds`).
- * @returns `Written`, or `Changed` when the final check found the path retargeted or the target changed.
+ * @param check - What is checked right before the rename: that no other catalog's path lands on the target, and under
+ *   `IfHolds` that the path still lands on the staged target and that target still holds what the write may replace.
+ * @returns `Written`; `Shared` when another catalog's path lands on the target; or `Changed` when the final check
+ *   found the path retargeted or the target changed.
  * @throws What the failed operation threw, as Node's synchronous call throws it: the write is a `ProjectIoFailed`.
  */
 export function writeCatalogFile(
@@ -175,8 +194,16 @@ export function writeCatalogFile(
     open = false;
     ops.close(fd);
 
-    // Last, so a save made while the bytes were written and flushed is seen, and checked on the file the rename
-    // replaces: a link retargeted meanwhile would have the guard read one file while the rename lands on another.
+    // Last, so a save or a link made while the bytes were written and flushed is seen, and checked on the file the
+    // rename replaces: a link retargeted meanwhile would have the guard read one file while the rename lands on another.
+    const other = check.sharedWith(target);
+
+    if (other !== undefined) {
+      discard(ops, temp, undefined);
+
+      return { _tag: "Shared", other };
+    }
+
     if (check._tag === "IfHolds" && !(landsOn(ops, path, target) && check.holds(target))) {
       discard(ops, temp, undefined);
 

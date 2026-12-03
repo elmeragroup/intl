@@ -305,8 +305,8 @@ export type CatalogFileSystem = {
   /** Makes the directories a file's path needs. */
   readonly makeDirectory: (path: string) => void;
   /**
-   * Writes a file's whole text, its directory already made, unless the final check, run last, finds the path
-   * retargeted or the file changed: on Node, atomically (`writeCatalogFile`), the check run between the flush and the
+   * Writes a file's whole text, its directory already made, unless the final check, run last, finds the file another
+   * catalog's, the path retargeted or the file changed: on Node, atomically (`writeCatalogFile`), the check run between the flush and the
    * rename.
    */
   readonly write: (path: string, text: string, check: FinalCheck) => CatalogFileWrite;
@@ -403,11 +403,12 @@ function guardedRead(fs: CatalogFileSystem, path: string, guard: WriteGuard): Gu
 /**
  * One catalog write, as one synchronous call. Its order: the identity check (no directory made), the read and the
  * guard, `Unchanged` when the text is already there, the missing directories, the identity check again (a directory
- * just made can let a link reach another catalog, `sv/catalog.po -> ../da/../da/catalog.po`), then the bytes, with
- * the guard asked once more between their flush and their rename (`writeCatalogFile`), on the file the rename replaces
- * once the path is found to land there still, so a save or a retargeted link made while they were written is seen
- * too. So a write the first read finds `Changed` or `Unchanged` makes no directory; one refused after the directories,
- * or found `Changed` before the rename, leaves them and writes no catalog.
+ * just made can let a link reach another catalog, `sv/catalog.po -> ../da/../da/catalog.po`), then the bytes. Between
+ * their flush and their rename (`writeCatalogFile`), the identity check runs a third time on the file the rename
+ * replaces, and the guard is asked once more on it once the path is found to land there still, so a link to or from
+ * another catalog, a save or a retargeted link made while they were written is seen too. So a write the first read
+ * finds `Changed` or `Unchanged` makes no directory; one refused after the directories, or found `Changed` or `Shared`
+ * before the rename, leaves them and writes no catalog.
  *
  * @param fs - The operations.
  * @param write - The write.
@@ -440,14 +441,21 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
     return { _tag: "Shared", other: after };
   }
 
-  // `Overwrite` replaces whatever is there, so its last check reads nothing. `IfHolds` reads the file the rename
-  // replaces (`target`), which the writer has just found the path still lands on.
+  // Both guards ask, last, whether another catalog's path lands on the file the rename replaces (`target`): a link
+  // made since the check above would show this locale's bytes through it. `Overwrite` replaces whatever is there, so
+  // it reads nothing more. `IfHolds` reads `target`, which the writer has just found the path still lands on.
+  const peer = (target: string) => sharedWith(fs, target, others);
+
   return fs.write(
     path,
     text,
     guard._tag === "Overwrite"
-      ? guard
-      : { _tag: "IfHolds", holds: (target) => guardedRead(fs, target, guard)._tag === "Holds" }
+      ? { _tag: "Overwrite", sharedWith: peer }
+      : {
+          _tag: "IfHolds",
+          sharedWith: peer,
+          holds: (target) => guardedRead(fs, target, guard)._tag === "Holds",
+        }
   );
 }
 
