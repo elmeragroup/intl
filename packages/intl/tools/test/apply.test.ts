@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
@@ -17,6 +20,7 @@ import { describe, expect } from "vitest";
 import type { CatalogFileSystem } from "../src/catalog-files";
 import { NODE_CATALOG_FILES } from "../src/catalog-files";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
+import { NodePlatform } from "../src/project-services";
 import {
   apply,
   BASIS_HELLO_EMPTY,
@@ -607,6 +611,98 @@ export function Order() {
     expect(project.read("messages/nb.po")).toBe(
       nbCatalog({ hello: "Hei {name}", ok: "Greit", order: "", count: "" })
     );
+  });
+
+  // A save landing while the first write flushes sends `apply` round again, and nb.po is removed right after the
+  // retry's snapshot read finds it exists. Oracle: the contract by hand, as for a catalog removed during the write's
+  // last read (below): the retry finds no catalog, so the run keeps what it judged (OK unchanged, Order rejected,
+  // nothing applied) and refuses the missing catalog, rather than crashing on the read's ENOENT.
+  it("keeps the judged results when its catalog is removed before the retry reads it", async ({
+    project,
+  }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    translate(project, "nb", "OK", "Greit");
+    const nb = project.path("messages/nb.po");
+    let phase: "writing" | "saved" | "removed" = "writing";
+    const ops = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd: number) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+
+        if (phase === "writing") {
+          phase = "saved";
+          writeFileSync(nb, `${project.read("messages/nb.po")}\n`);
+        }
+      },
+    };
+    const platform = Layer.effect(
+      FileSystem.FileSystem,
+      FileSystem.FileSystem.useSync((live) => ({
+        ...live,
+        exists: (path: string) =>
+          live.exists(path).pipe(
+            Effect.tap((exists) =>
+              Effect.sync(() => {
+                if (exists && phase === "saved" && path === nb) {
+                  phase = "removed";
+                  rmSync(nb);
+                }
+              })
+            )
+          ),
+      }))
+    ).pipe(Layer.provideMerge(NodePlatform));
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+    };
+
+    expect({
+      result: await apply(
+        project,
+        patchText("nb", { [HELLO]: "Hei {name}", [OK]: "Greit", [ORDER]: "Ordre" }),
+        {
+          files,
+          platform,
+        }
+      ),
+    }).toStrictEqual({
+      result: {
+        code: 1,
+        document: {
+          schemaVersion: 1,
+          ok: false,
+          problems: [
+            {
+              code: "CatalogMissing",
+              message: "messages/nb.po does not exist",
+              fix: "run `elmera-intl extract`",
+              file: "messages/nb.po",
+              locale: "nb",
+            },
+          ],
+          applied: [],
+          unchanged: [OK],
+          rejected: [
+            {
+              wire: ORDER,
+              problems: [
+                {
+                  code: "PlaceholderMismatch",
+                  message: "translation uses {}, the source {id}",
+                  fix: "use exactly the source's placeholders in the msgstr in messages/nb.po",
+                  file: "messages/nb.po",
+                  locale: "nb",
+                  key: "Order {id}",
+                  wire: ORDER,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(phase).toBe("removed");
   });
 
   // nb.po a link to nb.a.po, saved and retargeted to nb.b.po (both the extracted catalog) after the first write's

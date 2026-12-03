@@ -12,6 +12,7 @@ import { expect, test } from "vitest";
 import type { CatalogFileSystem } from "../src/catalog-files";
 import { CatalogFiles } from "../src/catalog-files";
 import { cliProgram, exitCodeOf } from "../src/cli-run";
+import type { NodePlatformServices } from "../src/project-services";
 import { projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
 import { CatalogSync } from "../src/watch";
@@ -84,10 +85,14 @@ export const it = test.extend("project", ({ task }, { onCleanup }) => {
 /** What one run printed, and its exit code. */
 export type CliRun = { readonly code: number; readonly stdout: string; readonly stderr: string };
 
-/** What a run reads on standard input: its chunks of bytes, and the catalog writes it runs, when a test holds them. */
+/**
+ * What a run reads on standard input: its chunks of bytes, and the catalog writes it runs and the file system under its
+ * reads, when a test holds them.
+ */
 export type RunOptions = {
   readonly stdin?: ReadonlyArray<Uint8Array>;
   readonly files?: CatalogFileSystem;
+  readonly platform?: Layer.Layer<NodePlatformServices>;
 };
 
 /**
@@ -117,7 +122,10 @@ export async function cli(
         Effect.provide([
           stdio,
           io,
-          Layer.provideMerge(CatalogSync.layer(), projectServices(CatalogFiles.layer(options.files))),
+          Layer.provideMerge(
+            CatalogSync.layer(),
+            projectServices(CatalogFiles.layer(options.files), options.platform)
+          ),
           FileEvents.layer(),
         ])
       )
