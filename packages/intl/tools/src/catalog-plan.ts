@@ -1,5 +1,6 @@
 // What `extract` would write, decided from what it read: each locale's PO, as read, merged with the scanned messages.
 // Pure: the reads and the writes are `catalog-sync.ts`'s, so this decides the same way whatever the file system is.
+import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import { SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
 
 import type { PoFile, UnusedEntries } from "./po";
@@ -9,6 +10,18 @@ import type { ProjectMessage } from "./project";
 
 /** The fix every catalog drifted from its sources names. */
 export const RUN_EXTRACT = "run `elmera-intl extract`";
+
+/**
+ * Whether a configured locale's catalog is the source catalog: `en`, whose text is the msgids. The compiler renders it
+ * from them and ignores its msgstrs, so nothing translates into it: the to-do list counts no work for it, `apply`
+ * refuses it, and `check` judges no translation in it, only its integrity and its sync with the sources.
+ *
+ * @param locale - The locale, as configured or given.
+ * @returns Whether it is the source locale.
+ */
+export function isSourceLocale(locale: string): boolean {
+  return locale === SOURCE_LOCALE;
+}
 
 /** One locale's PO as read. */
 export type CatalogText = {

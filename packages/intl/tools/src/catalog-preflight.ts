@@ -10,7 +10,13 @@ import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import { CatalogFiles, readCatalog } from "./catalog-files";
 import type { CatalogText } from "./catalog-plan";
-import { catalogShared, parseCatalog, RUN_EXTRACT, serializerHeaderProblem } from "./catalog-plan";
+import {
+  catalogShared,
+  isSourceLocale,
+  parseCatalog,
+  RUN_EXTRACT,
+  serializerHeaderProblem,
+} from "./catalog-plan";
 import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
 import type { CatalogIdentity } from "./project-catalogs";
@@ -43,11 +49,11 @@ const refused = (problems: ReadonlyArray<Problem>): Preflight => ({ _tag: "Refus
  * @returns A `LocaleNotTranslatable` problem, or undefined when the locale is translatable.
  */
 export function untranslatableLocale(config: ProjectConfig, locale: string): Problem | undefined {
-  if (locale === SOURCE_LOCALE) {
+  if (isSourceLocale(locale)) {
     return {
       code: "LocaleNotTranslatable",
       message: `${SOURCE_LOCALE} is the source locale: its text is the msgids, written in code`,
-      fix: `pass a locale to translate into: ${config.locales.filter((each) => each !== SOURCE_LOCALE).join(", ") || `add one to "locales" in ${CONFIG_FILE}`}`,
+      fix: `pass a locale to translate into: ${config.locales.filter((each) => !isSourceLocale(each)).join(", ") || `add one to "locales" in ${CONFIG_FILE}`}`,
       locale,
     };
   }

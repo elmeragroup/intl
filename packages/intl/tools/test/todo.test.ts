@@ -418,6 +418,45 @@ describe("todo", () => {
   });
 });
 
+// Unit under test: `check` on a project that configures `en`, the source locale, beside the locales translated into.
+// Oracle: the compiler's rule (compile.ts renders `en` from its msgids and ignores its msgstrs), so a loop the to-do
+// list reports done passes `check` with `en.po` untranslated, while `en.po`'s sync with the sources is still checked.
+describe("check with en configured", () => {
+  const filled = async (project: Project) => {
+    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["en", "nb"] }));
+    expect((await cli(project, "extract")).code).toBe(0);
+    translate(project, "nb", "Open", "Åpen");
+    translate(project, "nb", "Order {id}", "Ordre {id}");
+    translate(project, "nb", HELLO, "Hei {name}, les <x0>vilkårene</x0>.");
+  };
+
+  it("passes once the to-do list shows no work, en.po untranslated", async ({ project }) => {
+    await filled(project);
+
+    expect(await todo(project)).toStrictEqual({
+      code: 0,
+      document: { schemaVersion: 1, ok: true, problems: [], locales: { nb: 0 } },
+    });
+    expect(await cli(project, "check")).toStrictEqual({
+      code: 0,
+      stdout: "3 messages; 0 problem(s)\n",
+      stderr: "",
+    });
+  });
+
+  it("still refuses an en.po entry no source uses", async ({ project }) => {
+    await filled(project);
+    project.write("messages/en.po", `${project.read("messages/en.po")}\nmsgid "Old"\nmsgstr ""\n`);
+    const run = await cli(project, "check", "--json");
+
+    expect(run.code).toBe(1);
+    expect(JSON.parse(run.stdout)).toMatchObject({
+      ok: false,
+      problems: [{ code: "CatalogOutOfSync", file: "messages/en.po", locale: "en", key: "Old" }],
+    });
+  });
+});
+
 // Unit under test: `entryBasis`. Oracle: its contract, by hand: one value per msgstr and canonical flag set.
 describe("entryBasis", () => {
   test("ignores the flags' order and repeats, and changes with the msgstr or the flag set", () => {

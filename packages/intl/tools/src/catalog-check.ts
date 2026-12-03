@@ -5,7 +5,7 @@ import type { Formats, ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogText } from "./catalog-plan";
-import { parseCatalog, RUN_EXTRACT, serializerHeaderProblem } from "./catalog-plan";
+import { isSourceLocale, parseCatalog, RUN_EXTRACT, serializerHeaderProblem } from "./catalog-plan";
 import type { CompileProblem, UnreachableArm } from "./compile";
 import { compileCatalog } from "./compile";
 import { createStyleTable } from "./compile-ir";
@@ -210,7 +210,8 @@ function categoryProblems(
 
 /**
  * Check one locale's catalog against the sources: it exists and parses, its serializer version matches, each source
- * message is present and translated, no entry is obsolete, and each translation passes `judgeTranslation`.
+ * message is present, no entry is obsolete, and, in a catalog that is not the source's (`isSourceLocale`), each entry
+ * is translated and its translation passes `judgeTranslation`.
  *
  * @param catalog - The locale's PO as read.
  * @param sources - The compiled sources, from `checkSources`.
@@ -278,7 +279,10 @@ export function checkLocale(
       continue;
     }
 
-    problems.push(...judgeTranslation(entry, key, source, { ...at, formats }).problems);
+    // The source catalog's msgstrs are never rendered: no translation in it to judge.
+    if (!isSourceLocale(catalog.locale)) {
+      problems.push(...judgeTranslation(entry, key, source, { ...at, formats }).problems);
+    }
   }
 
   return problems;

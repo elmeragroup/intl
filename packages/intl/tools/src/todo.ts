@@ -4,14 +4,13 @@
 // against). The CLI (cli-run.ts) is its only caller: the hosts never run it, so neither their graphs nor `check` load it.
 import * as Effect from "effect/Effect";
 
-import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { CompiledSource } from "./catalog-check";
 import { checkSources, judgeTranslation } from "./catalog-check";
-import { RUN_EXTRACT } from "./catalog-plan";
+import { isSourceLocale, RUN_EXTRACT } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { preflightCatalog, untranslatableLocale } from "./catalog-preflight";
 import { printProblems, ProblemsFound } from "./command-run";
@@ -237,7 +236,7 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(
     const locales =
       request._tag === "Locale"
         ? [request.locale]
-        : config.locales.filter((locale) => locale !== SOURCE_LOCALE);
+        : config.locales.filter((locale) => !isSourceLocale(locale));
     const { problems, work } = yield* workOf(config, locales, sources.compiled, resolved);
 
     if (problems.length > 0) {
