@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
@@ -774,6 +775,92 @@ messages/nb.po: EntryUnknown: no entry in messages/nb.po has wire key zzzzzzz
 
 // The built `elmera-intl` executable, spawned as an agent's shell runs it.
 const BIN = fileURLToPath(new URL("../bin/elmera-intl.js", import.meta.url));
+
+// Unit under test: the built `elmera-intl apply --json`, with the catalog removed between the existence check and the
+// read of the write's last guarded read: a hook the child loads first deletes it inside Node's own `existsSync`, the
+// first time that is asked about the catalog after the temporary file's fsync. The guard takes the gone file for a
+// change, and the retry's preflight refuses it. Oracle: the document written out by hand from the plan's rule that a
+// run which judged its entries keeps their results (OK unchanged, Order rejected, nothing applied), with the refusal as
+// the run's problem; nb.po is gone, no temporary file is left, and the other locales' catalogs stay. Pinned as bytes.
+describe("apply with its catalog removed during the write's last read", { timeout: 20_000 }, () => {
+  it("keeps the judged results and refuses the missing catalog", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    translate(project, "nb", "OK", "Greit");
+    project.write(
+      "remove-during-read.cjs",
+      `const fs = require("node:fs");
+const { syncBuiltinESMExports } = require("node:module");
+const catalog = ${JSON.stringify(project.path("messages/nb.po"))};
+const flush = fs.fsyncSync;
+const exists = fs.existsSync;
+let phase = "before";
+fs.fsyncSync = (fd) => {
+  flush(fd);
+  if (phase === "before") phase = "flushed";
+};
+fs.existsSync = (path, ...rest) => {
+  const present = exists(path, ...rest);
+  if (phase === "flushed" && path === catalog && present) {
+    fs.unlinkSync(catalog);
+    phase = "removed";
+  }
+  return present;
+};
+syncBuiltinESMExports();
+`
+    );
+    const spawned = spawnSync(
+      execPath,
+      ["--require", project.path("remove-during-read.cjs"), BIN, "apply", "--json"],
+      {
+        cwd: project.root,
+        encoding: "utf8",
+        input: patchText("nb", { [HELLO]: "Hei {name}", [OK]: "Greit", [ORDER]: "Ordre" }),
+        ...project.spawnGuard(),
+      }
+    );
+
+    expect({ code: spawned.status, stdout: spawned.stdout, stderr: spawned.stderr }).toStrictEqual({
+      code: 1,
+      stdout: `{
+  "schemaVersion": 1,
+  "ok": false,
+  "problems": [
+    {
+      "code": "CatalogMissing",
+      "message": "messages/nb.po does not exist",
+      "fix": "run \`elmera-intl extract\`",
+      "file": "messages/nb.po",
+      "locale": "nb"
+    }
+  ],
+  "applied": [],
+  "unchanged": [
+    "${OK}"
+  ],
+  "rejected": [
+    {
+      "wire": "${ORDER}",
+      "problems": [
+        {
+          "code": "PlaceholderMismatch",
+          "message": "translation uses {}, the source {id}",
+          "fix": "use exactly the source's placeholders in the msgstr in messages/nb.po",
+          "file": "messages/nb.po",
+          "locale": "nb",
+          "key": "Order {id}",
+          "wire": "${ORDER}"
+        }
+      ]
+    }
+  ]
+}
+`,
+      stderr: "",
+    });
+    expect(readdirSync(project.path("messages")).toSorted()).toEqual(["en.po", "ja.po"]);
+  });
+});
 
 // Translations an agent would write for the fixture's messages, by source, written by hand.
 const NB = {
