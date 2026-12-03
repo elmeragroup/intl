@@ -619,10 +619,13 @@ export function Order() {
     });
   });
 
-  // Saves that change only bytes the lenient decoding reads alike: a literal U+FFFD (EF BF BD) in OK's msgstr becomes
-  // a Windows-1252 `é` (E9) before the first guarded read, and U+FFFD again before the retry's. Both decode to the
-  // same text, so only a byte comparison sees either save: nothing is written, and the file holds the last save.
-  it("takes a save of bytes that decode alike for a change", async ({ project }) => {
+  // One save after the first write's temporary file is flushed, through Node's own write operations, that changes only
+  // bytes the lenient decoding reads alike: a literal U+FFFD (EF BF BD) in OK's msgstr becomes a Windows-1252 `é`
+  // (E9). Only a byte comparison sees it, so nothing is renamed over it; the retry's preflight then refuses bytes that
+  // are not UTF-8 rather than read the E9 as U+FFFD and write that over it. Oracle: the document written out by hand
+  // from the rule that a run which judged its entries keeps their results (Order rejected, nothing applied), with the
+  // refusal as the run's problem, pinned as bytes; the catalog holds the save byte for byte.
+  it("keeps a save of bytes that decode alike, refusing it on the retry", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
     translate(project, "nb", "OK", "Gr\uFFFDit");
     const literal = readFileSync(project.path("messages/nb.po"));
@@ -632,38 +635,64 @@ export function Order() {
     );
     expect(windows1252.length).toBe(literal.length - 2);
     let saves = 0;
-    const files: CatalogFileSystem = {
-      ...NODE_CATALOG_FILES,
-      read: (path) => {
-        if (saves < 2) {
-          saves += 1;
-          writeFileSync(path, saves === 1 ? windows1252 : literal);
-        }
+    const ops = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd: number) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
 
-        return NODE_CATALOG_FILES.read(path);
+        if (saves === 0) {
+          saves += 1;
+          writeFileSync(project.path("messages/nb.po"), windows1252);
+        }
       },
     };
-
-    expect(await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files })).toStrictEqual({
-      code: 1,
-      document: {
-        schemaVersion: 1,
-        ok: false,
-        problems: [
-          {
-            code: "CatalogChanged",
-            message: "messages/nb.po changed while apply wrote it, on the retry too; nothing was written",
-            fix: "rerun `elmera-intl todo --locale nb --json` and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)",
-            file: "messages/nb.po",
-            locale: "nb",
-          },
-        ],
-        applied: [],
-        unchanged: [],
-        rejected: [],
-      },
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+    };
+    const run = await cli(project, ["apply", "--json"], {
+      stdin: [utf8(patchText("nb", { [HELLO]: "Hei {name}", [ORDER]: "Ordre" }))],
+      files,
     });
-    expect(readFileSync(project.path("messages/nb.po"))).toStrictEqual(literal);
+
+    expect(run).toStrictEqual({
+      code: 1,
+      stdout: `{
+  "schemaVersion": 1,
+  "ok": false,
+  "problems": [
+    {
+      "code": "CatalogUnreadable",
+      "message": "messages/nb.po cannot be read: not UTF-8 text",
+      "fix": "save messages/nb.po as UTF-8",
+      "file": "messages/nb.po",
+      "locale": "nb"
+    }
+  ],
+  "applied": [],
+  "unchanged": [],
+  "rejected": [
+    {
+      "wire": "${ORDER}",
+      "problems": [
+        {
+          "code": "PlaceholderMismatch",
+          "message": "translation uses {}, the source {id}",
+          "fix": "use exactly the source's placeholders in the msgstr in messages/nb.po",
+          "file": "messages/nb.po",
+          "locale": "nb",
+          "key": "Order {id}",
+          "wire": "${ORDER}"
+        }
+      ]
+    }
+  ]
+}
+`,
+      stderr: "",
+    });
+    expect(saves).toBe(1);
+    expect(readFileSync(project.path("messages/nb.po"))).toStrictEqual(windows1252);
   });
 
   // A run that judged its entries keeps their results: a directory replaces the catalog just before the first guarded
