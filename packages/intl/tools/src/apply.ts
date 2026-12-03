@@ -13,6 +13,7 @@ import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
+import type { JudgeAt } from "./catalog-check";
 import { judgeTranslation, sourceSlots } from "./catalog-check";
 import { CatalogFiles, sameBytes } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
@@ -199,9 +200,6 @@ type EntryResult =
   | { readonly _tag: "Write"; readonly wire: string; readonly key: string; readonly entry: PoEntry }
   | { readonly _tag: "Unchanged"; readonly wire: string }
   | { readonly _tag: "Rejected"; readonly wire: string; readonly problems: ReadonlyArray<Problem> };
-
-/** Where problems name the catalog, and the formats the judge dry-formats with. */
-type JudgeAt = { readonly file: string; readonly locale: string; readonly formats: ResolvedFormats };
 
 const rerunTodo = (locale: string) => `rerun \`elmera-intl todo --locale ${locale} --json\``;
 
