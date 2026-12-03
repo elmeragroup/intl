@@ -1,0 +1,201 @@
+// The catalog preflight the to-do list and `apply` share: the one catalog a command works on, read and proven fit to
+// hand out work from and write to, so the to-do list never hands out work `apply` would refuse. `apply` scans no
+// source, so nothing here reads one; the to-do list's own precondition on the sources is its own. (The rule against
+// to-do markers in comments reads the command's name as one, so comments spell it "to-do".)
+import * as Effect from "effect/Effect";
+import { relative } from "node:path";
+
+import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
+import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
+
+import { CatalogFiles, readCatalog } from "./catalog-files";
+import type { CatalogText } from "./catalog-plan";
+import { catalogShared, parseCatalog, RUN_EXTRACT, serializerHeaderProblem } from "./catalog-plan";
+import type { PoEntry } from "./po";
+import type { Problem } from "./problem";
+import type { CatalogIdentity } from "./project-catalogs";
+import { catalogPath, sameCatalog } from "./project-catalogs";
+import type { ProjectConfig } from "./project-config";
+import { CONFIG_FILE } from "./project-config";
+
+/** A catalog the preflight passed: its entries in file order, each keyed once and by a wire key of its own. */
+export type PreflightedCatalog = {
+  readonly _tag: "Ready";
+  /** The catalog as read. */
+  readonly catalog: CatalogText;
+  /** Its entries in the file's order, each with its key (`keyOf(source, context)`). */
+  readonly entries: ReadonlyArray<{ readonly key: string; readonly entry: PoEntry }>;
+};
+
+/** What the preflight found: the catalog, or the problems that refuse it. */
+export type Preflight =
+  | PreflightedCatalog
+  | { readonly _tag: "Refused"; readonly problems: ReadonlyArray<Problem> };
+
+const refused = (problems: ReadonlyArray<Problem>): Preflight => ({ _tag: "Refused", problems });
+
+/**
+ * Whether `locale` is one a command may work on: exactly a configured locale (as `elmera-intl.json` spells it, so the
+ * catalog it names is the one `extract` writes), and never the source locale, whose catalog is the msgids.
+ *
+ * @param config - The project config.
+ * @param locale - The locale as given.
+ * @returns A `LocaleNotTranslatable` problem, or undefined when the locale is translatable.
+ */
+export function untranslatableLocale(config: ProjectConfig, locale: string): Problem | undefined {
+  if (locale === SOURCE_LOCALE) {
+    return {
+      code: "LocaleNotTranslatable",
+      message: `${SOURCE_LOCALE} is the source locale: its text is the msgids, written in code`,
+      fix: `pass a locale to translate into: ${config.locales.filter((each) => each !== SOURCE_LOCALE).join(", ") || `add one to "locales" in ${CONFIG_FILE}`}`,
+      locale,
+    };
+  }
+
+  if (config.locales.includes(locale)) {
+    return undefined;
+  }
+
+  return {
+    code: "LocaleNotTranslatable",
+    message: `${JSON.stringify(locale)} is not a configured locale (the locales are ${config.locales.join(", ")})`,
+    fix: `pass a locale exactly as "locales" in ${CONFIG_FILE} spells it, or add it there and run \`elmera-intl extract\``,
+    locale,
+  };
+}
+
+/**
+ * The problems with a parsed catalog's entries: an entry held twice (the catalog's tools, and `check`, would read only
+ * one of them), and two entries sharing a wire key (the compiled catalog would render one's text for the other).
+ *
+ * @param entries - The catalog's entries in file order.
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `CatalogDuplicateEntry` problem per repeated entry and a `KeyCollision` problem per colliding one, in file
+ *   order; none when every entry is keyed once and by a wire key of its own.
+ */
+export function entryProblems(
+  entries: ReadonlyArray<PoEntry>,
+  at: { readonly file: string; readonly locale: string }
+): ReadonlyArray<Problem> {
+  const keys = new Set<string>();
+  const owners = new Map<string, string>();
+
+  return entries.flatMap((entry): ReadonlyArray<Problem> => {
+    const key = keyOf(entry.source, entry.context);
+
+    if (keys.has(key)) {
+      return [
+        {
+          code: "CatalogDuplicateEntry",
+          message: "the catalog holds this message more than once",
+          fix: `delete all but one of its entries in ${at.file}, keeping the msgstr you want`,
+          ...at,
+          key,
+        },
+      ];
+    }
+
+    keys.add(key);
+    const wire = hashKey(key);
+    const owner = owners.get(wire);
+
+    if (owner === undefined) {
+      owners.set(wire, key);
+
+      return [];
+    }
+
+    return [
+      {
+        code: "KeyCollision",
+        message: `wire key ${wire} is also ${JSON.stringify(owner)}'s, in the catalog`,
+        fix: `give one of the two messages a context (or reword it) in the source, then ${RUN_EXTRACT}, which also drops an entry no source uses`,
+        ...at,
+        key,
+      },
+    ];
+  });
+}
+
+// Whether the locale's catalog is the same file as another configured locale's (`sameCatalog`), either way round:
+// `sharedCatalogProblems` names only the later locale of a pair, and the preflight runs for one locale, earlier or later.
+const sharedWith = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig, locale: string) {
+  const files = yield* CatalogFiles;
+  const catalogs: Array<{
+    readonly locale: string;
+    readonly shown: string;
+    readonly identity: CatalogIdentity | undefined;
+  }> = [];
+  for (const each of config.locales) {
+    const path = catalogPath(config, each);
+    catalogs.push({
+      locale: each,
+      shown: relative(config.root, path),
+      identity: yield* files.identity(path),
+    });
+  }
+
+  const own = catalogs.find((catalog) => catalog.locale === locale);
+
+  return own === undefined
+    ? []
+    : catalogs
+        .filter((other) => other.locale !== locale && sameCatalog(own.identity, other.identity))
+        .map((other) => catalogShared(own, other));
+});
+
+/**
+ * The catalog preflight `todo` and `apply` share, for one locale: it is exactly a configured locale and not `en`, its
+ * PO is a file no other configured locale's path reaches (`CatalogShared`), and it exists, parses, carries this
+ * package's serializer header, and holds each entry once, under a wire key of its own. Reads the one catalog; writes
+ * nothing.
+ *
+ * @param config - The project config.
+ * @param locale - The locale as given.
+ * @returns The catalog and its entries, or every problem that refuses it; fails with `ProjectIoFailed` on I/O the
+ *   commands do not classify.
+ */
+export const preflightCatalog = /* @__PURE__ */ Effect.fn("elmera-intl.preflight")(function* (
+  config: ProjectConfig,
+  locale: string
+) {
+  const untranslatable = untranslatableLocale(config, locale);
+
+  if (untranslatable !== undefined) {
+    return refused([untranslatable]);
+  }
+
+  const shared = yield* sharedWith(config, locale);
+
+  if (shared.length > 0) {
+    return refused(shared);
+  }
+
+  const catalog = yield* readCatalog(config, locale);
+  const read = parseCatalog(catalog);
+
+  if (read._tag === "Problem") {
+    return refused([read.problem]);
+  }
+
+  const at = { file: catalog.shown, locale };
+
+  if (read.file === undefined) {
+    return refused([
+      { code: "CatalogMissing", message: `${catalog.shown} does not exist`, fix: RUN_EXTRACT, ...at },
+    ]);
+  }
+
+  const header = serializerHeaderProblem(read.file, at);
+  const problems = [...(header === undefined ? [] : [header]), ...entryProblems(read.file.entries, at)];
+
+  if (problems.length > 0) {
+    return refused(problems);
+  }
+
+  return {
+    _tag: "Ready",
+    catalog,
+    entries: read.file.entries.map((entry) => ({ key: keyOf(entry.source, entry.context), entry })),
+  } satisfies Preflight;
+});

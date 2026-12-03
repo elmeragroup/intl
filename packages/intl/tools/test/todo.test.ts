@@ -1,0 +1,381 @@
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import { rmSync, symlinkSync } from "node:fs";
+import { describe, expect, test } from "vitest";
+
+import { CliPlatform, cliProgram, exitCodeOf } from "../src/cli-run";
+import { entryBasis } from "../src/entry-basis";
+import { projectServices } from "../src/project-services";
+import { Reporter } from "../src/reporter";
+import { CatalogSync } from "../src/watch";
+import { FileEvents } from "../src/watch-trees";
+import type { Project } from "./project-fixture";
+import { openProject } from "./project-fixture";
+
+// Three sources: `Order {id}` is used in all three (only the first two sites are listed), the `<T>` message in two, one
+// of them spread over lines, and `Open` (with a context) in one. Files scan in sorted order: list, menu, page.
+const CONFIG = { include: ["src/**/*.tsx"], catalogs: "messages/{locale}.po", locales: ["nb", "oc", "en"] };
+const PAGE = `import { T, Val, useT, msg } from "@elmeragroup/intl/react";
+const STATUS = { open: msg("Open", { context: "status" }) };
+export function Page({ name }: { name: string }) {
+  const t = useT();
+  return <p title={t("Order {id}", { id: "1" })}><T>Hello <Val name={name} />, read the <a href="/t">terms</a>.</T>{t.from(STATUS.open)}</p>;
+}
+`;
+const LIST = `import { T, Val, useT } from "@elmeragroup/intl/react";
+export function List({ name }: { name: string }) {
+  const t = useT();
+  return (
+    <ul>
+      <li>{t("Order {id}", { id: "2" })}</li>
+      <li>
+        <T>
+          Hello <Val name={name} />, read the <a href="/t">terms</a>.
+        </T>
+      </li>
+    </ul>
+  );
+}
+`;
+const MENU = `import { useT } from "@elmeragroup/intl/react";
+export function Menu() {
+  const t = useT();
+  return t("Order {id}", { id: "3" });
+}
+`;
+const HELLO = "Hello {name}, read the <x0>terms</x0>.";
+
+// Each test owns its project (see `Project`).
+const it = test.extend("project", ({ task }, { onCleanup }) => {
+  const { project, close } = openProject("elmera-intl-todo-", task.timeout);
+  onCleanup(close);
+  project.write("elmera-intl.json", JSON.stringify(CONFIG));
+  project.write("src/page.tsx", PAGE);
+  project.write("src/list.tsx", LIST);
+  project.write("src/menu.tsx", MENU);
+
+  return project;
+});
+
+type CliRun = { readonly code: number; readonly stdout: string; readonly stderr: string };
+
+// `cliProgram` in-process, its exit read as the executable reads it; a crash rejects with the thrown Error.
+async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
+  let stdout = "";
+  let stderr = "";
+  const io = Reporter.layer({
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+  });
+  const exit = await project.within(
+    Effect.runPromiseExit(
+      cliProgram(args, { cwd: project.root }).pipe(
+        Effect.provide([
+          CliPlatform,
+          io,
+          Layer.provideMerge(CatalogSync.layer(), projectServices()),
+          FileEvents.layer(),
+        ])
+      )
+    ),
+    `elmera-intl ${args.join(" ")}`
+  );
+
+  if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
+    throw Cause.squash(exit.cause);
+  }
+
+  return { code: exitCodeOf(exit), stdout, stderr };
+}
+
+async function todo(project: Project, ...args: Array<string>): Promise<{ code: number; document: unknown }> {
+  const { code, stdout, stderr } = await cli(project, "todo", ...args, "--json");
+  expect(stderr).toBe("");
+
+  return { code, document: JSON.parse(stdout) };
+}
+
+// Sets the msgstr of the entry whose msgid line is `msgid` in the locale's catalog, as a translator would.
+function translate(project: Project, locale: string, msgid: string, msgstr: string): void {
+  const path = `messages/${locale}.po`;
+  const from = `msgid ${JSON.stringify(msgid)}\nmsgstr ""`;
+  const po = project.read(path);
+  expect(po).toContain(from);
+  project.write(path, po.replace(from, `msgid ${JSON.stringify(msgid)}\nmsgstr ${JSON.stringify(msgstr)}`));
+}
+
+// Hand-written expectations shared by several cases. Wire keys as `check --json` pins them (cli.test.ts); sites counted
+// by hand in the sources above (1-based line, 0-based column of the call or of `<T`).
+const HELLO_ITEM = {
+  wire: "ly2632c",
+  source: HELLO,
+  context: null,
+  translation: "",
+  problems: [],
+  tags: ["<x0> = <a href>"],
+  sites: [
+    { file: "src/list.tsx", line: 8, column: 8 },
+    { file: "src/page.tsx", line: 5, column: 49 },
+  ],
+};
+const ORDER_SITES = [
+  { file: "src/list.tsx", line: 6, column: 11 },
+  { file: "src/menu.tsx", line: 4, column: 9 },
+];
+const OPEN_SITES = [{ file: "src/page.tsx", line: 2, column: 23 }];
+
+// Unit under test: the `elmera-intl` to-do command with `--json`, the agent's view of the work. Oracle: the documents written out by hand
+// from the plan's contract (`.ref/agentic-intl/plan.md`, "PR 4"), for the fixture project above.
+describe("todo", () => {
+  // Summary mode counts each locale's work, `en` left out though the config lists it.
+  it("counts each configured locale's work, en left out", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    translate(project, "nb", "Open", "Åpen");
+    expect(await todo(project)).toStrictEqual({
+      code: 0,
+      document: { schemaVersion: 1, ok: true, problems: [], locales: { nb: 2, oc: 3 } },
+    });
+  });
+
+  // Locale mode: an empty entry and a failing one are work, in the catalog's order; a passing entry and an entry no
+  // source uses are not, and count nowhere.
+  it("lists a locale's empty and failing entries, with their sites, tags and basis", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    translate(project, "nb", "Open", "Åpen");
+    translate(project, "nb", "Order {id}", "Ordre");
+    project.write("messages/nb.po", `${project.read("messages/nb.po")}\nmsgid "Old"\nmsgstr "Gammel"\n`);
+
+    expect(await todo(project, "--locale", "nb")).toStrictEqual({
+      code: 0,
+      document: {
+        schemaVersion: 1,
+        ok: true,
+        problems: [],
+        locale: "nb",
+        plural: { cardinal: ["one", "other"], ordinal: ["other"] },
+        items: [
+          HELLO_ITEM,
+          {
+            wire: "0yj642b",
+            source: "Order {id}",
+            context: null,
+            translation: "Ordre",
+            // sha256 of `["Ordre",[]]`, base64url, first 8 characters: computed apart from the code under test.
+            basis: "GewTlT7U",
+            problems: [
+              {
+                code: "PlaceholderMismatch",
+                message: "translation uses {}, the source {id}",
+                fix: "use exactly the source's placeholders in the msgstr in messages/nb.po",
+                file: "messages/nb.po",
+                locale: "nb",
+                key: "Order {id}",
+                wire: "0yj642b",
+              },
+            ],
+            tags: [],
+            sites: ORDER_SITES,
+          },
+        ],
+        remaining: 2,
+      },
+    });
+  });
+
+  // `--limit` cuts the list, never the count; a stood-down locale's categories are null.
+  it("lists at most --limit items and still counts them all; plural is null where the guard stands down", async ({
+    project,
+  }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    expect(await todo(project, "--locale", "oc", "--limit", "2")).toStrictEqual({
+      code: 0,
+      document: {
+        schemaVersion: 1,
+        ok: true,
+        problems: [],
+        locale: "oc",
+        plural: null,
+        items: [
+          { ...HELLO_ITEM, problems: [] },
+          {
+            wire: "z7q0321",
+            source: "Open",
+            context: "status",
+            translation: "",
+            problems: [],
+            tags: [],
+            sites: OPEN_SITES,
+          },
+        ],
+        remaining: 3,
+      },
+    });
+  });
+
+  // A refusal is the envelope alone: no `remaining` an agent could read as "done".
+  it("refuses a locale the config does not list, with the envelope alone", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    const { code, stdout } = await cli(project, "todo", "--locale", "nb-NO", "--json");
+    expect(code).toBe(1);
+    expect(stdout).toBe(`{
+  "schemaVersion": 1,
+  "ok": false,
+  "problems": [
+    {
+      "code": "LocaleNotTranslatable",
+      "message": "\\"nb-NO\\" is not a configured locale (the locales are nb, oc, en)",
+      "fix": "pass a locale exactly as \\"locales\\" in elmera-intl.json spells it, or add it there and run \`elmera-intl extract\`",
+      "locale": "nb-NO"
+    }
+  ]
+}
+`);
+  });
+
+  // A refusal: exit 1, `ok: false` with problems matching `problems` one for one, and none of the command's fields.
+  const refused = async (project: Project, args: ReadonlyArray<string>, problems: ReadonlyArray<object>) => {
+    const { code, stdout } = await cli(project, "todo", ...args, "--json");
+    const document: unknown = JSON.parse(stdout);
+    expect(code).toBe(1);
+    expect(document).toMatchObject({ schemaVersion: 1, ok: false, problems });
+    // The envelope's fields are the document's only top-level ones (two-space indented in it).
+    expect(stdout.match(/^ {2}"\w+"/gmu)).toEqual(['  "schemaVersion"', '  "ok"', '  "problems"']);
+  };
+
+  it("refuses en, the source locale, though the config lists it", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    await refused(
+      project,
+      ["--locale", "en"],
+      [{ code: "LocaleNotTranslatable", locale: "en", fix: "pass a locale to translate into: nb, oc" }]
+    );
+  });
+
+  // The precondition: every source message is in the catalog, so no work hides behind a stale one.
+  it("refuses a catalog missing a source message", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    project.write(
+      "src/new.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const NEW = msg("Order {id}", { context: "new" });\n`
+    );
+    await refused(
+      project,
+      ["--locale", "nb"],
+      [{ code: "CatalogOutOfSync", locale: "nb", key: "new\u0004Order {id}", file: "messages/nb.po" }]
+    );
+  });
+
+  // Each preflight refusal, in locale mode and in the summary (which is refused when any locale is).
+  it.for([
+    [
+      "a missing catalog",
+      (project: Project) => rmSync(project.path("messages/oc.po")),
+      "oc",
+      [{ code: "CatalogMissing", file: "messages/oc.po" }],
+    ],
+    [
+      "a catalog that does not parse",
+      (project: Project) => project.write("messages/oc.po", 'msgid "x"\nmsgstr'),
+      "oc",
+      [{ code: "CatalogUnreadable", file: "messages/oc.po" }],
+    ],
+    [
+      "a catalog keyed by another serializer",
+      (project: Project) =>
+        project.write(
+          "messages/oc.po",
+          project.read("messages/oc.po").replace("X-Elmera-Serializer: 1", "X-Elmera-Serializer: 0")
+        ),
+      "oc",
+      [{ code: "SerializerMismatch", file: "messages/oc.po" }],
+    ],
+    [
+      "a catalog holding a message twice",
+      (project: Project) =>
+        project.write(
+          "messages/oc.po",
+          `${project.read("messages/oc.po")}\nmsgid "Order {id}"\nmsgstr "x"\n`
+        ),
+      "oc",
+      [{ code: "CatalogDuplicateEntry", key: "Order {id}", file: "messages/oc.po" }],
+    ],
+    [
+      // Two keys whose wire keys collide (as cli.test.ts pins them): one a source uses, one obsolete.
+      "a catalog whose entries share a wire key",
+      (project: Project) =>
+        project.write(
+          "messages/oc.po",
+          `${project.read("messages/oc.po")}\nmsgid "Order 577786"\nmsgstr ""\n\nmsgid "Order 634976"\nmsgstr ""\n`
+        ),
+      "oc",
+      [{ code: "KeyCollision", key: "Order 634976", file: "messages/oc.po" }],
+    ],
+  ] as const)("refuses %s", async ([, damage, locale, problems], { project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    damage(project);
+    await refused(project, ["--locale", locale], problems);
+    await refused(project, [], problems);
+  });
+
+  // `sharedCatalogProblems` names only the later locale of a pair; the preflight refuses either.
+  it.for(["nb", "oc"])(
+    "refuses %s when another locale's catalog is the same file",
+    async (locale, { project }) => {
+      expect((await cli(project, "extract")).code).toBe(0);
+      project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb", "oc"] }));
+      rmSync(project.path("messages/oc.po"));
+      symlinkSync("nb.po", project.path("messages/oc.po"));
+      await refused(
+        project,
+        ["--locale", locale],
+        [{ code: "CatalogShared", locale, file: `messages/${locale}.po` }]
+      );
+    }
+  );
+
+  // A source problem refuses before any catalog is read: no work handed out against a broken or colliding wire key.
+  it("refuses a source that does not compile", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    project.write(
+      "src/bad.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const BAD = msg("{n, plural}");\n`
+    );
+    await refused(project, ["--locale", "nb"], [{ code: "SourceInvalid", file: "src/bad.tsx" }]);
+  });
+
+  // Without --json: the work as text on stdout, exit 0.
+  it("prints the work as text", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    translate(project, "nb", "Open", "Åpen");
+    translate(project, "nb", "Order {id}", "Ordre");
+    expect(await cli(project, "todo", "--locale", "nb", "--limit", "1")).toStrictEqual({
+      code: 0,
+      stdout: `ly2632c "${HELLO}"\nnb: 2 to translate or fix, 1 shown\n`,
+      stderr: "",
+    });
+    expect(await cli(project, "todo")).toStrictEqual({
+      code: 0,
+      // nb: `Hello …` is empty and `Order {id}` fails; `Open` passes.
+      stdout: "nb: 2 to translate or fix\noc: 3 to translate or fix\n",
+      stderr: "",
+    });
+  });
+});
+
+// Unit under test: `entryBasis`. Oracle: its contract, by hand: one value per msgstr and canonical flag set.
+describe("entryBasis", () => {
+  test("ignores the flags' order and repeats, and changes with the msgstr or the flag set", () => {
+    const basis = entryBasis({ translation: "Ordre", flags: ["ignore-same", "fuzzy"] });
+    expect(entryBasis({ translation: "Ordre", flags: ["fuzzy", "ignore-same", "fuzzy"] })).toBe(basis);
+    expect(entryBasis({ translation: "Ordre ", flags: ["ignore-same", "fuzzy"] })).not.toBe(basis);
+    expect(entryBasis({ translation: "Ordre", flags: ["ignore-same"] })).not.toBe(basis);
+    // sha256 of `["Ordre",["fuzzy"]]`, base64url, first 8 characters: computed apart from the code under test.
+    expect(entryBasis({ translation: "Ordre", flags: ["fuzzy"] })).toBe("kKVGsGIF");
+  });
+});

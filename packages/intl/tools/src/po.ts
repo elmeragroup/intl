@@ -68,8 +68,14 @@ export function parsePo(text: string): { readonly _tag: "Parsed"; readonly file:
 
 const FUZZY = "fuzzy";
 
-// GNU msgcat's form: one `#,` line, `fuzzy` first. It drops flags it does not know; code-point order keeps ours stable.
-function canonicalFlags(flags: ReadonlyArray<string>): Array<string> {
+/**
+ * An entry's flags in GNU msgcat's form, as `formatPo` writes them: each once, `fuzzy` first, the rest in code-point
+ * order (stable, unlike localeCompare). Two flag lists with one canonical form are one flag set.
+ *
+ * @param flags - The flags as read, in any order, repeats included.
+ * @returns The flag set, canonically ordered.
+ */
+export function canonicalFlags(flags: ReadonlyArray<string>): Array<string> {
   return [...new Set(flags)].toSorted(
     (a, b) => Number(b === FUZZY) - Number(a === FUZZY) || compareText(a, b)
   );

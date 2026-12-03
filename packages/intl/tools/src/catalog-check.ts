@@ -2,10 +2,10 @@
 // `commands.ts`'s, so `check` judges a project the same way whatever the file system is.
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import type { Formats, ResolvedFormats } from "@elmeragroup/intl/internal/icu";
-import { hashKey, keyOf, SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
+import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogText } from "./catalog-plan";
-import { parseCatalog, RUN_EXTRACT, serializerMismatch } from "./catalog-plan";
+import { parseCatalog, RUN_EXTRACT, serializerHeaderProblem } from "./catalog-plan";
 import type { CompileProblem, UnreachableArm } from "./compile";
 import { compileCatalog } from "./compile";
 import { createStyleTable } from "./compile-ir";
@@ -19,7 +19,6 @@ import { unselectedArms } from "./plural-categories";
 import type { Arm, DroppedCount } from "./plural-paths";
 import { judgePluralPaths } from "./plural-paths";
 import type { PoEntry } from "./po";
-import { SERIALIZER_HEADER } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectMessage } from "./project";
 
@@ -245,19 +244,10 @@ export function checkLocale(
   const { file } = read;
   const problems: Array<Problem> = [];
   const at = { file: po, locale: catalog.locale };
-  const version = file.meta[SERIALIZER_HEADER];
+  const header = serializerHeaderProblem(file, at);
 
-  if (version !== SERIALIZER_VERSION) {
-    problems.push(
-      version === undefined
-        ? {
-            code: "SerializerMismatch",
-            message: `catalog has no ${SERIALIZER_HEADER} header`,
-            fix: RUN_EXTRACT,
-            ...at,
-          }
-        : serializerMismatch(version, at)
-    );
+  if (header !== undefined) {
+    problems.push(header);
   }
 
   const entries = new Map(file.entries.map((entry) => [keyOf(entry.source, entry.context), entry]));

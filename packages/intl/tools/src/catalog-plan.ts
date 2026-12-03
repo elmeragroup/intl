@@ -142,6 +142,34 @@ export function serializerMismatch(
 }
 
 /**
+ * The problem with a catalog's serializer header, as `check` and the `todo`/`apply` preflight read it: a catalog with
+ * no header, or one keyed by another serializer.
+ *
+ * @param file - The parsed PO.
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `SerializerMismatch` problem, or undefined when the header names this package's serializer.
+ */
+export function serializerHeaderProblem(
+  file: PoFile,
+  at: { readonly file: string; readonly locale: string }
+): Problem | undefined {
+  const version = file.meta[SERIALIZER_HEADER];
+
+  if (version === SERIALIZER_VERSION) {
+    return undefined;
+  }
+
+  return version === undefined
+    ? {
+        code: "SerializerMismatch",
+        message: `catalog has no ${SERIALIZER_HEADER} header`,
+        fix: RUN_EXTRACT,
+        ...at,
+      }
+    : serializerMismatch(version, at);
+}
+
+/**
  * Merge the scanned messages into each locale's PO: every catalog `extract` would write. A plan with problems writes
  * nothing.
  *
