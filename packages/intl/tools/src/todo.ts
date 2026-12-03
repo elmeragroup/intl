@@ -12,7 +12,7 @@ import type { CompiledSource } from "./catalog-check";
 import { checkSources, judgeTranslation } from "./catalog-check";
 import { isSourceLocale, RUN_EXTRACT } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
-import { catalogIdentities, preflightCatalogWith, untranslatableLocale } from "./catalog-preflight";
+import { catalogIdentities, loadProject, preflightCatalogWith } from "./catalog-preflight";
 import { printProblems, ProblemsFound } from "./command-run";
 import { entryBasis } from "./entry-basis";
 import { renderJsonDocument } from "./json-report";
@@ -22,8 +22,6 @@ import type { Problem } from "./problem";
 import type { MessageSite } from "./project";
 import { scanProject } from "./project";
 import type { ProjectConfig } from "./project-config";
-import { readConfig } from "./project-config-read";
-import { ProjectFormats } from "./project-formats-service";
 import { Reporter } from "./reporter";
 
 /** What `todo` is asked: one locale's work (at most `limit` items of it), or every locale's count. */
@@ -230,26 +228,14 @@ const workOf = /* @__PURE__ */ Effect.fnUntraced(function* (
  */
 export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(
   function* (configPath: string, request: TodoRequest) {
-    const loaded = yield* readConfig(configPath);
-
-    if (loaded._tag === "ConfigInvalid") {
-      return refuse([loaded.problem]);
-    }
-
-    const { config } = loaded;
     // The locale's own refusal before any scan (the preflight repeats it): a mistyped locale costs no project scan.
-    const untranslatable =
-      request._tag === "Locale" ? untranslatableLocale(config, request.locale) : undefined;
+    const loaded = yield* loadProject(configPath, request._tag === "Locale" ? request.locale : undefined);
 
-    if (untranslatable !== undefined) {
-      return refuse([untranslatable]);
+    if (loaded._tag === "Refused") {
+      return refuse(loaded.problems);
     }
 
-    const formats = yield* ProjectFormats.use((loader) => loader.load(config));
-
-    if (formats._tag === "ConfigInvalid") {
-      return refuse([formats.problem]);
-    }
+    const { config, formats } = loaded;
 
     // Sites only for a locale's items: a summary lists none.
     const scanned = yield* scanProject(config, { sites: request._tag === "Locale" });
@@ -258,7 +244,7 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(
       return refuse(scanned.problems);
     }
 
-    const resolved = resolveFormats(formats.formats);
+    const resolved = resolveFormats(formats);
     const sources = checkSources(scanned, resolved);
 
     if (sources.problems.length > 0) {

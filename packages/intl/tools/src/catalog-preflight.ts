@@ -8,6 +8,7 @@ import * as Result from "effect/Result";
 import { relative } from "node:path";
 
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
+import type { Formats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { ProjectIoFailed } from "./catalog-files";
@@ -27,6 +28,8 @@ import type { CatalogIdentity } from "./project-catalogs";
 import { catalogPath, sameCatalog } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE } from "./project-config";
+import { readConfig } from "./project-config-read";
+import { ProjectFormats } from "./project-formats-service";
 
 /** A catalog the preflight passed: its entries in file order, each keyed once and by a wire key of its own. */
 export type PreflightedCatalog = {
@@ -73,6 +76,44 @@ export function untranslatableLocale(config: ProjectConfig, locale: string): Pro
     locale,
   };
 }
+
+/** A project as `todo` and `apply` load it before any catalog: its config and the app's formats, or what refuses it. */
+export type LoadedProject =
+  | { readonly _tag: "Refused"; readonly problems: ReadonlyArray<Problem> }
+  | { readonly _tag: "Loaded"; readonly config: ProjectConfig; readonly formats: Formats | undefined };
+
+/**
+ * The prelude `todo` and `apply` share, refused at the first step that fails, in this order: the config at
+ * `configPath` loads, the locale the run names (if any) is translatable (`untranslatableLocale`, before the formats
+ * and any scan, so a mistyped locale costs neither), and the app's formats module loads.
+ *
+ * @param configPath - The absolute path of the project's `elmera-intl.json`.
+ * @param locale - The locale the run names, as given; undefined for a run over every configured locale.
+ * @returns The config and the formats, or the problem that refuses the run.
+ */
+export const loadProject = /* @__PURE__ */ Effect.fnUntraced(function* (
+  configPath: string,
+  locale: string | undefined
+) {
+  const loaded = yield* readConfig(configPath);
+
+  if (loaded._tag === "ConfigInvalid") {
+    return { _tag: "Refused", problems: [loaded.problem] } satisfies LoadedProject;
+  }
+
+  const { config } = loaded;
+  const untranslatable = locale === undefined ? undefined : untranslatableLocale(config, locale);
+
+  if (untranslatable !== undefined) {
+    return { _tag: "Refused", problems: [untranslatable] } satisfies LoadedProject;
+  }
+
+  const formats = yield* ProjectFormats.use((loader) => loader.load(config));
+
+  return formats._tag === "ConfigInvalid"
+    ? ({ _tag: "Refused", problems: [formats.problem] } satisfies LoadedProject)
+    : ({ _tag: "Loaded", config, formats: formats.formats } satisfies LoadedProject);
+});
 
 /**
  * The problems with a parsed catalog's entries: an entry held twice (`extract` would keep only the last of them, and the
