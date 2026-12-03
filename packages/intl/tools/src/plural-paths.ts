@@ -348,6 +348,8 @@ function droppedCounts(
     )
   );
   const translation = uncounted(rendered, "translation");
+  // One arm repeated in several branches (a plural under each arm of a select) is reported once, at its first.
+  const reported = new Set<string>();
 
   return translationSelectors.flatMap((selector) => {
     if (selector.type !== 6 || exempt.has(selector.value)) {
@@ -359,16 +361,16 @@ function droppedCounts(
     return Object.keys(selector.options).flatMap((key): Array<DroppedCount> => {
       const [first, second] = [...(arms.get(key) ?? [])].toSorted((a, b) => a - b);
 
-      return first === undefined || second === undefined
-        ? []
-        : [
-            {
-              argument: selector.value,
-              type: selector.pluralType ?? "cardinal",
-              key,
-              witnesses: [first, second],
-            },
-          ];
+      const type = selector.pluralType ?? "cardinal";
+      const id = `${selector.value}\u0000${type}\u0000${key}`;
+
+      if (first === undefined || second === undefined || reported.has(id)) {
+        return [];
+      }
+
+      reported.add(id);
+
+      return [{ argument: selector.value, type, key, witnesses: [first, second] }];
     });
   });
 }

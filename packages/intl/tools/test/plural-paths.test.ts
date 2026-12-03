@@ -5,8 +5,8 @@ import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 import { judgeTranslation, sourceSlots } from "../src/catalog-check";
 
 // Unit under test: `judgeTranslation`'s `PluralCountDropped` and `ExactCaseDropped`, through the judge every command
-// calls. Oracle: the plan's cases, each outcome written by hand from CLDR's plural rules as the first block asserts Node
-// selects them, and from the runtime's dispatch (an exact `=N`, else the category's arm, else `other`).
+// calls. Oracle: each outcome written by hand from CLDR's plural rules, as the first block asserts Node selects them, and
+// from the runtime's dispatch (an exact `=N`, else the category's arm, else `other`).
 
 // Every category below that an outcome relies on, written out by hand from CLDR and asserted against the running Node
 // first: when this fails, CLDR moved, not the rules.
@@ -148,6 +148,21 @@ describe("PluralCountDropped", () => {
     ],
     ["{n, number} before the selector", GOALS, "de", "{n, number} {n, plural, one {Ziel} other {Ziele}}", []],
     ["{n, number} inside the arm", GOALS, "de", "{n, plural, one {# Ziel} other {{n, number} Ziele}}", []],
+    [
+      "{n, number} inside a tag",
+      "{n, plural, one {# goal} other {<b>#</b> goals}}",
+      "de",
+      "{n, plural, one {# Ziel} other {<b>{n, number}</b> Ziele}}",
+      [],
+    ],
+    // One arm repeated under each branch of a select, dropping the count in both, is one problem.
+    [
+      "the same arm dropping the count in two branches",
+      "{g, select, female {{n, plural, one {# goal} other {# goals}}} other {{n, plural, one {# goal} other {# goals}}}}",
+      "de",
+      "{g, select, female {{n, plural, one {# Ziel} other {Ziele}}} other {{n, plural, one {# Ziel} other {Ziele}}}}",
+      [dropped("{n, plural}", "other", 0, 2)],
+    ],
     [
       "{n, number} beside an enclosing select",
       "{g, select, female {{n, plural, one {# goal} other {# goals}}} other {{n, plural, one {# goal} other {# goals}}}}",
