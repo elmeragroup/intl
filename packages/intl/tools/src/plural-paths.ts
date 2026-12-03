@@ -96,8 +96,8 @@ export type PluralPaths =
   | { readonly _tag: "StoodDown"; readonly reason: "locale" | "paths" | "candidates" | "kinds" };
 
 // One side of the comparison: a message, the locale whose rules its plurals select by, and the categories asked of those
-// rules in this judgement (every argument of an entry asks for the same sample), keyed by type and value. Scoped to one
-// judgement: a memo kept across entries grew with every distinct offset in a catalog.
+// rules in this judgement for values outside the base sample (`sampleCategories` holds the sample's), keyed by type and
+// value. Scoped to one judgement: a memo kept across entries grew with every distinct offset in a catalog.
 type Side = {
   readonly ast: ReadonlyArray<Element>;
   readonly locale: string;
@@ -267,7 +267,14 @@ function dispatchClasses(
 
     if (value._tag === "Count" && sample.has(value.count)) {
       found.counts += 1;
-      found.smallest = [...found.smallest, value.count].toSorted((a, b) => a - b).slice(0, 2);
+      // The two smallest counts, ascending: each count is a candidate once.
+      const [first, second] = found.smallest;
+
+      if (first === undefined || value.count < first) {
+        found.smallest = first === undefined ? [value.count] : [value.count, first];
+      } else if (second === undefined || value.count < second) {
+        found.smallest = [first, value.count];
+      }
     }
   }
 
@@ -311,7 +318,34 @@ function armOf(selector: Selector, value: Value, side: Side): string {
 // One `Intl.PluralRules` per locale and type, a handful in a process.
 const RULES = new Map<string, Intl.PluralRules>();
 
+// The base sample's categories per locale and type, which every plural entry of a catalog asks for: bounded by the
+// sample (1003 values for each locale and type), where a memo of every value asked grows with each offset. A value
+// outside it (shifted by an offset, an `=N` key) goes through the judgement's own memo.
+const SAMPLE_CATEGORIES = new Map<string, ReadonlyMap<number, string>>();
+
+function sampleCategories(locale: string, type: PluralType): ReadonlyMap<number, string> {
+  const id = `${locale}\u0000${type}`;
+  const known = SAMPLE_CATEGORIES.get(id);
+
+  if (known !== undefined) {
+    return known;
+  }
+
+  const rules = RULES.get(id) ?? new Intl.PluralRules(locale, { type });
+  RULES.set(id, rules);
+  const table = new Map(BASE_SAMPLE.map((value) => [value, rules.select(value)] as const));
+  SAMPLE_CATEGORIES.set(id, table);
+
+  return table;
+}
+
 function categoryOf(side: Side, type: PluralType, value: number): string {
+  const sampled = sampleCategories(side.locale, type).get(value);
+
+  if (sampled !== undefined) {
+    return sampled;
+  }
+
   const id = `${type}\u0000${value}`;
   const known = side.categories.get(id);
 
