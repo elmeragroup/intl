@@ -300,6 +300,15 @@ describe("PluralCountDropped", () => {
       "{s, select, a {{n, plural, one {Kurz} other {# Dinge}}} other {{n, plural, offset:-1 one {Kurz} other {# Dinge}}}}",
       [],
     ],
+    // Only the count itself is no count when negative: where `target` is exactly -1 the runtime renders the inner plural,
+    // whose de `other` renders "Ziele" for 0 and 2, which the source shows as "0 goals" and "2 goals".
+    [
+      "a branch another argument's negative exact key selects",
+      "{target, plural, =-1 {{n, plural, one {# goal} other {# goals}}} other {Goals}}",
+      "de",
+      "{target, plural, =-1 {{n, plural, one {# Ziel} other {Ziele}}} other {Ziele}}",
+      [dropped("{n, plural}", "other", 0, 2)],
+    ],
     // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
     [
       "ja other for a source telling only 1 apart",

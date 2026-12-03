@@ -363,13 +363,11 @@ function droppedCounts(
   names: ReadonlyArray<string>,
   translationSelectors: ReadonlyArray<Selector>
 ): Array<DroppedCount> {
-  // A class of negative values alone reaches arms, yet no count renders there to compare.
-  const counted = rendered.filter(({ path }) =>
-    [...path.values()].every(({ value, counts }) => value._tag !== "Count" || value.count >= 0 || counts > 0)
-  );
+  // Another argument held at a negative value (`=-1`, or one a negative offset shifts below zero) is a value the runtime
+  // renders like any other; only the judged argument's own classes of no counts weigh nothing (`droppedIn`).
   const found = new Map<Selector, Map<string, readonly [number, number]>>();
   for (const argument of names) {
-    const held = Map.groupBy(counted, ({ path }) =>
+    const held = Map.groupBy(rendered, ({ path }) =>
       [...path]
         .filter(([other]) => other !== argument)
         .map(([, { id }]) => id)
