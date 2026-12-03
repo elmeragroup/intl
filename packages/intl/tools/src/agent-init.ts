@@ -6,7 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import { join } from "node:path";
 
 import { CatalogFiles, decodeUtf8, platformFailed, sameBytes } from "./catalog-files";
-import { refuseCommand } from "./command-run";
+import { dieOnUnclassifiedIo, refuseCommand } from "./command-run";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
 import { readConfig } from "./project-config-read";
@@ -233,35 +233,32 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
 // The file beside the config, planned and written (`attempt`). When it changed between the read and the write, it is
 // read and planned once more from its new text; a second change writes nothing and fails as a crash (exit 2), telling
 // the user to rerun: another writer kept saving it.
-const initReport = /* @__PURE__ */ Effect.fn("elmera-intl.init")(
-  function* (configPath: string) {
-    const loaded = yield* readConfig(configPath);
+const initReport = /* @__PURE__ */ Effect.fn("elmera-intl.init")(function* (configPath: string) {
+  const loaded = yield* readConfig(configPath);
 
-    if (loaded._tag === "ConfigInvalid") {
-      return { _tag: "Refused", problems: [loaded.problem] } satisfies InitReport;
-    }
+  if (loaded._tag === "ConfigInvalid") {
+    return { _tag: "Refused", problems: [loaded.problem] } satisfies InitReport;
+  }
 
-    const path = join(loaded.config.root, AGENTS_MD);
-    const first = yield* attempt(path);
+  const path = join(loaded.config.root, AGENTS_MD);
+  const first = yield* attempt(path);
 
-    if (first._tag === "Done") {
-      return first.report;
-    }
+  if (first._tag === "Done") {
+    return first.report;
+  }
 
-    const second = yield* attempt(path);
+  const second = yield* attempt(path);
 
-    if (second._tag === "Done") {
-      return second.report;
-    }
+  if (second._tag === "Done") {
+    return second.report;
+  }
 
-    return yield* Effect.die(
-      new Error(
-        `${path} changed while init --agent wrote it, on the retry too; nothing was written. Rerun \`elmera-intl init --agent\` once nothing else is saving it`
-      )
-    );
-  },
-  /* @__PURE__ */ Effect.catchTag("ProjectIoFailed", (failure) => Effect.die(failure.cause))
-);
+  return yield* Effect.die(
+    new Error(
+      `${path} changed while init --agent wrote it, on the retry too; nothing was written. Rerun \`elmera-intl init --agent\` once nothing else is saving it`
+    )
+  );
+}, dieOnUnclassifiedIo);
 
 /**
  * Run `init --agent` and report it: with `json` only the JSON document on stdout, otherwise one line naming the file
