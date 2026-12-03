@@ -12,6 +12,7 @@ import { isAbsolute, matchesGlob, relative, sep } from "node:path";
 
 import type { ProjectIoFailed } from "./catalog-files";
 import { ioEdge, platformFailed, readText } from "./catalog-files";
+import { isCatalogTemp } from "./catalog-write";
 import { extractMessages } from "./extract";
 import type { Problem } from "./problem";
 import type { ProjectConfig } from "./project-config";
@@ -220,7 +221,10 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
       // root-relative path, `/`-separated by that `Path`'s own separator only (on POSIX a backslash is part of a name).
       const absolute = paths.join(config.root, file);
 
+      // A catalog write's temporary file a crash left behind is no source, even where a glob matches it (`src/**`),
+      // as the watch takes it for none.
       if (
+        !isCatalogTemp(file) &&
         isProjectPath(config, paths.relative(config.root, absolute).split(paths.sep).join("/")) &&
         (yield* isFile(files, absolute).pipe(Effect.mapError(platformFailed("scan"))))
       ) {
