@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { symlinkSync, writeFileSync } from "node:fs";
 import { describe, expect } from "vitest";
 
 import { apply, cli, HELLO, it, PATCH_FIX, patchText, unknownProblem, utf8 } from "./apply-project";
@@ -207,6 +207,24 @@ describe("apply's patch input", () => {
       ok: false,
       problems: [{ code: "PatchInvalid", message, fix: PATCH_FIX }],
     });
+  });
+
+  // A patch path is read as the kernel resolves it: the link before a `..` is followed first. With
+  // `stage/current -> ../work/inner`, `stage/current/../patch.json` names `work/patch.json` (an nb fill), not
+  // `stage/patch.json` (a ja patch, whose fill ja's catalog would take). Oracle: the contract by hand: the nb fill is
+  // applied, and ja's catalog keeps its bytes.
+  it("reads a patch path through a link before its ..", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const ja = project.read("messages/ja.po");
+    project.write("work/inner/.keep", "");
+    project.write("work/patch.json", patchText("nb", { [HELLO]: "Hei {name}" }));
+    project.write("stage/patch.json", patchText("ja", { [HELLO]: "こんにちは {name}" }));
+    symlinkSync("../work/inner", project.path("stage/current"));
+    const run = await cli(project, ["apply", "stage/current/../patch.json", "--json"]);
+
+    expect(JSON.parse(run.stdout)).toMatchObject({ ok: true, applied: [HELLO] });
+    expect(project.read("messages/ja.po")).toBe(ja);
+    expect(project.read("messages/nb.po")).toContain('msgstr "Hei {name}"');
   });
 
   // A byte order mark before the JSON (as some Windows editors save) is dropped, from a file as from standard input.

@@ -19,7 +19,7 @@ import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { Buffer } from "node:buffer";
-import { basename, relative, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import process from "node:process";
 
 import type { PatchRead, PatchSource } from "./apply";
@@ -395,16 +395,22 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
   )
 );
 
-// The patch's text: a file through the file system, resolved in the working directory, or standard input through
+// The patch's text: a file through the file system, in the working directory as the kernel resolves it (`patchPath`),
+// or standard input through
 // `Stdio` (the executable's, or a test's), its bytes decoded as UTF-8 as a whole, strictly (`decodeUtf8`), so a
 // character split across chunks stays one and a byte that is not UTF-8 refuses the patch instead of becoming U+FFFD.
 // A byte order mark before the JSON is dropped, wherever the patch came from. A read that fails is the patch's problem
 // (`PatchInvalid`), worded as Node's synchronous read words it.
+// A patch path as a shell's command resolves it: an absolute one as written, a relative one under the working
+// directory, with nothing normalised. `resolve` would collapse a `..` before the kernel follows the link before it:
+// `stage/current/../patch.json`, with `stage/current -> ../work/inner`, is `work/patch.json`, not `stage/patch.json`.
+const patchPath = (cwd: string, path: string) => (isAbsolute(path) ? path : `${cwd}${sep}${path}`);
+
 const readPatch = /* @__PURE__ */ Effect.fnUntraced(function* (source: PatchSource, cwd: string) {
   const file = source._tag === "File" ? source.path : undefined;
   const read: Effect.Effect<Uint8Array, PlatformError.PlatformError, FileSystem.FileSystem | Stdio.Stdio> =
     source._tag === "File"
-      ? FileSystem.FileSystem.use((files) => files.readFile(resolve(cwd, source.path)))
+      ? FileSystem.FileSystem.use((files) => files.readFile(patchPath(cwd, source.path)))
       : Stdio.Stdio.use((stdio) => Stream.runCollect(stdio.stdin)).pipe(
           Effect.map((chunks) => Buffer.concat(chunks))
         );
