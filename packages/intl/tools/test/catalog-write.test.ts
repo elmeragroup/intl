@@ -1,8 +1,10 @@
 import { describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -19,7 +21,11 @@ import { test } from "vitest";
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
 import type { CatalogWriteOps } from "../src/catalog-write";
 import { isCatalogTemp, NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
+import { oneShot } from "../src/command-run";
+import { projectServices } from "../src/project-services";
+import { Reporter } from "../src/reporter";
 import type { WatchMode } from "../src/watch";
+import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 import { component, deliveredEvents, it, startWatch } from "./watch-project";
 
@@ -127,8 +133,9 @@ describe("writeCatalogFile on a failure up to its rename", () => {
 // Unit under test: `writeCatalogFile` with Node's operations in a real directory. Oracle: the contract by hand, per
 // case: the text lands; a link stays the link the test made, its target (made by the write when absent) holding the
 // text; a mode the test set stays; a new file gets the mode `writeFileSync` gives a file beside it; a 0444 catalog is
-// refused with EACCES, as `writeFileSync` refuses it, its bytes kept; the temporary file is `.<name>.<pid>.<8 hex
-// digits>.tmp` beside the target, and none is left.
+// refused with EACCES, as `writeFileSync` refuses it, its bytes kept; the temporary file is `.elmera-intl.<pid>.<8 hex
+// digits>.tmp` beside the target, 0600 from its creation, and none is left; a catalog name near the file system's
+// 255-byte limit still writes.
 describe("writeCatalogFile on Node's files", () => {
   withProject("creates a fresh catalog with the default mode", ({ project }) => {
     mkdirSync(project.path("messages"));
@@ -141,7 +148,7 @@ describe("writeCatalogFile on Node's files", () => {
       catalog: project.read("messages/nb.po"),
       mode: statSync(project.path("messages/nb.po")).mode,
       files: readdirSync(project.path("messages")).toSorted(),
-      temp: new RegExp(`^\\.nb\\.po\\.${pid}\\.[0-9a-f]{8}\\.tmp$`, "u").test(basename(temps[0] ?? "")),
+      temp: new RegExp(`^\\.elmera-intl\\.${pid}\\.[0-9a-f]{8}\\.tmp$`, "u").test(basename(temps[0] ?? "")),
       beside: temps.map((temp) => dirname(temp)),
     }).toEqual({
       catalog: NEW,
@@ -202,6 +209,41 @@ describe("writeCatalogFile on Node's files", () => {
     }).toEqual({ catalog: NEW, mode: 0o640 });
   });
 
+  withProject("keeps a catalog's 0600 mode, its temporary file 0600 from its open", ({ project }) => {
+    project.write("messages/nb.po", OLD);
+    chmodSync(project.path("messages/nb.po"), 0o600);
+    const opened: Array<number> = [];
+    const ops: CatalogWriteOps = {
+      ...NODE_CATALOG_WRITE_OPS,
+      open: (path, mode) => {
+        const fd = NODE_CATALOG_WRITE_OPS.open(path, mode);
+        opened.push(statSync(path).mode & 0o777);
+
+        return fd;
+      },
+    };
+
+    writeCatalogFile(ops, project.path("messages/nb.po"), NEW);
+
+    expect({
+      catalog: project.read("messages/nb.po"),
+      mode: statSync(project.path("messages/nb.po")).mode & 0o777,
+      opened,
+    }).toEqual({ catalog: NEW, mode: 0o600, opened: [0o600] });
+  });
+
+  withProject("writes a catalog whose name is 244 bytes", ({ project }) => {
+    const name = `messages/${"n".repeat(241)}.po`;
+    mkdirSync(project.path("messages"));
+
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path(name), NEW);
+
+    expect({ catalog: project.read(name), files: readdirSync(project.path("messages")).length }).toEqual({
+      catalog: NEW,
+      files: 1,
+    });
+  });
+
   withProject("refuses a 0444 catalog with EACCES, as writeFileSync does", ({ project }) => {
     project.write("messages/nb.po", OLD);
     chmodSync(project.path("messages/nb.po"), 0o444);
@@ -216,15 +258,103 @@ describe("writeCatalogFile on Node's files", () => {
   });
 });
 
-// Unit under test: `isCatalogTemp`. Oracle: the writer's name format, written out by hand: `.<name>.<pid>.<8 hex
-// digits>.tmp`, and nothing else (a catalog, a source, a dotfile ending `.tmp` without the pid and random part).
+// Unit under test: `writeCatalogFile` with Node's operations on a path the kernel resolves to no file. Oracle: the error
+// Node's own `writeFileSync` throws on each path (ENOTDIR, ELOOP, ENOENT), written by hand, and every file the test made
+// byte for byte as it made it: no file opened, created or truncated (the code before replaced nb's catalog through
+// `sv.po -> nb.po/`, and opened the path with a truncating write when it named nothing).
+describe("writeCatalogFile on a path with no target", () => {
+  // Every entry under `messages`, each file's bytes or each link's text.
+  const entries = (project: Project) =>
+    Object.fromEntries(
+      readdirSync(project.path("messages"))
+        .toSorted()
+        .map((name) => {
+          const path = project.path(`messages/${name}`);
+
+          return [
+            name,
+            lstatSync(path).isSymbolicLink() ? `-> ${readlinkSync(path)}` : readFileSync(path, "utf8"),
+          ];
+        })
+    );
+
+  withProject.for<{
+    readonly case: string;
+    readonly path: string;
+    readonly setup: (project: Project) => void;
+    readonly code: string;
+    readonly after: Record<string, string>;
+  }>([
+    {
+      case: "a link through a file (nb.po/)",
+      path: "messages/sv.po",
+      setup: (project) => {
+        project.write("messages/nb.po", OLD);
+        symlinkSync("nb.po/", project.path("messages/sv.po"));
+      },
+      code: "ENOTDIR",
+      after: { "nb.po": OLD, "sv.po": "-> nb.po/" },
+    },
+    {
+      case: "a dangling link naming a directory",
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("nb.po/", project.path("messages/sv.po"));
+      },
+      code: "ENOENT",
+      after: { "sv.po": "-> nb.po/" },
+    },
+    {
+      // Past both macOS's limit (32) and Linux's (40).
+      case: "a chain of 41 links to a catalog",
+      path: "messages/c41.po",
+      setup: (project) => {
+        project.write("messages/c0.po", OLD);
+        for (let link = 1; link <= 41; link += 1) {
+          symlinkSync(`c${link - 1}.po`, project.path(`messages/c${link}.po`));
+        }
+      },
+      code: "ELOOP",
+      after: {
+        ...Object.fromEntries(Array.from({ length: 41 }, (_, at) => [`c${at + 1}.po`, `-> c${at}.po`])),
+        "c0.po": OLD,
+      },
+    },
+    {
+      case: "a link with a `..` after a missing directory",
+      path: "messages/sv.po",
+      setup: (project) => {
+        project.write("messages/nb.po", OLD);
+        symlinkSync("da/../nb.po", project.path("messages/sv.po"));
+      },
+      code: "ENOENT",
+      after: { "nb.po": OLD, "sv.po": "-> da/../nb.po" },
+    },
+  ])(
+    "fails on $case as writeFileSync does, touching no file",
+    ({ path, setup, code, after }, { project }) => {
+      setup(project);
+
+      expect(() => writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path(path), NEW)).toThrow(
+        expect.objectContaining({ code })
+      );
+      expect(entries(project)).toEqual(after);
+    }
+  );
+});
+
+// Unit under test: `isCatalogTemp`. Oracle: the writer's name format, written out by hand:
+// `.elmera-intl.<pid>.<8 hex digits>.tmp`, and nothing else (a catalog, a source, the catalog-named form, a dotfile
+// ending `.tmp` without the pid and random part).
 describe("isCatalogTemp", () => {
   test.for([
-    { path: "/app/src/messages/.nb.po.4242.0a1b2c3d.tmp", temp: true },
+    { path: "/app/src/messages/.elmera-intl.4242.0a1b2c3d.tmp", temp: true },
     { path: "/app/src/messages/nb.po", temp: false },
     { path: "/app/src/page.tsx", temp: false },
-    { path: "/app/src/.nb.po.tmp", temp: false },
-    { path: "/app/src/.nb.po.4242.tmp", temp: false },
+    { path: "/app/src/messages/.nb.po.4242.0a1b2c3d.tmp", temp: false },
+    { path: "/app/src/.elmera-intl.tmp", temp: false },
+    { path: "/app/src/.elmera-intl.4242.tmp", temp: false },
   ])("$path is a temporary file: $temp", ({ path, temp }) => {
     expect(isCatalogTemp(path)).toBe(temp);
   });
@@ -274,6 +404,47 @@ describe("extract --watch on a catalog under an include root", () => {
         temp: project.path("src/messages"),
         ready: true,
       });
+    })
+  );
+});
+
+// Unit under test: one-shot `extract` in process on Node's files, with an orphan temporary file (a crashed write's)
+// under an include glob that matches it. Oracle: the contract by hand: the temporary file is no source, so `extract`
+// succeeds with two messages (the seeded source's and `Ready`) and writes the catalog (the code before parsed it as a source).
+describe("extract beside an orphan temporary file", () => {
+  const ORPHAN_CONFIG = `{ "include": ["src/**/{*.tsx,.*.tmp}"], "catalogs": "src/messages/{locale}.po", "locales": ["nb"] }`;
+
+  it.effect("takes the orphan for no source", ({ project }) =>
+    Effect.gen(function* () {
+      project.write("elmera-intl.json", ORPHAN_CONFIG);
+      project.write("src/ready.tsx", component("Ready"));
+      project.write("src/messages/.elmera-intl.4242.0a1b2c3d.tmp", OLD);
+      let output = "";
+      const exit = yield* oneShot("extract", {
+        configPath: project.path("elmera-intl.json"),
+        crash: "reject",
+      }).pipe(
+        Effect.provide([
+          Reporter.layer({
+            stdout: (text) => {
+              output += text;
+            },
+            stderr: (text) => {
+              output += text;
+            },
+          }),
+          projectServices(CatalogFiles.layer()),
+        ]),
+        Effect.exit
+      );
+
+      expect({
+        exit,
+        output,
+        ready:
+          existsSync(project.path("src/messages/nb.po")) &&
+          project.read("src/messages/nb.po").includes(`msgid "Ready"`),
+      }).toEqual({ exit: Exit.succeed("ok"), output: "2 messages; wrote 1 file(s)\n", ready: true });
     })
   );
 });

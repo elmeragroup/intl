@@ -17,18 +17,19 @@ import {
 import { basename, dirname, sep } from "node:path";
 import { pid } from "node:process";
 
+import type { CatalogTarget } from "./project-catalogs";
 import { catalogTarget } from "./project-catalogs";
 
 /** The synchronous operations a catalog write runs, Node's own unless a test fails one of them. */
 export type CatalogWriteOps = {
-  /** The file a write to the path lands on (`catalogTarget`); undefined when it names none. */
-  readonly target: (path: string) => string | undefined;
+  /** The file a write to the path lands on (`catalogTarget`), or the kernel's error when it names none. */
+  readonly target: (path: string) => CatalogTarget;
   /** An existing file's mode; undefined when it does not exist. */
   readonly stat: (path: string) => { readonly mode: number } | undefined;
   /** Throws, as `accessSync` does, when the file cannot be written. */
   readonly access: (path: string) => void;
-  /** Opens a file for writing with Node's flags (`"wx"`, `"w"`), as `openSync`. */
-  readonly open: (path: string, flags: "w" | "wx") => number;
+  /** Creates a file that must not exist (`"wx"`) with a mode, less the process's umask, as `openSync`. */
+  readonly open: (path: string, mode: number) => number;
   /** Sets an open file's mode, as `fchmodSync`. */
   readonly chmod: (fd: number, mode: number) => void;
   /** Writes all of the text to an open file, as `writeFileSync` on a descriptor. */
@@ -52,7 +53,7 @@ export const NODE_CATALOG_WRITE_OPS: CatalogWriteOps = {
   access: (path) => {
     accessSync(path, constants.W_OK);
   },
-  open: (path, flags) => openSync(path, flags),
+  open: (path, mode) => openSync(path, "wx", mode),
   chmod: (fd, mode) => {
     fchmodSync(fd, mode);
   },
@@ -74,12 +75,14 @@ export const NODE_CATALOG_WRITE_OPS: CatalogWriteOps = {
   tag: () => `${pid}.${randomBytes(4).toString("hex")}`,
 };
 
-// `.<name>.<pid>.<random>.tmp`: hidden, and outside every include glob, since no source ends in `.tmp`.
-const TEMP_NAME = /^\..+\.\d+\.[\da-f]{8}\.tmp$/u;
+// `.elmera-intl.<pid>.<random>.tmp`: hidden, and of a bounded length whatever the catalog's name, so a catalog whose
+// name is near the file system's limit still has room for its temporary file beside it.
+const TEMP_NAME = /^\.elmera-intl\.\d+\.[\da-f]{8}\.tmp$/u;
 
 /**
- * Whether a path is a catalog write's temporary file (`.<name>.<pid>.<random>.tmp`), which a watch takes for no change:
- * each write's file appears and is renamed away within the write.
+ * Whether a path is a catalog write's temporary file (`.elmera-intl.<pid>.<random>.tmp`), which a watch takes for no
+ * change and the source scan skips: each write's file appears and is renamed away within the write, and one a crash
+ * left behind is no source, even under an include glob that matches it (`src/**`).
  *
  * @param path - A path.
  * @returns Whether its last component is such a name.
@@ -89,12 +92,16 @@ export function isCatalogTemp(path: string): boolean {
 }
 
 /**
- * Write a catalog's whole text, its directory already made. The bytes go to `.<name>.<pid>.<random>.tmp` beside the
- * target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), with the
- * existing target's mode (a new file gets the default one), flushed, then renamed onto the target: the rename is the
- * commit point, so the target holds the old bytes or the new ones. An existing target the user cannot write fails with
- * `EACCES` before any file is made, as `writeFileSync` did: a 0444 catalog is never silently replaced. A failure up to
- * and at the rename removes the temporary file; a crash can leave one, hidden and outside every include glob. The
+ * Write a catalog's whole text, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
+ * the target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), so the
+ * target's directory must be writable. For an existing target it is created 0600, so no other user can open it while
+ * it holds the bytes, then given the target's mode; a new catalog gets the default mode (`0o666` less the umask). ACLs,
+ * extended attributes and ownership are not carried over. It is flushed, then renamed onto the target:
+ * the rename is the commit point, so the target holds the old bytes or the new ones. A path with no target (the kernel
+ * refuses it: a loop, a link through a file; or a `..` after a missing directory) fails with the kernel's error,
+ * opening and creating nothing. An existing target the user cannot write fails with `EACCES` before any file is made,
+ * as `writeFileSync` did: a 0444 catalog is never silently replaced. A failure up to and at the rename removes the
+ * temporary file; a crash can leave one, hidden, which the watch and the source scan skip (`isCatalogTemp`). The
  * directory is not flushed after the rename: the goal is that no process leaves a partial catalog, not durability
  * across power loss (catalogs live in version control), and a failure after the rename would report a write whose new
  * bytes are already visible.
@@ -108,29 +115,27 @@ export function isCatalogTemp(path: string): boolean {
  * @throws What the failed operation threw, as Node's synchronous call throws it: the write is a `ProjectIoFailed`.
  */
 export function writeCatalogFile(ops: CatalogWriteOps, path: string, text: string): void {
-  const target = ops.target(path);
+  const resolved = ops.target(path);
 
-  if (target === undefined) {
-    // No file to land on (a link loop, a `..` after a missing directory): Node's own write fails on the path as it
-    // always did (ELOOP, ENOENT), creating nothing.
-    const fd = ops.open(path, "w");
-    try {
-      ops.write(fd, text);
-    } finally {
-      ops.close(fd);
-    }
-
-    return;
+  if (resolved._tag === "NoTarget") {
+    // No file to land on: fail as Node's own write fails on the path, opening nothing (a truncating open of the path
+    // would reach the very file the kernel refused to resolve to, `nb.po` through `sv.po -> nb.po/`).
+    throw resolved.error;
   }
 
+  const target = resolved.path;
   const existing = ops.stat(target);
 
   if (existing !== undefined) {
     ops.access(target);
   }
 
-  const temp = `${dirname(target)}${sep}.${basename(target)}.${ops.tag()}.tmp`;
-  const fd = ops.open(temp, "wx");
+  const temp = `${dirname(target)}${sep}.elmera-intl.${ops.tag()}.tmp`;
+  // A new catalog's temporary file is created as `writeFileSync` creates a file (`0o666` less the umask, which only the
+  // kernel reads safely: `process.umask()` writes it to read it), so it is no more readable than the catalog will be.
+  // An existing catalog's is created 0600 and given the catalog's mode once open: no other user reads a 0600
+  // catalog's bytes from it in between.
+  const fd = ops.open(temp, existing === undefined ? 0o666 : 0o600);
   let open = true;
   try {
     if (existing !== undefined) {
@@ -149,7 +154,7 @@ export function writeCatalogFile(ops: CatalogWriteOps, path: string, text: strin
 }
 
 // A failed write's temporary file, closed when still open and removed. Its own failures are dropped: the write's is
-// the one to report, and a file left behind is hidden and outside every include glob.
+// the one to report, and a file left behind is hidden, and skipped by the watch and the source scan.
 function discard(ops: CatalogWriteOps, temp: string, fd: number | undefined): void {
   try {
     if (fd !== undefined) {
