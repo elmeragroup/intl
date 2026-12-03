@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { env, execPath } from "node:process";
 import { describe, expect, test } from "vitest";
 
 import { resolveFormats } from "@elmeragroup/intl/internal/icu";
@@ -5,7 +7,7 @@ import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 import { judgeTranslation, sourceSlots } from "../src/catalog-check";
 import { parseIcu } from "../src/icu-parse";
 import type { PluralType } from "../src/plural-categories";
-import { ownsPluralRules, pluralCategories, unselectedArms } from "../src/plural-categories";
+import { pluralCategories, unselectedArms } from "../src/plural-categories";
 
 // Oracle: CLDR's plural rules chart (unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html), written
 // out by hand: the categories each locale selects, cardinal and ordinal. `PluralCategoryUnreachable` fails an arm keyed
@@ -53,17 +55,26 @@ describe("plural categories", () => {
     ]);
   });
 
-  // The guard's two conditions, as the pure function they are, since a test cannot set the host's default locale. Oracle:
-  // what Node 24 answers, written down by hand. Under `LC_ALL=oc_FR.UTF-8`, `new Intl.PluralRules("oc")` resolves to
-  // `oc-FR`, the same language, yet `supportedLocalesOf(["oc"])` is empty: Node has no `oc` rules. `iw` canonicalizes to
-  // `he`, resolves to `he` and is supported as `he`.
-  test.for([
-    ["oc under an oc_FR host", "oc", "oc-FR", [], false],
-    ["oc under an en_US host", "oc", "en-US", [], false],
-    ["iw, Hebrew", "he", "he", ["he"], true],
-    ["pt", "pt", "pt", ["pt"], true],
-  ] as const)("owns its rules: %s", ([, canonical, resolved, supported, owns]) => {
-    expect(ownsPluralRules(canonical, resolved, supported)).toBe(owns);
+  // The host's default locale is the process's: a child Node under `LC_ALL=oc_FR.UTF-8` reads the rule's source. There
+  // `new Intl.PluralRules("oc")` resolves to `oc-FR`, the language asked for, yet Node has no `oc` rules (the child
+  // prints the resolved locale first, so a host that ignores `LC_ALL` fails here rather than passing unseen). Oracle:
+  // what Node answers, written down by hand; `iw` still applies as Hebrew (CLDR: one, two, other).
+  test("stands down for oc under a host whose default locale is oc_FR", () => {
+    const script = [
+      `const { pluralCategories } = await import(${JSON.stringify(import.meta.resolve("../src/plural-categories.ts"))});`,
+      `console.log(JSON.stringify([`,
+      `  new Intl.PluralRules("oc").resolvedOptions().locale,`,
+      `  pluralCategories("oc", "cardinal") ?? null,`,
+      `  pluralCategories("iw", "cardinal")?.toSorted(),`,
+      `]));`,
+    ].join("\n");
+    const child = spawnSync(execPath, ["--input-type=module", "--eval", script], {
+      encoding: "utf8",
+      env: { ...env, LANG: "oc_FR.UTF-8", LC_ALL: "oc_FR.UTF-8" },
+      timeout: 30_000,
+    });
+
+    expect([child.stderr, JSON.parse(child.stdout)]).toEqual(["", ["oc-FR", null, ["one", "other", "two"]]]);
   });
 });
 
