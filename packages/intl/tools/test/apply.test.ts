@@ -1,183 +1,36 @@
-import * as Cause from "effect/Cause";
-import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
-import * as Stdio from "effect/Stdio";
-import * as Stream from "effect/Stream";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execPath } from "node:process";
 import { fileURLToPath } from "node:url";
-import { describe, expect, test } from "vitest";
+import { describe, expect } from "vitest";
 
 import type { CatalogFileSystem } from "../src/catalog-files";
-import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
+import { NODE_CATALOG_FILES } from "../src/catalog-files";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
-import { cliProgram, exitCodeOf } from "../src/cli-run";
-import { projectServices } from "../src/project-services";
-import { Reporter } from "../src/reporter";
-import { CatalogSync } from "../src/watch";
-import { FileEvents } from "../src/watch-trees";
+import {
+  apply,
+  BASIS_HELLO_EMPTY,
+  BASIS_ORDRE,
+  BASIS_ORDRE_ID,
+  cli,
+  CONFIG,
+  COUNT,
+  HEADER,
+  HELLO,
+  it,
+  nbCatalog,
+  OK,
+  ORDER,
+  page,
+  patchOf,
+  patchText,
+  PLURAL,
+  translate,
+  unknownProblem,
+  utf8,
+} from "./apply-project";
 import type { Project } from "./project-fixture";
-import { openProject } from "./project-fixture";
-
-// One source file declaring four messages. `ja` selects only the `other` plural category, so an English `one` arm is
-// a category it never selects.
-const CONFIG = { include: ["src/**/*.tsx"], catalogs: "messages/{locale}.po", locales: ["nb", "ja", "en"] };
-const PLURAL = "{n, plural, one {# item} other {# items}}";
-const page = (hello: string) => `import { useT } from "@elmeragroup/intl/react";
-export function Page({ name, n }: { name: string; n: number }) {
-  const t = useT();
-  return [t(${JSON.stringify(hello)}, { name }), t("Order {id}", { id: "1" }), t("OK"), t(${JSON.stringify(PLURAL)}, { n })];
-}
-`;
-
-// Wire keys, as the runtime's `hashKey(keyOf(source))` gives them (`Order {id}`'s as cli.test.ts pins it), written
-// down once.
-const HELLO = "iyu33mo";
-const ORDER = "0yj642b";
-const OK = "ual5uhc";
-const COUNT = "935497j";
-// Bases, each sha256 of `[context, msgid, msgstr, [flags]]` as JSON, base64url, first 8 characters, computed apart from
-// the code under test (`node -e` over node:crypto): `[null,"Order {id}","Ordre",[]]` (the one the to-do list's tests
-// pin), `[null,"Order {id}","Ordre {id}",[]]` and `[null,"Hello {name}","",[]]`.
-const BASIS_ORDRE = "Nv6Nt5Ig";
-const BASIS_ORDRE_ID = "pcw3ot2N";
-const BASIS_HELLO_EMPTY = "kSf7InA7";
-
-const HEADER = (locale: string) => `msgid ""
-msgstr ""
-"Content-Type: text/plain; charset=utf-8\\n"
-"Content-Transfer-Encoding: 8bit\\n"
-"Language: ${locale}\\n"
-"X-Elmera-Serializer: 1\\n"
-`;
-
-// Each test owns its project (see `Project`).
-const it = test.extend("project", ({ task }, { onCleanup }) => {
-  const { project, close } = openProject("elmera-intl-apply-", task.timeout);
-  onCleanup(close);
-  project.write("elmera-intl.json", JSON.stringify(CONFIG));
-  project.write("src/page.tsx", page("Hello {name}"));
-
-  return project;
-});
-
-type CliRun = { readonly code: number; readonly stdout: string; readonly stderr: string };
-
-/** What a run reads on standard input: its chunks of bytes, and the catalog writes it runs, when a test holds them. */
-type RunOptions = {
-  readonly stdin?: ReadonlyArray<Uint8Array>;
-  readonly files?: CatalogFileSystem;
-};
-
-// `cliProgram` in-process, its exit read as the executable reads it, standard input the given chunks; a crash
-// rejects with the thrown Error.
-async function cli(project: Project, args: ReadonlyArray<string>, options: RunOptions = {}): Promise<CliRun> {
-  let stdout = "";
-  let stderr = "";
-  const io = Reporter.layer({
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-  });
-  // @effect-diagnostics-next-line unstableApiUsage:off -- the executable reads standard input through Stdio, so a test stands its own in through Stdio's test layer
-  const stdio = Stdio.layerTest({ stdin: Stream.fromIterable(options.stdin ?? []) });
-  const exit = await project.within(
-    Effect.runPromiseExit(
-      cliProgram(args, { cwd: project.root }).pipe(
-        Effect.provide([
-          stdio,
-          io,
-          Layer.provideMerge(CatalogSync.layer(), projectServices(CatalogFiles.layer(options.files))),
-          FileEvents.layer(),
-        ])
-      )
-    ),
-    `elmera-intl ${args.join(" ")}`
-  );
-
-  if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
-    throw Cause.squash(exit.cause);
-  }
-
-  return { code: exitCodeOf(exit), stdout, stderr };
-}
-
-const utf8 = (text: string) => new TextEncoder().encode(text);
-
-// `apply --json` of a patch piped in whole: the exit code and the parsed document; nothing on stderr.
-async function apply(
-  project: Project,
-  patch: string,
-  options: Omit<RunOptions, "stdin"> = {}
-): Promise<{ code: number; document: unknown }> {
-  const { code, stdout, stderr } = await cli(project, ["apply", "--json"], {
-    ...options,
-    stdin: [utf8(patch)],
-  });
-  expect(stderr).toBe("");
-
-  return { code, document: JSON.parse(stdout) };
-}
-
-/** A patch value as JSON writes it: a fill, a repair, or an intentional identical. */
-type PatchJson =
-  | string
-  | { readonly text: string; readonly basis: string }
-  | { readonly same: true; readonly basis?: string };
-
-const patchOf = (locale: string, translations: Readonly<Record<string, PatchJson>>) => ({
-  schemaVersion: 1,
-  locale,
-  translations,
-});
-
-// A patch's text, as an agent writes it.
-const patchText = (locale: string, translations: Readonly<Record<string, PatchJson>>) =>
-  JSON.stringify(patchOf(locale, translations));
-
-// Sets the msgstr of the entry whose msgid line is `msgid` in the locale's catalog, as a translator would.
-function translate(project: Project, locale: string, msgid: string, msgstr: string, from = ""): void {
-  const path = `messages/${locale}.po`;
-  const before = `msgid ${JSON.stringify(msgid)}\nmsgstr ${JSON.stringify(from)}`;
-  const po = project.read(path);
-  expect(po).toContain(before);
-  project.write(path, po.replace(before, `msgid ${JSON.stringify(msgid)}\nmsgstr ${JSON.stringify(msgstr)}`));
-}
-
-// nb's catalog as extract writes it (entries sorted by msgid, in code-point order), with these msgstrs and flags.
-const nbCatalog = (msgstr: {
-  readonly hello: string;
-  readonly ok: string;
-  readonly okFlags?: string;
-  readonly order: string;
-  readonly count: string;
-}) => `${HEADER("nb")}
-#: src/page.tsx
-msgid "Hello {name}"
-msgstr ${JSON.stringify(msgstr.hello)}
-
-#: src/page.tsx
-${msgstr.okFlags === undefined ? "" : `#, ${msgstr.okFlags}\n`}msgid "OK"
-msgstr ${JSON.stringify(msgstr.ok)}
-
-#: src/page.tsx
-msgid "Order {id}"
-msgstr ${JSON.stringify(msgstr.order)}
-
-#: src/page.tsx
-msgid ${JSON.stringify(PLURAL)}
-msgstr ${JSON.stringify(msgstr.count)}
-`;
-
-// The fix every PatchInvalid names, written out by hand.
-const PATCH_FIX =
-  'write the patch as { "schemaVersion": 1, "locale": "nb", "translations": { "<wire key>": "<text>" | { "text": "<text>", "basis": "<basis>" } | { "same": true } } }; `elmera-intl explain agents` describes it';
 
 // The PlaceholderMismatch the plural with a renamed argument fails, as `check` words it.
 const RENAMED_PLURAL = "{n, plural, one {# ting til {navn}} other {# ting til {navn}}}";
@@ -190,13 +43,6 @@ const renamedProblem = {
   key: PLURAL,
   wire: COUNT,
 };
-const unknownProblem = (wire: string) => ({
-  code: "EntryUnknown",
-  message: `no entry in messages/nb.po has wire key ${wire}`,
-  fix: "rerun `elmera-intl todo --locale nb --json`, and name each entry by a wire key it lists",
-  file: "messages/nb.po",
-  locale: "nb",
-});
 const MIXED = patchOf("nb", {
   [HELLO]: "Hei på deg, {name}",
   [ORDER]: { text: "Ordre {id}", basis: BASIS_ORDRE },
@@ -826,192 +672,6 @@ export function Order() {
 }
 `,
       stderr: "",
-    });
-  });
-
-  // A refusal is the envelope alone, as the to-do list's is: nothing was judged.
-  it("refuses a patch of the wrong shape with the envelope alone", async ({ project }) => {
-    expect((await cli(project, ["extract"])).code).toBe(0);
-    const run = await cli(project, ["apply", "--json"], { stdin: [utf8("[]")] });
-
-    expect(run).toStrictEqual({
-      code: 1,
-      stdout: `{
-  "schemaVersion": 1,
-  "ok": false,
-  "problems": [
-    {
-      "code": "PatchInvalid",
-      "message": "the patch does not parse: Expected object",
-      "fix": "write the patch as { \\"schemaVersion\\": 1, \\"locale\\": \\"nb\\", \\"translations\\": { \\"<wire key>\\": \\"<text>\\" | { \\"text\\": \\"<text>\\", \\"basis\\": \\"<basis>\\" } | { \\"same\\": true } } }; \`elmera-intl explain agents\` describes it"
-    }
-  ]
-}
-`,
-      stderr: "",
-    });
-  });
-
-  // Every way a patch is malformed, each a PatchInvalid refusal (the envelope alone) naming what is wrong.
-  it.for([
-    ["not JSON", "{", '"message": "the patch does not parse: Expected a valid JSON string"'],
-    // JSON.parse keeps the last of two members with one name: read so, this patch would write the ja catalog.
-    [
-      "the locale named twice",
-      `{"schemaVersion":1,"locale":"nb","locale":"ja","translations":{"${HELLO}":"Hei {name}"}}`,
-      '"message": "the patch names the member \\"locale\\" twice"',
-    ],
-    [
-      "a wire key named twice",
-      `{"schemaVersion":1,"locale":"nb","translations":{"${HELLO}":"Hei {name}","${HELLO}":"Hallo {name}"}}`,
-      `"message": "the patch names the member \\"${HELLO}\\" twice at [\\"translations\\"]"`,
-    ],
-    [
-      "an unknown field",
-      '{"schemaVersion":1,"locale":"nb","translations":{},"extra":1}',
-      '"message": "the patch does not parse: Expected no excess property at [\\"extra\\"]"',
-    ],
-    [
-      "no schemaVersion",
-      '{"locale":"nb","translations":{}}',
-      '"message": "the patch does not parse: Missing key at [\\"schemaVersion\\"]"',
-    ],
-    [
-      "an empty locale",
-      '{"schemaVersion":1,"locale":"","translations":{}}',
-      '"message": "the patch does not parse: Expected a value with a length of at least 1 at [\\"locale\\"]"',
-    ],
-    [
-      "no translations",
-      '{"schemaVersion":1,"locale":"nb"}',
-      '"message": "the patch does not parse: Missing key at [\\"translations\\"]"',
-    ],
-    [
-      "a text without its basis",
-      `{"schemaVersion":1,"locale":"nb","translations":{"${HELLO}":{"text":"Hei {name}"}}}`,
-      `"message": "the patch does not parse: Missing key at [\\"translations\\"][\\"${HELLO}\\"][\\"basis\\"]"`,
-    ],
-    // A Schema union reports the last form it tried: the wording is effect's, the path names the value.
-    [
-      "same that is not true",
-      `{"schemaVersion":1,"locale":"nb","translations":{"${HELLO}":{"same":false}}}`,
-      `at [\\"translations\\"][\\"${HELLO}\\"][\\"same\\"]"`,
-    ],
-  ] as const)("refuses a patch with %s", async ([, text, message], { project }) => {
-    expect((await cli(project, ["extract"])).code).toBe(0);
-    const before = project.read("messages/nb.po");
-    const { code, stdout } = await cli(project, ["apply", "--json"], { stdin: [utf8(text)] });
-
-    expect(code).toBe(1);
-    expect(JSON.parse(stdout)).toMatchObject({
-      schemaVersion: 1,
-      ok: false,
-      problems: [{ code: "PatchInvalid" }],
-    });
-    expect(stdout.match(/^ {2}"\w+"/gmu)).toEqual(['  "schemaVersion"', '  "ok"', '  "problems"']);
-    expect(stdout).toContain(message);
-    expect(project.read("messages/nb.po")).toBe(before);
-  });
-
-  // Results follow the patch's text: an all-digit wire key after another stays after it (an object's own keys would put
-  // it first).
-  it("reports entries in the patch's textual order, all-digit wire keys included", async ({ project }) => {
-    expect((await cli(project, ["extract"])).code).toBe(0);
-
-    expect(
-      await apply(project, '{"schemaVersion":1,"locale":"nb","translations":{"zzzzzzz":"a","1234567":"b"}}')
-    ).toStrictEqual({
-      code: 1,
-      document: {
-        schemaVersion: 1,
-        ok: false,
-        problems: [],
-        applied: [],
-        unchanged: [],
-        rejected: [
-          { wire: "zzzzzzz", problems: [unknownProblem("zzzzzzz")] },
-          { wire: "1234567", problems: [unknownProblem("1234567")] },
-        ],
-      },
-    });
-  });
-
-  // A patch file is read in the working directory; one that is missing is the patch's problem, naming the file.
-  it("reads a patch file, and refuses one it cannot read", async ({ project }) => {
-    expect((await cli(project, ["extract"])).code).toBe(0);
-    project.write("patch.json", patchText("nb", { [HELLO]: "Hei {name}" }));
-    const applied = await cli(project, ["apply", "patch.json", "--json"]);
-    expect(JSON.parse(applied.stdout)).toMatchObject({ ok: true, applied: [HELLO] });
-
-    const missing = await cli(project, ["apply", "missing.json", "--json"]);
-    expect(missing.code).toBe(1);
-    expect(JSON.parse(missing.stdout)).toStrictEqual({
-      schemaVersion: 1,
-      ok: false,
-      problems: [
-        {
-          code: "PatchInvalid",
-          message: `the patch cannot be read: ENOENT: no such file or directory, open '${project.path("missing.json")}'`,
-          fix: PATCH_FIX,
-          file: "missing.json",
-        },
-      ],
-    });
-  });
-
-  // A patch is JSON, so UTF-8 text: bytes in another encoding are refused, never written as U+FFFD. Latin-1 `å` is the
-  // lone byte 0xE5 and Windows-1252 `é` the lone byte 0xE9, neither a UTF-8 sequence (each needs two bytes there).
-  it.for([
-    ["Latin-1 `På plass` on standard input", "-", "P\u00E5 plass", undefined],
-    ["Windows-1252 `Café` in a file", "patch.json", "Caf\u00E9", "patch.json"],
-  ] as const)("refuses %s as PatchInvalid, writing nothing", async ([, from, text, file], { project }) => {
-    expect((await cli(project, ["extract"])).code).toBe(0);
-    const before = project.read("messages/nb.po");
-    // Each character below U+0100 as its one Latin-1 byte, as Latin-1 and Windows-1252 both encode these two.
-    const bytes = Uint8Array.from(
-      patchText("nb", { [HELLO]: text }),
-      (character) => character.codePointAt(0) ?? 0
-    );
-    expect(bytes).toContain(text.endsWith("plass") ? 0xe5 : 0xe9);
-
-    if (file !== undefined) {
-      writeFileSync(project.path(file), bytes);
-    }
-
-    const run = await cli(project, ["apply", from, "--json"], { stdin: file === undefined ? [bytes] : [] });
-
-    expect(run).toStrictEqual({
-      code: 1,
-      stdout: `${JSON.stringify(
-        {
-          schemaVersion: 1,
-          ok: false,
-          problems: [
-            {
-              code: "PatchInvalid",
-              message: "the patch is not UTF-8 text: save it as UTF-8",
-              fix: PATCH_FIX,
-              // JSON.stringify drops an undefined field: standard input names no file.
-              file,
-            },
-          ],
-        },
-        null,
-        2
-      )}\n`,
-      stderr: "",
-    });
-    expect(project.read("messages/nb.po")).toBe(before);
-  });
-
-  // A byte order mark before the JSON (as some Windows editors save) is dropped, from a file as from standard input.
-  it("reads a patch that starts with a byte order mark", async ({ project }) => {
-    expect((await cli(project, ["extract"])).code).toBe(0);
-    writeFileSync(project.path("patch.json"), `\uFEFF${patchText("nb", { [HELLO]: "Hei {name}" })}`);
-
-    expect(JSON.parse((await cli(project, ["apply", "patch.json", "--json"])).stdout)).toMatchObject({
-      ok: true,
-      applied: [HELLO],
     });
   });
 
