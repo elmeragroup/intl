@@ -307,12 +307,39 @@ describe("PluralCountDropped", () => {
       "{view, select, compact {In der Warteschlange} other {{n, plural, one {# Person wartet} other {# Personen warten}}}}",
       [droppedBranch("{view, select}", "compact", "n", 0, 1)],
     ],
+    // The reviewer's: where `mode` is `summary`, "Ziele" for 0 and 1, which the source shows ("0 goals", "1 goal").
     [
       "a select branch dropping the source's plural",
       "{mode, select, summary {{n, plural, one {# goal} other {# goals}}} other {{n, plural, one {Total: # goal} other {Total: # goals}}}}",
       "de",
       "{mode, select, summary {Ziele} other {{n, plural, one {Gesamt: # Ziel} other {Gesamt: # Ziele}}}}",
       [droppedBranch("{mode, select}", "summary", "n", 0, 1)],
+    ],
+    // A select on another argument that never mentions n, beside or inside the branch, is not where the plural went
+    // missing: the problem names `view`'s `compact`, once, whichever value g takes.
+    [
+      "a branch dropping its plural beside a select that never mentions the count",
+      "{view, select, compact {Waiting: {n, number}} other {{n, plural, one {# person is waiting} other {# people are waiting}}}} {g, select, a {x} other {y}}",
+      "de",
+      "{view, select, compact {In der Warteschlange} other {{n, plural, one {# Person wartet} other {# Personen warten}}}} {g, select, a {x} other {y}}",
+      [droppedBranch("{view, select}", "compact", "n", 0, 1)],
+    ],
+    [
+      "a branch dropping its plural around a select that never mentions the count",
+      "{view, select, compact {{g, select, a {Waiting: {n, number}} other {Queue: {n, number}}}} other {{n, plural, one {# person is waiting} other {# people are waiting}}}}",
+      "de",
+      "{view, select, compact {{g, select, a {In der Warteschlange} other {Warteschlange}}} other {{n, plural, one {# Person wartet} other {# Personen warten}}}}",
+      [droppedBranch("{view, select}", "compact", "n", 0, 1)],
+    ],
+    // No arm of the translation mentions n, so no branch is where it went missing: the whole message is.
+    [
+      "a translation without the count beside a select that never mentions it",
+      `${GOALS} {g, select, a {x} other {y}}`,
+      "de",
+      "Ziele {g, select, a {x} other {y}}",
+      [
+        "PluralCountDropped: the translation renders one text for n = 0 and n = 1, with no plural on n and without showing it, where the source tells them apart",
+      ],
     ],
     // No selector at all: "Ziele" for every count, which the source shows. (PlaceholderMismatch reports the missing
     // {n} too; this rule says what that costs the reader.)
@@ -367,6 +394,8 @@ describe("PluralCountDropped", () => {
       "{n, plural, =0 {Freie Plätze: {m, number}} one {Freie Plätze: {m, number}} other {Wartende: #. Freie Plätze: {m, number}}}",
       [],
     ],
+    // The reviewer's: "Teams: <m>" for 0 (`=0`, {m, number}) and for 1 (`one`, a `#` on m without an offset), one text
+    // in the source, so the translation's one text for both passes.
     [
       "# on a zero-offset plural and {m, number} in the source, one text (the reviewer's)",
       "{n, plural, =0 {Teams: {m, number}} one {{m, plural, other {Teams: #}}} other {# goals}}",
@@ -383,6 +412,8 @@ describe("PluralCountDropped", () => {
       "{n, plural, =0 {{m, plural, other {Freie Plätze: #}}} one {Freie Plätze: {m, number}} other {Wartende: #. Freie Plätze: {m, number}}}",
       [droppedEach("{n, plural}", "=0", 0, "one", 1)],
     ],
+    // The reviewer's: the source's "No goals" and "One goal" are each one count's; the translation renders
+    // "Mannschaften: <m>" for 0 (`=0`, {m, number}) and for 1 (`one`, a `#` on m without an offset), one text.
     [
       "# on a zero-offset plural and {m, number} in the translation, one text (the reviewer's)",
       "{n, plural, =0 {No goals. Teams: {m, number}} one {One goal. Teams: {m, number}} other {# goals. Teams: {m, number}}}",

@@ -24,7 +24,7 @@ export const MAX_PATHS = 256;
 
 // Above this many candidates for one argument, both rules stand down: each distinct offset on it adds the sample shifted
 // by it (1003 values), so offsets far apart multiply the values every selector on it dispatches. A few nearby offsets
-// overlap the sample and stay near 1003; four far apart reach 4012.
+// overlap the sample and stay near 1003; three far apart, beside the unshifted sample, reach 4012, and four pass the cap.
 const MAX_CANDIDATES = 4096;
 
 // The counts the sample tries for a plural argument: none are negative or fractional, which are no counts. A witness,
@@ -519,7 +519,8 @@ function droppedIn(group: ReadonlyArray<RenderedPath>, argument: string): Array<
 
 // Where one text renders for two counts: the innermost arm of a plural on `argument` both take, else each count's own
 // innermost one. The two part only at selectors on `argument`, so when neither enters a plural on it, both render in
-// the same branch of the other arguments' selectors: its innermost arm, if any.
+// the same branch of the other arguments' selectors: the innermost arm entered whose selector mentions `argument` in
+// another arm (where the plural or the count went missing), else the whole message.
 function through(first: Witness, second: Witness, argument: string): DroppedCount["through"] {
   const on = (witness: Witness) =>
     witness.entered.filter(({ selector }) => selector.type === 6 && selector.value === argument);
@@ -538,9 +539,36 @@ function through(first: Witness, second: Witness, argument: string): DroppedCoun
     return { _tag: "Each", arms: [armRef(one), armRef(other)] };
   }
 
-  const enclosing = first.entered.findLast(({ selector }) => selector.value !== argument);
+  const enclosing = first.entered.findLast(
+    ({ selector, key }) =>
+      selector.value !== argument &&
+      Object.entries(selector.options).some(
+        ([sibling, { value }]) => sibling !== key && mentions(value, argument)
+      )
+  );
 
   return enclosing === undefined ? { _tag: "Message" } : { _tag: "Branch", arm: armRef(enclosing) };
+}
+
+// Whether `elements` select on `argument` or display it, at any depth.
+function mentions(elements: ReadonlyArray<Element>, argument: string): boolean {
+  return elements.some((element) => {
+    switch (element.type) {
+      case 1:
+      case 2:
+        return element.value === argument;
+      case 5:
+      case 6:
+        return (
+          element.value === argument ||
+          Object.values(element.options).some(({ value }) => mentions(value, argument))
+        );
+      case 8:
+        return mentions(element.children, argument);
+      default:
+        return false;
+    }
+  });
 }
 
 function armRef({ selector, key }: Entered[number]): Arm {
