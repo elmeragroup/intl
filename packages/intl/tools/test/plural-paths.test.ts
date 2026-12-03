@@ -31,6 +31,9 @@ const CATEGORIES: ReadonlyArray<readonly [string, "cardinal" | "ordinal", number
   ["fr", "cardinal", 999_999, "other"],
   ["fr", "cardinal", 1_000_000, "many"],
   ["fr", "cardinal", 2_000_000, "many"],
+  ["ja", "cardinal", 0, "other"],
+  ["ja", "cardinal", 1, "other"],
+  ["nb", "cardinal", 1, "one"],
   ["en-GB", "ordinal", 0, "other"],
   ["en-GB", "ordinal", 1, "one"],
   ["en-GB", "ordinal", 4, "other"],
@@ -235,6 +238,68 @@ describe("PluralCountDropped", () => {
       "{n, plural, offset:-1 one {Uma pessoa} other {# pessoas}}",
       [],
     ],
+    // The source renders "Ready" for 1 (outer `one`) and for 0 (outer `other`, then `one` of n + 1): one text, so it does
+    // not tell 0 and 1 apart, and pt's `one` may render one text for both.
+    [
+      "a source rendering one text for 0 and 1 through different arms",
+      "{n, plural, one {Ready} other {{n, plural, offset:-1 one {Ready} other {Pending}}}}",
+      "pt",
+      "{n, plural, one {Pronto} other {Pendente}}",
+      [],
+    ],
+    [
+      "a source rendering one text for 0 and 1 beside counts it shows",
+      "{n, plural, one {Standard plan} other {{n, plural, offset:-1 one {Standard plan} other {# plans}}}}",
+      "pt",
+      "{n, plural, one {Plano padrão} other {# planos}}",
+      [],
+    ],
+    // pt's `one` takes 0 and 1; an inner `=0` and `other` render the same words for both, which the source tells apart.
+    [
+      "pt one rendering one text for 0 and 1 through an inner =0 and other",
+      "{n, plural, =0 {# goals} one {One goal} other {# goals}}",
+      "pt",
+      "{n, plural, one {{n, plural, =0 {Uma meta} other {Uma meta}}} other {# metas}}",
+      [dropped("{n, plural}", "one", 0, 1)],
+    ],
+    [
+      "pt one rendering other words for 0 through an inner =0",
+      "{n, plural, =0 {# goals} one {One goal} other {# goals}}",
+      "pt",
+      "{n, plural, one {{n, plural, =0 {Nenhuma meta} other {Uma meta}}} other {# metas}}",
+      [],
+    ],
+    // Another argument printed beside the plural is held fixed: the source tells 1 apart ("One goal"), no other count.
+    [
+      "a plain argument beside a plural that hides the count",
+      "{s}: {n, plural, one {One goal} other {Goals}}",
+      "de",
+      "{s}: {n, plural, one {Ein Ziel} other {Ziele}}",
+      [],
+    ],
+    [
+      "a select beside a plural that hides the count",
+      "{s, select, a {A} other {B}}: {n, plural, one {One goal} other {Goals}}",
+      "de",
+      "{s, select, a {A} other {B}}: {n, plural, one {Ein Ziel} other {Ziele}}",
+      [],
+    ],
+    // "Kurz" is 1 alone where s = a, and 0 alone (n + 1 is de's `one`) elsewhere: one count per value of s, never two.
+    [
+      "one text for 1 under one value of a select and for 0 under another",
+      "{s, select, a {{n, plural, one {One item} other {# items}}} other {{n, plural, offset:-1 one {No items} other {# items}}}}",
+      "de",
+      "{s, select, a {{n, plural, one {Kurz} other {# Dinge}}} other {{n, plural, offset:-1 one {Kurz} other {# Dinge}}}}",
+      [],
+    ],
+    // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
+    [
+      "ja other for a source telling only 1 apart",
+      "{n, plural, one {You have a message} other {You have messages}}",
+      "ja",
+      "{n, plural, other {メッセージがあります}}",
+      [],
+    ],
     // `oc` has no plural rules in Node, which would judge it by another language's.
     [
       "a locale Node has no plural rules for",
@@ -303,6 +368,14 @@ describe("ExactCaseDropped", () => {
       "oc",
       "{n, plural, one {# objectiu} other {# objectius}}",
       [],
+    ],
+    // With offset:-2, the outer `one` is n + 2 = 1: n = -1, no count, yet the runtime reaches the inner `=0` there.
+    [
+      "=0 dropped behind an arm a negative offset reaches below zero",
+      "{n, plural, offset:-2 one {{m, plural, =0 {nothing} other {# items}}} other {# people}}",
+      "nb",
+      "{n, plural, offset:-2 one {{m, plural, other {# ting}}} other {# personer}}",
+      [exact("{m, plural}", "=0", "m = 0, n = -1")],
     ],
     [
       "an outer =5000 enclosing the selector on n",
