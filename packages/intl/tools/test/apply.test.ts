@@ -832,10 +832,11 @@ const NB = {
 } as const;
 
 // Unit under test: the agent loop the guide describes, through the built executable. Oracle: its contract: once every
-// item the to-do list shows is applied, it shows no work left and `check` passes.
+// item the to-do list shows is applied, it shows no work left and `check` passes, with `en` configured too (its catalog
+// is the msgids, which no step translates).
 describe("the agent loop", { timeout: 20_000 }, () => {
   it("runs extract, todo, apply, todo and check to a clean catalog", ({ project }) => {
-    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb"] }));
+    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["en", "nb"] }));
     const run = (args: ReadonlyArray<string>, input?: string) => {
       const spawned = spawnSync(execPath, [BIN, ...args], {
         cwd: project.root,
@@ -848,6 +849,7 @@ describe("the agent loop", { timeout: 20_000 }, () => {
     };
 
     expect(run(["extract"]).code).toBe(0);
+    expect(JSON.parse(run(["todo", "--json"]).stdout)).toMatchObject({ locales: { nb: 4 } });
     expect(JSON.parse(run(["todo", "--locale", "nb", "--json"]).stdout)).toMatchObject({
       items: [
         { wire: HELLO, source: "Hello {name}" },
@@ -880,6 +882,12 @@ describe("the agent loop", { timeout: 20_000 }, () => {
     expect(JSON.parse(run(["todo", "--locale", "nb", "--json"]).stdout)).toMatchObject({
       items: [],
       remaining: 0,
+    });
+    expect(JSON.parse(run(["todo", "--json"]).stdout)).toStrictEqual({
+      schemaVersion: 1,
+      ok: true,
+      problems: [],
+      locales: { nb: 0 },
     });
     expect(run(["check"])).toMatchObject({ code: 0, stderr: "" });
   });
