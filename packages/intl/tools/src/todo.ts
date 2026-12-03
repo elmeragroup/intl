@@ -12,11 +12,12 @@ import type { CompiledSource } from "./catalog-check";
 import { checkSources, judgeTranslation } from "./catalog-check";
 import { isSourceLocale, RUN_EXTRACT } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
-import { preflightCatalog, untranslatableLocale } from "./catalog-preflight";
+import { catalogIdentities, preflightCatalogWith, untranslatableLocale } from "./catalog-preflight";
 import { printProblems, ProblemsFound } from "./command-run";
 import { entryBasis } from "./entry-basis";
 import { renderJsonDocument } from "./json-report";
 import { pluralCategories } from "./plural-categories";
+import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
 import type { MessageSite } from "./project";
 import { scanProject } from "./project";
@@ -76,25 +77,48 @@ export type TodoReport =
   | { readonly _tag: "Refused"; readonly problems: ReadonlyArray<Problem> }
   | { readonly _tag: "Listed"; readonly fields: TodoFields };
 
-/** One locale's work, or the source messages its catalog lacks. */
+/** One locale's work: the items it shows and how many there are, or the source messages its catalog lacks. */
 type LocaleWork =
-  | { readonly _tag: "Work"; readonly items: ReadonlyArray<TodoItem> }
+  | { readonly _tag: "Work"; readonly items: ReadonlyArray<TodoItem>; readonly remaining: number }
   | { readonly _tag: "OutOfSync"; readonly problems: ReadonlyArray<Problem> };
+
+/** How many of a locale's items a run shows: none (a summary counts them), or up to a limit (none: every one). */
+type Shown = { readonly _tag: "Count" } | { readonly _tag: "List"; readonly limit: number | undefined };
+
+// Whether an entry a source uses is work, the one judgment the count and the list share: an empty entry is (with no
+// problem to show), a translation that fails `judgeTranslation` is (with its problems), a passing one is not.
+function workProblems(
+  entry: PoEntry,
+  key: string,
+  source: CompiledSource,
+  at: Parameters<typeof judgeTranslation>[3]
+): ReadonlyArray<Problem> | undefined {
+  if (entry.translation === "") {
+    return [];
+  }
+
+  const { problems } = judgeTranslation(entry, key, source.slots, at);
+
+  return problems.length === 0 ? undefined : problems;
+}
 
 /**
  * A locale's work, decided from its preflighted catalog and the compiled sources: every source message must be in the
  * catalog (else `CatalogOutOfSync`, fixed by `extract`); an entry no source uses is no work, as `check` reports it
- * instead; each other entry that is empty or fails `judgeTranslation` is an item, in the catalog's order.
+ * instead; each other entry that is empty or fails `judgeTranslation` is work, in the catalog's order. Every entry is
+ * judged for the count, but only the items `shown` asks for are built.
  *
  * @param ready - The locale's catalog, as the preflight passed it.
  * @param sources - The compiled sources, from `checkSources`.
  * @param formats - The app's named styles, resolved.
- * @returns The items, or a `CatalogOutOfSync` problem per source message the catalog lacks.
+ * @param shown - How many items to build.
+ * @returns The items shown and the count of all, or a `CatalogOutOfSync` problem per source message the catalog lacks.
  */
 function localeWork(
   ready: PreflightedCatalog,
   sources: ReadonlyArray<CompiledSource>,
-  formats: ResolvedFormats
+  formats: ResolvedFormats,
+  shown: Shown
 ): LocaleWork {
   const { catalog } = ready;
   const at = { file: catalog.shown, locale: catalog.locale };
@@ -117,35 +141,35 @@ function localeWork(
     return { _tag: "OutOfSync", problems: missing };
   }
 
+  const limit = shown._tag === "Count" ? 0 : (shown.limit ?? Number.POSITIVE_INFINITY);
   const byKey = new Map(sources.map((source) => [source.message.key, source] as const));
-  const items = ready.entries.flatMap(({ key, entry }): ReadonlyArray<TodoItem> => {
+  const items: Array<TodoItem> = [];
+  let remaining = 0;
+  for (const { key, entry } of ready.entries) {
     const source = byKey.get(key);
+    const problems = source === undefined ? undefined : workProblems(entry, key, source, { ...at, formats });
 
-    if (source === undefined) {
-      return [];
+    if (source === undefined || problems === undefined) {
+      continue;
     }
 
-    const item = {
-      wire: hashKey(key),
-      source: entry.source,
-      context: entry.context ?? null,
-      translation: entry.translation,
-      basis: entryBasis(entry),
-      tags: source.message.comments,
-      sites: source.message.sites ?? [],
-    };
+    remaining += 1;
 
-    // Empty is the work itself: no problem to show.
-    if (entry.translation === "") {
-      return [{ ...item, problems: [] }];
+    if (items.length < limit) {
+      items.push({
+        wire: hashKey(key),
+        source: entry.source,
+        context: entry.context ?? null,
+        translation: entry.translation,
+        basis: entryBasis(entry),
+        problems,
+        tags: source.message.comments,
+        sites: source.message.sites ?? [],
+      });
     }
+  }
 
-    const { problems } = judgeTranslation(entry, key, source.slots, { ...at, formats });
-
-    return problems.length === 0 ? [] : [{ ...item, problems }];
-  });
-
-  return { _tag: "Work", items };
+  return { _tag: "Work", items, remaining };
 }
 
 const refuse = (problems: ReadonlyArray<Problem>): TodoReport => ({ _tag: "Refused", problems });
@@ -158,29 +182,36 @@ function pluralOf(locale: string): PluralCategories {
   return cardinal === undefined || ordinal === undefined ? null : { cardinal, ordinal };
 }
 
-// Each locale's work, decided in turn (one catalog held at a time), or every problem that refuses one of them.
+// Each locale's work, decided in turn (one catalog held at a time), or every problem that refuses one of them. Every
+// configured catalog's identity is looked up once for the run, not once per locale preflighted.
 const workOf = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
   locales: ReadonlyArray<string>,
   sources: ReadonlyArray<CompiledSource>,
-  formats: ResolvedFormats
+  formats: ResolvedFormats,
+  shown: Shown
 ) {
+  const identities = yield* catalogIdentities(config);
   const problems: Array<Problem> = [];
-  const work: Array<{ readonly locale: string; readonly items: ReadonlyArray<TodoItem> }> = [];
+  const work: Array<{
+    readonly locale: string;
+    readonly items: ReadonlyArray<TodoItem>;
+    readonly remaining: number;
+  }> = [];
   for (const locale of locales) {
-    const ready = yield* preflightCatalog(config, locale);
+    const ready = yield* preflightCatalogWith(config, locale, identities);
 
     if (ready._tag === "Refused") {
       problems.push(...ready.problems);
       continue;
     }
 
-    const found = localeWork(ready, sources, formats);
+    const found = localeWork(ready, sources, formats, shown);
 
     if (found._tag === "OutOfSync") {
       problems.push(...found.problems);
     } else {
-      work.push({ locale, items: found.items });
+      work.push({ locale, items: found.items, remaining: found.remaining });
     }
   }
 
@@ -238,7 +269,13 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(
       request._tag === "Locale"
         ? [request.locale]
         : config.locales.filter((locale) => !isSourceLocale(locale));
-    const { problems, work } = yield* workOf(config, locales, sources.compiled, resolved);
+    const { problems, work } = yield* workOf(
+      config,
+      locales,
+      sources.compiled,
+      resolved,
+      request._tag === "Locale" ? { _tag: "List", limit: request.limit } : { _tag: "Count" }
+    );
 
     if (problems.length > 0) {
       return refuse(problems);
@@ -247,19 +284,19 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(
     if (request._tag === "Summary") {
       return {
         _tag: "Listed",
-        fields: { locales: Object.fromEntries(work.map(({ locale, items }) => [locale, items.length])) },
+        fields: { locales: Object.fromEntries(work.map(({ locale, remaining }) => [locale, remaining])) },
       } satisfies TodoReport;
     }
 
-    const items = work[0]?.items ?? [];
+    const [listed] = work;
 
     return {
       _tag: "Listed",
       fields: {
         locale: request.locale,
         plural: pluralOf(request.locale),
-        items: request.limit === undefined ? items : items.slice(0, request.limit),
-        remaining: items.length,
+        items: listed?.items ?? [],
+        remaining: listed?.remaining ?? 0,
       },
     } satisfies TodoReport;
   },

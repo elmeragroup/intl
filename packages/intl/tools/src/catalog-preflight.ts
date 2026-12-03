@@ -126,24 +126,34 @@ export function entryProblems(
   });
 }
 
-// Whether the locale's catalog is the same file as another configured locale's (`sameCatalog`), either way round:
-// `sharedCatalogProblems` names only the later locale of a pair, and the preflight runs for one locale, earlier or later.
-const sharedWith = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig, locale: string) {
+/** Each configured locale's catalog, as problems show it, and the file its path names now (`CatalogFiles.identity`). */
+export type CatalogIdentities = ReadonlyArray<{
+  readonly locale: string;
+  readonly shown: string;
+  readonly identity: CatalogIdentity | undefined;
+}>;
+
+/**
+ * Which file each configured locale's catalog path names now, one lookup per locale: what the preflight compares to
+ * refuse a catalog another locale shares. A run that preflights several locales looks them up once for all of them.
+ *
+ * @param config - The project config.
+ * @returns Each locale's catalog and its identity, in the config's order.
+ */
+export const catalogIdentities = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
   const files = yield* CatalogFiles;
-  const catalogs: Array<{
-    readonly locale: string;
-    readonly shown: string;
-    readonly identity: CatalogIdentity | undefined;
-  }> = [];
-  for (const each of config.locales) {
-    const path = catalogPath(config, each);
-    catalogs.push({
-      locale: each,
-      shown: relative(config.root, path),
-      identity: yield* files.identity(path),
-    });
+  const catalogs: Array<CatalogIdentities[number]> = [];
+  for (const locale of config.locales) {
+    const path = catalogPath(config, locale);
+    catalogs.push({ locale, shown: relative(config.root, path), identity: yield* files.identity(path) });
   }
 
+  return catalogs satisfies CatalogIdentities;
+});
+
+// Whether the locale's catalog is the same file as another configured locale's (`sameCatalog`), either way round:
+// `sharedCatalogProblems` names only the later locale of a pair, and the preflight runs for one locale, earlier or later.
+function sharedWith(catalogs: CatalogIdentities, locale: string): ReadonlyArray<Problem> {
   const own = catalogs.find((catalog) => catalog.locale === locale);
 
   return own === undefined
@@ -151,7 +161,7 @@ const sharedWith = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectC
     : catalogs
         .filter((other) => other.locale !== locale && sameCatalog(own.identity, other.identity))
         .map((other) => catalogShared(own, other));
-});
+}
 
 // The read failures of a configured catalog the preflight classifies, as Node codes them: a directory at the catalog's
 // path, a file the user cannot read. Each is the project's state, not a crash: the agent is told to fix the path.
@@ -194,19 +204,21 @@ const readPreflighted = /* @__PURE__ */ Effect.fnUntraced(function* (config: Pro
 
 /**
  * The catalog preflight `todo` and `apply` share, for one locale: it is exactly a configured locale and not `en`, its
- * PO is a file no other configured locale's path reaches (`CatalogShared`), and it exists, can be read (a directory at
- * its path, or a file the user cannot read, is `CatalogUnreadable`), parses, carries this
+ * PO is a file no other configured locale's path reaches (`CatalogShared`, judged on `identities`), and it exists, can
+ * be read (a directory at its path, or a file the user cannot read, is `CatalogUnreadable`), parses, carries this
  * package's serializer header, and holds each entry once, under a wire key of its own. Reads the one catalog; writes
  * nothing.
  *
  * @param config - The project config.
  * @param locale - The locale as given.
+ * @param identities - Every configured catalog's identity (`catalogIdentities`), looked up for this run.
  * @returns The catalog and its entries, or every problem that refuses it; fails with `ProjectIoFailed` on I/O the
  *   commands do not classify.
  */
-export const preflightCatalog = /* @__PURE__ */ Effect.fn("elmera-intl.preflight")(function* (
+export const preflightCatalogWith = /* @__PURE__ */ Effect.fn("elmera-intl.preflight")(function* (
   config: ProjectConfig,
-  locale: string
+  locale: string,
+  identities: CatalogIdentities
 ) {
   const untranslatable = untranslatableLocale(config, locale);
 
@@ -214,7 +226,7 @@ export const preflightCatalog = /* @__PURE__ */ Effect.fn("elmera-intl.preflight
     return refused([untranslatable]);
   }
 
-  const shared = yield* sharedWith(config, locale);
+  const shared = sharedWith(identities, locale);
 
   if (shared.length > 0) {
     return refused(shared);
@@ -253,4 +265,16 @@ export const preflightCatalog = /* @__PURE__ */ Effect.fn("elmera-intl.preflight
     catalog,
     entries: read.file.entries.map((entry) => ({ key: keyOf(entry.source, entry.context), entry })),
   } satisfies Preflight;
+});
+
+/**
+ * `preflightCatalogWith` for one locale, on the identities as they are now: a run that preflights one catalog, or
+ * preflights it again (`apply`'s retry), looks every catalog up afresh.
+ *
+ * @param config - The project config.
+ * @param locale - The locale as given.
+ * @returns As `preflightCatalogWith`.
+ */
+export const preflightCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig, locale: string) {
+  return yield* preflightCatalogWith(config, locale, yield* catalogIdentities(config));
 });

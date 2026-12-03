@@ -5,6 +5,8 @@ import * as Layer from "effect/Layer";
 import { rmSync, symlinkSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
+import type { CatalogFileSystem } from "../src/catalog-files";
+import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
 import { CliPlatform, cliProgram, exitCodeOf } from "../src/cli-run";
 import { entryBasis } from "../src/entry-basis";
 import { projectServices } from "../src/project-services";
@@ -63,6 +65,11 @@ type CliRun = { readonly code: number; readonly stdout: string; readonly stderr:
 
 // `cliProgram` in-process, its exit read as the executable reads it; a crash rejects with the thrown Error.
 async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
+  return cliWith(project, NODE_CATALOG_FILES, args);
+}
+
+// `cli`, its catalogs read and written through `files`.
+async function cliWith(project: Project, files: CatalogFileSystem, args: ReadonlyArray<string>): Promise<CliRun> {
   let stdout = "";
   let stderr = "";
   const io = Reporter.layer({
@@ -79,7 +86,7 @@ async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
         Effect.provide([
           CliPlatform,
           io,
-          Layer.provideMerge(CatalogSync.layer(), projectServices()),
+          Layer.provideMerge(CatalogSync.layer(), projectServices(CatalogFiles.layer(files))),
           FileEvents.layer(),
         ])
       )
@@ -150,6 +157,29 @@ describe("todo", () => {
 `,
       stderr: "",
     });
+  });
+
+  // The summary looks each configured catalog up once (the `CatalogShared` check), not once per locale it preflights:
+  // the config's three locales (`en` among them) give three lookups through the real seam, where one per pair of
+  // locales gave six.
+  it("looks each catalog's identity up once per summary", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    const looked: Array<string> = [];
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      identity: (path) => {
+        looked.push(path);
+
+        return NODE_CATALOG_FILES.identity(path);
+      },
+    };
+
+    expect((await cliWith(project, files, ["todo", "--json"])).code).toBe(0);
+    expect(looked.map((path) => path.slice(project.root.length + 1))).toStrictEqual([
+      "messages/nb.po",
+      "messages/oc.po",
+      "messages/en.po",
+    ]);
   });
 
   // Locale mode: an empty entry and a failing one are work, in the catalog's order; a passing entry and an entry no
