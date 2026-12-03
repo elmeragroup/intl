@@ -12,20 +12,12 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { Buffer } from "node:buffer";
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, relative, sep } from "node:path";
 
 import type { CatalogText } from "./catalog-plan";
 import { catalogShared } from "./catalog-plan";
+import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "./catalog-write";
 import type { Problem } from "./problem";
 import type { CatalogIdentity } from "./project-catalogs";
 import { catalogIdentity, catalogPath, sameCatalog, sharedCatalogs } from "./project-catalogs";
@@ -268,7 +260,7 @@ export type CatalogFileSystem = {
   readonly identity: (path: string) => CatalogIdentity | undefined;
   /** Makes the directories a file's path needs. */
   readonly makeDirectory: (path: string) => void;
-  /** Writes a file's text, its directory already made. */
+  /** Writes a file's whole text, its directory already made: on Node, atomically (`writeCatalogFile`). */
   readonly write: (path: string, text: string) => void;
 };
 
@@ -280,7 +272,7 @@ export const NODE_CATALOG_FILES: CatalogFileSystem = {
     mkdirSync(dirname(path), { recursive: true });
   },
   write: (path, text) => {
-    writeFileSync(path, text);
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, path, text);
   },
 };
 

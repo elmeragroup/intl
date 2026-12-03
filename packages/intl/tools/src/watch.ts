@@ -23,6 +23,7 @@ import { sep } from "node:path";
 import { CatalogFiles, ioFailureReason } from "./catalog-files";
 import type { CatalogRecord, CatalogSyncResult } from "./catalog-sync";
 import { NO_RECORD, syncCatalogs } from "./catalog-sync";
+import { isCatalogTemp } from "./catalog-write";
 import type { Problem } from "./problem";
 import { isExcludedDirectory, isProjectSource, SourceCaches, SourceDiscovery } from "./project";
 import { catalogPath } from "./project-catalogs";
@@ -335,7 +336,9 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
 }
 
 // Whether a change can alter a catalog, against the record as it stood when its batch was taken: a catalog the last
-// sync did not leave untouched, a project source, or a rename that moved a tree under an include root.
+// sync did not leave untouched, a project source, or a rename that moved a tree under an include root. A catalog
+// write's temporary file is none of these: it appears and is renamed onto the catalog within the write, so under an
+// include root it would read as a tree moved away, and start a second sync for nothing.
 function alters(pipeline: Pipeline, record: CatalogRecord, change: Change): boolean {
   if (change.path === null) {
     return true;
@@ -349,7 +352,9 @@ function alters(pipeline: Pipeline, record: CatalogRecord, change: Change): bool
     return true;
   }
 
-  return change.event === "rename" && movesTree(pipeline.includeRoots, change.path);
+  return (
+    change.event === "rename" && !isCatalogTemp(change.path) && movesTree(pipeline.includeRoots, change.path)
+  );
 }
 
 // Classification, from the first sync on: every change admitted since the last one, under one permit (so never while a
