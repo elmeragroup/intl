@@ -2,10 +2,9 @@
 // `elmera-intl.json`. The block sits between two markers, so a rerun replaces only it and keeps the rest of the file the
 // user and other tools wrote. The CLI (cli-run.ts) is its only caller: the hosts never run it.
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import { join } from "node:path";
 
-import { CatalogFiles, decodeUtf8, platformFailed, sameBytes } from "./catalog-files";
+import { CatalogFiles, decodeUtf8, sameBytes } from "./catalog-files";
 import { dieOnUnclassifiedIo, refuseCommand } from "./command-run";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
@@ -151,16 +150,13 @@ type InitReport =
 // The file's text as it is now: undefined when it does not exist (as the file system says: a dangling link is no file
 // yet, and the write creates its target), or `NotUtf8` when its bytes are not UTF-8, which no plan may rewrite.
 const readAgentsFile = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
-  const files = yield* FileSystem.FileSystem;
-  const bytes = yield* files.exists(path).pipe(
-    Effect.flatMap((exists) => (exists ? files.readFile(path) : Effect.undefined)),
-    Effect.mapError(platformFailed("read"))
-  );
+  const content = yield* (yield* CatalogFiles).read(path);
 
-  if (bytes === undefined) {
+  if (content === undefined) {
     return { _tag: "Absent" } as const;
   }
 
+  const { bytes } = content;
   const text = decodeUtf8(bytes);
 
   return text === undefined ? ({ _tag: "NotUtf8" } as const) : ({ _tag: "Text", text, bytes } as const);
