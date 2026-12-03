@@ -425,6 +425,32 @@ export const readCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (
   } satisfies CatalogText;
 });
 
+/** Each configured locale's catalog, as problems show it, and the file its path names now (`CatalogFiles.identity`). */
+export type CatalogIdentities = ReadonlyArray<{
+  readonly locale: string;
+  readonly shown: string;
+  readonly identity: CatalogIdentity | undefined;
+}>;
+
+/**
+ * Which file each configured locale's catalog path names now, one lookup per locale: what `sharedCatalogProblems` and
+ * the `todo`/`apply` preflight compare to refuse a catalog another locale shares. A run that preflights several
+ * locales looks them up once for all of them.
+ *
+ * @param config - The project config.
+ * @returns Each locale's catalog and its identity, in the config's order.
+ */
+export const catalogIdentities = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
+  const files = yield* CatalogFiles;
+  const catalogs: Array<CatalogIdentities[number]> = [];
+  for (const locale of config.locales) {
+    const path = catalogPath(config, locale);
+    catalogs.push({ locale, shown: relative(config.root, path), identity: yield* files.identity(path) });
+  }
+
+  return catalogs satisfies CatalogIdentities;
+});
+
 /**
  * Every configured locale whose catalog is the same file as an earlier locale's (`sharedCatalogs`), as problems:
  * `check`, `extract` and each watch sync refuse such a config before any write. A catalog path that names no file
@@ -435,21 +461,14 @@ export const readCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (
  *   locale's PO is its own.
  */
 export const sharedCatalogProblems = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
-  const files = yield* CatalogFiles;
-  const catalogs = config.locales.map((locale) => {
-    const path = catalogPath(config, locale);
+  const catalogs = yield* catalogIdentities(config);
 
-    return { locale, path, shown: relative(config.root, path) };
-  });
-  const identities: Array<CatalogIdentity | undefined> = [];
-  for (const catalog of catalogs) {
-    identities.push(yield* files.identity(catalog.path));
-  }
+  return sharedCatalogs(catalogs.map(({ identity }) => identity)).flatMap(
+    ({ index, first }): ReadonlyArray<Problem> => {
+      const at = catalogs[index];
+      const other = catalogs[first];
 
-  return sharedCatalogs(identities).flatMap(({ index, first }): ReadonlyArray<Problem> => {
-    const at = catalogs[index];
-    const other = catalogs[first];
-
-    return at === undefined || other === undefined ? [] : [catalogShared(at, other)];
-  });
+      return at === undefined || other === undefined ? [] : [catalogShared(at, other)];
+    }
+  );
 });
