@@ -2,6 +2,7 @@ import { describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -15,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname } from "node:path";
-import { pid } from "node:process";
+import { execPath, pid } from "node:process";
 import { test } from "vitest";
 
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
@@ -209,27 +210,59 @@ describe("writeCatalogFile on Node's files", () => {
     }).toEqual({ catalog: NEW, mode: 0o640 });
   });
 
+  // The temporary file's mode at its open, seen from a child process started under umask 022, where a temporary file
+  // created with the default mode is 0644 (under a stricter umask, such as 077, it would be 0600 either way and the
+  // test would prove nothing). The child loads the writer's source with Node's type stripping, resolving its relative
+  // imports to their `.ts` files, and stats the temporary file right after each open.
   withProject("keeps a catalog's 0600 mode, its temporary file 0600 from its open", ({ project }) => {
     project.write("messages/nb.po", OLD);
     chmodSync(project.path("messages/nb.po"), 0o600);
-    const opened: Array<number> = [];
-    const ops: CatalogWriteOps = {
-      ...NODE_CATALOG_WRITE_OPS,
-      open: (path, mode) => {
+    const probe = `
+      import { statSync } from "node:fs";
+      import { registerHooks } from "node:module";
+      registerHooks({
+        resolve: (specifier, context, next) => {
+          try {
+            return next(specifier, context);
+          } catch (error) {
+            if (specifier.startsWith(".")) return next(specifier + ".ts", context);
+            throw error;
+          }
+        },
+      });
+      const [writer, catalog, text] = process.argv.slice(1);
+      const { NODE_CATALOG_WRITE_OPS, writeCatalogFile } = await import(writer);
+      const opened = [];
+      const open = (path, mode) => {
         const fd = NODE_CATALOG_WRITE_OPS.open(path, mode);
         opened.push(statSync(path).mode & 0o777);
-
         return fd;
-      },
-    };
-
-    writeCatalogFile(ops, project.path("messages/nb.po"), NEW);
+      };
+      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text);
+      process.stdout.write(JSON.stringify(opened));
+    `;
+    const ran = spawnSync(
+      "/bin/sh",
+      [
+        "-c",
+        'umask 022 && exec "$0" "$@"',
+        execPath,
+        "--input-type=module",
+        "--eval",
+        probe,
+        new URL("../src/catalog-write.ts", import.meta.url).href,
+        project.path("messages/nb.po"),
+        NEW,
+      ],
+      { encoding: "utf8", ...project.spawnGuard() }
+    );
 
     expect({
+      stderr: ran.stderr,
+      opened: ran.stdout,
       catalog: project.read("messages/nb.po"),
       mode: statSync(project.path("messages/nb.po")).mode & 0o777,
-      opened,
-    }).toEqual({ catalog: NEW, mode: 0o600, opened: [0o600] });
+    }).toEqual({ stderr: "", opened: JSON.stringify([0o600]), catalog: NEW, mode: 0o600 });
   });
 
   withProject("writes a catalog whose name is 244 bytes", ({ project }) => {
