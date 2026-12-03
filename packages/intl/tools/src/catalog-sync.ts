@@ -234,17 +234,33 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   return mergeCatalogs(catalogs, scanned.messages, unused);
 });
 
-// Every configured catalog's path but the one an output writes: what its write must not land on.
-function otherCatalogs(config: ProjectConfig, output: WrittenCatalog): ReadonlyArray<string> {
+/**
+ * Every configured catalog's path but the one a write goes to: what the write must not land on (`CatalogWrite.others`).
+ *
+ * @param config - The project config.
+ * @param output - The locale and path written.
+ * @returns The other locales' catalog paths, in the config's order.
+ */
+export function otherCatalogs(
+  config: ProjectConfig,
+  output: Pick<WrittenCatalog, "locale" | "path">
+): ReadonlyArray<string> {
   return config.locales
     .filter((locale) => locale !== output.locale)
     .map((locale) => catalogPath(config, locale));
 }
 
-// The problem a write refused as `Shared` reports: the locale written, and the locale whose catalog it reached.
-function sharedAtWrite(
+/**
+ * The problem a write refused as `Shared` reports: the locale written, and the locale whose catalog it reached.
+ *
+ * @param config - The project config.
+ * @param output - The locale and path written.
+ * @param outcome - The write's outcome.
+ * @returns A `CatalogShared` problem.
+ */
+export function sharedAtWrite(
   config: ProjectConfig,
-  output: WrittenCatalog,
+  output: Pick<WrittenCatalog, "locale" | "path">,
   outcome: Extract<WriteOutcome, { readonly _tag: "Shared" }>
 ): Problem {
   // `outcome.other` is one of the write's `others`, each a configured locale's path; the path stands in otherwise.

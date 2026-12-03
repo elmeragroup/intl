@@ -1,0 +1,568 @@
+// `elmera-intl apply`: writes a coding agent's translations into one locale's catalog, through the gate the to-do list
+// hands work out under. The patch names each entry by its wire key; each value fills an empty entry, repairs a failing
+// one whose `basis` it echoes, or marks the English as correct (`{ "same": true }`). Each entry is judged against the
+// msgid the catalog holds (no project scan) and gets one result; what passes is written in one guarded write. The CLI
+// (cli-run.ts) is its only caller: the hosts never run it, so neither their graphs nor `check` load it. (The rule
+// against to-do markers in comments reads that command's name as one, so comments spell it "to-do".)
+import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+
+import { resolveFormats } from "@elmeragroup/intl/internal/icu";
+import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
+import { hashKey } from "@elmeragroup/intl/internal/message";
+
+import { judgeTranslation, sourceSlots } from "./catalog-check";
+import { CatalogFiles } from "./catalog-files";
+import type { PreflightedCatalog } from "./catalog-preflight";
+import { preflightCatalog, untranslatableLocale } from "./catalog-preflight";
+import { otherCatalogs, sharedAtWrite } from "./catalog-sync";
+import { printProblems, ProblemsFound } from "./command-run";
+import { entryBasis } from "./entry-basis";
+import { renderJsonDocument } from "./json-report";
+import type { PoEntry } from "./po";
+import { canonicalFlags, formatPo } from "./po";
+import type { Problem } from "./problem";
+import type { ProjectConfig } from "./project-config";
+import { readConfig } from "./project-config-read";
+import { ProjectFormats } from "./project-formats-service";
+import { Reporter } from "./reporter";
+
+// Weblate's flag for an msgstr that is the English on purpose, as `judgeTranslation` reads it.
+const IGNORE_SAME = "ignore-same";
+
+/** The version of the patch's shape, as the `--json` documents' `schemaVersion`. */
+const PATCH_VERSION = 1;
+
+/** One patch value: what the agent asks an entry to become, and so which state the entry must be in. */
+export type PatchValue =
+  /** A plain string: the entry must be empty. */
+  | { readonly _tag: "Fill"; readonly text: string }
+  /** `{ text, basis }`: the entry must hold the translation `basis` names, and fail. */
+  | { readonly _tag: "Repair"; readonly text: string; readonly basis: string }
+  /** `{ same: true }`: the msgstr is the msgid on purpose; empty without `basis`, the named translation with one. */
+  | { readonly _tag: "Same"; readonly basis: string | undefined };
+
+/** A parsed patch: one locale, and each entry's value in the patch's order. */
+export type Patch = {
+  readonly locale: string;
+  readonly translations: ReadonlyArray<{ readonly wire: string; readonly value: PatchValue }>;
+};
+
+/** Where a patch is read from: a file (as given, resolved in the working directory), or standard input. */
+export type PatchSource = { readonly _tag: "File"; readonly path: string } | { readonly _tag: "Stdin" };
+
+/** One rejected entry: its wire key and every problem that rejects it. */
+export type RejectedEntry = { readonly wire: string; readonly problems: ReadonlyArray<Problem> };
+
+/** `apply`'s own fields in its `--json` document. A refusal carries none. */
+export type ApplyFields = {
+  /** The entries written, by wire key, in the patch's order. */
+  readonly applied: ReadonlyArray<string>;
+  /** The entries that already held the requested state, which passes. */
+  readonly unchanged: ReadonlyArray<string>;
+  /** The entries refused, each with its problems. */
+  readonly rejected: ReadonlyArray<RejectedEntry>;
+};
+
+/** What an `apply` run did: refused before judging any entry, or judged each one. */
+export type ApplyReport =
+  | { readonly _tag: "Refused"; readonly problems: ReadonlyArray<Problem> }
+  | {
+      readonly _tag: "Judged";
+      /** Problems with the run as a whole after the entries were judged: the write was refused or lost. */
+      readonly problems: ReadonlyArray<Problem>;
+      readonly fields: ApplyFields;
+    };
+
+const PATCH_SYNTAX =
+  '{ "schemaVersion": 1, "locale": "nb", "translations": { "<wire key>": "<text>" | { "text": "<text>", "basis": "<basis>" } | { "same": true } } }';
+
+/**
+ * A patch that is not one `apply` reads, as the problem that refuses it.
+ *
+ * @param reason - What is wrong with it.
+ * @param file - The patch file as given; undefined for standard input.
+ * @returns A `PatchInvalid` problem.
+ */
+export function patchInvalid(reason: string, file: string | undefined): Problem {
+  const problem: Problem = {
+    code: "PatchInvalid",
+    message: `the patch ${reason}`,
+    fix: `write the patch as ${PATCH_SYNTAX}; \`elmera-intl explain agents\` describes it`,
+  };
+
+  return file === undefined ? problem : { ...problem, file };
+}
+
+// The patch document: exactly these fields, each value one of the three forms. A value matches the first form it fits.
+const PatchDocument = /* @__PURE__ */ Schema.fromJsonString(
+  /* @__PURE__ */ Schema.Struct({
+    schemaVersion: /* @__PURE__ */ Schema.Literal(PATCH_VERSION),
+    locale: Schema.NonEmptyString,
+    translations: /* @__PURE__ */ Schema.Record(
+      Schema.String,
+      /* @__PURE__ */ Schema.Union([
+        Schema.String,
+        /* @__PURE__ */ Schema.Struct({ text: Schema.String, basis: Schema.String }),
+        /* @__PURE__ */ Schema.Struct({
+          same: /* @__PURE__ */ Schema.Literal(true),
+          basis: /* @__PURE__ */ Schema.optionalKey(Schema.String),
+        }),
+      ])
+    ),
+  })
+);
+
+// Strict: a field the document does not define (a misspelled `translation`, a `text` beside `same`) is an error, not
+// silently dropped. The first error is the one reported.
+const decodePatchDocument = /* @__PURE__ */ Schema.decodeUnknownResult(PatchDocument, {
+  onExcessProperty: "error",
+  errors: "first",
+});
+
+// A decoded value as its form.
+function patchValue(value: (typeof PatchDocument.Type)["translations"][string]): PatchValue {
+  if (Predicate.isString(value)) {
+    return { _tag: "Fill", text: value };
+  }
+
+  return "same" in value
+    ? { _tag: "Same", basis: value.basis }
+    : { _tag: "Repair", text: value.text, basis: value.basis };
+}
+
+/**
+ * Parse a patch's text: JSON, `{ schemaVersion: 1, locale, translations }` and no other field, a non-empty locale, and
+ * each value one of the three forms (`PatchValue`). Whether the locale and the wire keys exist is the run's to judge.
+ *
+ * @param text - The patch as read.
+ * @returns The patch, or what is wrong with it, on one line.
+ */
+export function parsePatch(
+  text: string
+): { readonly _tag: "Patch"; readonly patch: Patch } | { readonly _tag: "Invalid"; readonly reason: string } {
+  const decoded = decodePatchDocument(text);
+
+  if (Result.isFailure(decoded)) {
+    return {
+      _tag: "Invalid",
+      reason: `does not parse: ${decoded.failure.message.replaceAll(/\s*\n\s*/gu, " ")}`,
+    };
+  }
+
+  const { locale, translations } = decoded.success;
+
+  return {
+    _tag: "Patch",
+    patch: {
+      locale,
+      translations: Object.entries(translations).map(([wire, value]) => ({ wire, value: patchValue(value) })),
+    },
+  };
+}
+
+/** One entry's result, decided by the first rule it fails. */
+type EntryResult =
+  | { readonly _tag: "Write"; readonly wire: string; readonly key: string; readonly entry: PoEntry }
+  | { readonly _tag: "Unchanged"; readonly wire: string }
+  | { readonly _tag: "Rejected"; readonly wire: string; readonly problems: ReadonlyArray<Problem> };
+
+/** Where problems name the catalog, and the formats the judge dry-formats with. */
+type JudgeAt = { readonly file: string; readonly locale: string; readonly formats: ResolvedFormats };
+
+const rerunTodo = (locale: string) => `rerun \`elmera-intl todo --locale ${locale} --json\``;
+
+// The entry the value asks for: any text clears `ignore-same`, `same` sets it and the msgstr to the msgid; every
+// other flag (`fuzzy`, …) stays.
+function requested(entry: PoEntry, value: PatchValue): PoEntry {
+  const flags = entry.flags.filter((flag) => flag !== IGNORE_SAME);
+
+  return value._tag === "Same"
+    ? { ...entry, translation: entry.source, flags: [...flags, IGNORE_SAME] }
+    : { ...entry, translation: value.text, flags };
+}
+
+// Whether two entries hold one translation state: the same msgstr and the same flag set.
+function sameState(left: PoEntry, right: PoEntry): boolean {
+  const leftFlags = canonicalFlags(left.flags);
+  const rightFlags = canonicalFlags(right.flags);
+
+  return (
+    left.translation === right.translation &&
+    leftFlags.length === rightFlags.length &&
+    leftFlags.every((flag, index) => flag === rightFlags[index])
+  );
+}
+
+// The precondition the value's form sets, as the problem when the entry fails it: without a basis the entry must be
+// empty; with one it must hold the translation the basis names.
+function changedSince(entry: PoEntry, value: PatchValue, at: JudgeAt, key: string): Problem | undefined {
+  const basis = value._tag === "Fill" ? undefined : value.basis;
+  const where = { file: at.file, locale: at.locale, key };
+
+  if (basis === undefined) {
+    return entry.translation === ""
+      ? undefined
+      : {
+          code: "EntryChanged",
+          message: "the entry holds a translation, and a value without a basis fills only an empty entry",
+          fix: `${rerunTodo(at.locale)}, and repair the entry with { "text", "basis" } and the basis it lists`,
+          ...where,
+        };
+  }
+
+  if (entry.translation === "") {
+    return {
+      code: "EntryChanged",
+      message: "the entry is empty, and a value with a basis repairs only the translation the basis names",
+      fix: `${rerunTodo(at.locale)}, and fill the entry with a plain string`,
+      ...where,
+    };
+  }
+
+  return entryBasis(entry) === basis
+    ? undefined
+    : {
+        code: "EntryChanged",
+        message: `the entry's translation or flags changed since basis ${basis} was handed out`,
+        fix: `${rerunTodo(at.locale)}, and repair the entry as it stands now`,
+        ...where,
+      };
+}
+
+// The code unit index of the first lone surrogate in `text`, or undefined when it is well-formed UTF-16. A string's
+// iterator yields a lone surrogate as a one-unit character of its own.
+function loneSurrogate(text: string): number | undefined {
+  let index = 0;
+  for (const character of text) {
+    const point = character.codePointAt(0) ?? 0;
+
+    if (point >= 0xd800 && point <= 0xdfff) {
+      return index;
+    }
+
+    index += character.length;
+  }
+
+  return undefined;
+}
+
+/**
+ * One patch entry's result, by the first rule it fails, in the plan's order: an unknown wire key; a msgid that is not
+ * an English source; a requested text that is not well-formed Unicode or fails `judgeTranslation`; the entry already
+ * holding exactly that state (unchanged); the form's precondition (`EntryChanged`); a matching basis on a translation
+ * that now passes (`EntryAlreadyTranslated`). An entry that fails none is written.
+ */
+function judgeEntry(
+  byWire: ReadonlyMap<string, { readonly key: string; readonly entry: PoEntry }>,
+  wire: string,
+  value: PatchValue,
+  at: JudgeAt
+): EntryResult {
+  const found = byWire.get(wire);
+  const reject = (problems: ReadonlyArray<Problem>): EntryResult => ({ _tag: "Rejected", wire, problems });
+
+  if (found === undefined) {
+    return reject([
+      {
+        code: "EntryUnknown",
+        message: `no entry in ${at.file} has wire key ${wire}`,
+        fix: `${rerunTodo(at.locale)}, and name each entry by a wire key it lists`,
+        file: at.file,
+        locale: at.locale,
+      },
+    ]);
+  }
+
+  const { key, entry } = found;
+  const where = { file: at.file, locale: at.locale, key };
+  const slots = sourceSlots(entry.source);
+
+  if (slots._tag === "IcuSyntaxError") {
+    return reject([
+      {
+        code: "SourceInvalid",
+        message: `source does not compile as ICU: ${slots.reason}`,
+        fix: "fix the message in the source file, then run `elmera-intl extract`",
+        ...where,
+      },
+    ]);
+  }
+
+  const next = requested(entry, value);
+  // JSON carries a lone surrogate (`"\ud800"`), the UTF-8 write does not: written, it would read back as U+FFFD.
+  const lone = loneSurrogate(next.translation);
+
+  if (lone !== undefined) {
+    return reject([
+      {
+        code: "TranslationInvalid",
+        message: `translation is not well-formed Unicode: a lone surrogate at code unit ${lone}`,
+        fix: "send the text as well-formed Unicode: pair the surrogate, or drop it",
+        ...where,
+      },
+    ]);
+  }
+
+  const judged = judgeTranslation(next, key, slots, at).problems;
+
+  if (judged.length > 0) {
+    return reject(judged);
+  }
+
+  if (sameState(entry, next)) {
+    return { _tag: "Unchanged", wire };
+  }
+
+  const changed = changedSince(entry, value, at, key);
+
+  if (changed !== undefined) {
+    return reject([changed]);
+  }
+
+  // A basis matched, so the entry is translated: a translation that passes is never overwritten.
+  if (judgeTranslation(entry, key, slots, at).problems.length === 0) {
+    return reject([
+      {
+        code: "EntryAlreadyTranslated",
+        message:
+          "the entry's translation passes every rule now, and apply never overwrites a passing translation",
+        fix: `${rerunTodo(at.locale)} for the work left; change a passing translation in the catalog by hand`,
+        ...where,
+      },
+    ]);
+  }
+
+  return { _tag: "Write", wire, key, entry: next };
+}
+
+/** The patch judged against one read of the catalog: each entry's result, and the catalog text to write, if any. */
+type Judgement = {
+  readonly results: ReadonlyArray<EntryResult>;
+  /** The catalog with every written entry, in `extract`'s canonical form; undefined when nothing is written. */
+  readonly text: string | undefined;
+};
+
+/**
+ * Judge every patch entry against the catalog as the preflight read it.
+ *
+ * @param ready - The catalog, preflighted.
+ * @param patch - The patch.
+ * @param formats - The app's named styles, resolved.
+ * @returns Each entry's result, and the text to write.
+ */
+function judgePatch(ready: PreflightedCatalog, patch: Patch, formats: ResolvedFormats): Judgement {
+  const { catalog } = ready;
+  const at = { file: catalog.shown, locale: catalog.locale, formats };
+  const byWire = new Map(ready.entries.map((each) => [hashKey(each.key), each] as const));
+  const results = patch.translations.map(({ wire, value }) => judgeEntry(byWire, wire, value, at));
+  const written = new Map(
+    results.flatMap((result) => (result._tag === "Write" ? [[result.key, result.entry] as const] : []))
+  );
+
+  return {
+    results,
+    text:
+      written.size === 0
+        ? undefined
+        : formatPo(
+            catalog.locale,
+            ready.entries.map(({ key, entry }) => written.get(key) ?? entry)
+          ),
+  };
+}
+
+// The fields of a judgement whose writes `applied` says landed or not.
+function fieldsOf(results: ReadonlyArray<EntryResult>, applied: "Written" | "NotWritten"): ApplyFields {
+  return {
+    applied:
+      applied === "Written"
+        ? results.flatMap((result) => (result._tag === "Write" ? [result.wire] : []))
+        : [],
+    unchanged: results.flatMap((result) => (result._tag === "Unchanged" ? [result.wire] : [])),
+    rejected: results.flatMap((result) =>
+      result._tag === "Rejected" ? [{ wire: result.wire, problems: result.problems }] : []
+    ),
+  };
+}
+
+const refuse = (problems: ReadonlyArray<Problem>): ApplyReport => ({ _tag: "Refused", problems });
+
+/** One try: preflight, judge and write, or the catalog changed under the write. */
+type Attempt =
+  | { readonly _tag: "Done"; readonly report: ApplyReport }
+  | { readonly _tag: "Changed"; readonly judged: Judgement; readonly shown: string };
+
+// Preflight the catalog, judge the patch against it, and write what passes, guarded on the text the preflight read.
+const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
+  config: ProjectConfig,
+  patch: Patch,
+  formats: ResolvedFormats
+) {
+  const ready = yield* preflightCatalog(config, patch.locale);
+
+  if (ready._tag === "Refused") {
+    return { _tag: "Done", report: refuse(ready.problems) } satisfies Attempt;
+  }
+
+  const judged = judgePatch(ready, patch, formats);
+  const { catalog } = ready;
+
+  if (judged.text === undefined) {
+    return {
+      _tag: "Done",
+      report: { _tag: "Judged", problems: [], fields: fieldsOf(judged.results, "NotWritten") },
+    } satisfies Attempt;
+  }
+
+  const files = yield* CatalogFiles;
+  const read = catalog.text;
+  const outcome = yield* files.write({
+    path: catalog.path,
+    text: judged.text,
+    guard: { _tag: "IfHolds", holds: (current) => current === read },
+    others: otherCatalogs(config, catalog),
+  });
+
+  switch (outcome._tag) {
+    case "Written":
+    case "Unchanged":
+      return {
+        _tag: "Done",
+        report: { _tag: "Judged", problems: [], fields: fieldsOf(judged.results, "Written") },
+      } satisfies Attempt;
+    case "Shared":
+      return {
+        _tag: "Done",
+        report: {
+          _tag: "Judged",
+          problems: [sharedAtWrite(config, catalog, outcome)],
+          fields: fieldsOf(judged.results, "NotWritten"),
+        },
+      } satisfies Attempt;
+    case "Changed":
+      return { _tag: "Changed", judged, shown: catalog.shown } satisfies Attempt;
+  }
+});
+
+/**
+ * `apply` of `patch` on the project whose config is at `configPath`: refused on a config or formats module that does
+ * not load, a locale that is not translatable, or a failed catalog preflight; otherwise each entry is judged and what
+ * passes is written in one guarded write. When the catalog changed since the read, the run reads, judges and writes
+ * once more; a second change writes nothing (`CatalogChanged`, `applied` empty).
+ *
+ * @param configPath - The absolute path of the project's `elmera-intl.json`.
+ * @param patch - The parsed patch.
+ * @returns The report; I/O the commands do not classify is a defect, as for `check`.
+ */
+export const applyReport = /* @__PURE__ */ Effect.fn("elmera-intl.apply")(
+  function* (configPath: string, patch: Patch) {
+    const loaded = yield* readConfig(configPath);
+
+    if (loaded._tag === "ConfigInvalid") {
+      return refuse([loaded.problem]);
+    }
+
+    const { config } = loaded;
+    const untranslatable = untranslatableLocale(config, patch.locale);
+
+    if (untranslatable !== undefined) {
+      return refuse([untranslatable]);
+    }
+
+    const formats = yield* ProjectFormats.use((loader) => loader.load(config));
+
+    if (formats._tag === "ConfigInvalid") {
+      return refuse([formats.problem]);
+    }
+
+    const resolved = resolveFormats(formats.formats);
+    const first = yield* attempt(config, patch, resolved);
+
+    if (first._tag === "Done") {
+      return first.report;
+    }
+
+    const second = yield* attempt(config, patch, resolved);
+
+    if (second._tag === "Done") {
+      return second.report;
+    }
+
+    const at = { file: second.shown, locale: patch.locale };
+
+    return {
+      _tag: "Judged",
+      problems: [
+        {
+          code: "CatalogChanged",
+          message: `${at.file} changed while apply wrote it, on the retry too; nothing was written`,
+          fix: `${rerunTodo(patch.locale)} and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)`,
+          ...at,
+        },
+      ],
+      fields: fieldsOf(second.judged.results, "NotWritten"),
+    } satisfies ApplyReport;
+  },
+  /* @__PURE__ */ Effect.catchTag("ProjectIoFailed", (failure) => Effect.die(failure.cause))
+);
+
+/** A patch as read: its text, or why it could not be read, and the file it came from (undefined: standard input). */
+export type PatchRead =
+  | { readonly _tag: "Read"; readonly text: string; readonly file: string | undefined }
+  | { readonly _tag: "Unreadable"; readonly reason: string; readonly file: string | undefined };
+
+// The report as text: one line of counts; the rejected entries' problems go to stderr.
+const textReport = (locale: string, fields: ApplyFields) =>
+  `${locale}: ${fields.applied.length} applied, ${fields.unchanged.length} unchanged, ${fields.rejected.length} rejected\n`;
+
+/**
+ * Run `apply` and report it: with `json` only the JSON document on stdout, otherwise a line of counts on stdout and
+ * every problem (the run's, then each rejected entry's) on stderr. Fails with `ProblemsFound` when the run was refused,
+ * its write refused or lost, or any entry rejected.
+ *
+ * @param configPath - The absolute path of the project's `elmera-intl.json`.
+ * @param read - The patch as read.
+ * @param json - Whether stdout carries the JSON document.
+ * @returns An effect that writes the report and fails with `ProblemsFound` unless every entry was applied or unchanged.
+ */
+export const runApply = /* @__PURE__ */ Effect.fn("elmera-intl.apply.report")(function* (
+  configPath: string,
+  read: PatchRead,
+  json: boolean
+) {
+  const reporter = yield* Reporter;
+  const refused = Effect.fnUntraced(function* (problems: ReadonlyArray<Problem>) {
+    // A refusal carries no command fields, as the to-do list's does: nothing was judged.
+    yield* json ? reporter.stdout(renderJsonDocument(false, problems, {})) : printProblems(problems);
+
+    return yield* new ProblemsFound({ count: problems.length });
+  });
+  const parsed: ReturnType<typeof parsePatch> =
+    read._tag === "Read"
+      ? parsePatch(read.text)
+      : { _tag: "Invalid", reason: `cannot be read: ${read.reason}` };
+
+  if (parsed._tag === "Invalid") {
+    return yield* refused([patchInvalid(parsed.reason, read.file)]);
+  }
+
+  const report = yield* applyReport(configPath, parsed.patch);
+
+  if (report._tag === "Refused") {
+    return yield* refused(report.problems);
+  }
+
+  const { problems, fields } = report;
+  const shown = [...problems, ...fields.rejected.flatMap((rejected) => rejected.problems)];
+
+  yield* json
+    ? reporter.stdout(renderJsonDocument(shown.length === 0, problems, fields))
+    : Effect.andThen(reporter.stdout(textReport(parsed.patch.locale, fields)), printProblems(shown));
+
+  if (shown.length > 0) {
+    return yield* new ProblemsFound({ count: shown.length });
+  }
+});

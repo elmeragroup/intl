@@ -1,5 +1,5 @@
-// `elmera-intl explain <code>`: the page of a problem code, as the package ships it in `docs/problems`. Only the CLI
-// loads this module; problem.ts, which the loaders print problems with, stays a leaf that imports nothing.
+// `elmera-intl explain <code>`: the page of a problem code, as the package ships it in `docs/problems`, and
+// `elmera-intl explain agents`: the agent guide, `docs/agents.md`. Only the CLI loads this module; problem.ts, which the loaders print problems with, stays a leaf that imports nothing.
 
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -81,10 +81,26 @@ function editDistance(left: string, right: string): number {
  * @returns The page's text, byte for byte.
  */
 export const problemPage = /* @__PURE__ */ Effect.fn("elmera-intl.explain")(function* (code: ProblemCode) {
-  const files = yield* FileSystem.FileSystem;
-  // Two directories up from this module wherever it runs: `tools/src` in the workspace, and the flat `dist/tools` of the
-  // build, which holds every chunk at its top level. Both sit two levels below the package root, beside `docs`.
-  const page = new URL(`../../docs/problems/${code}.md`, import.meta.url);
-
-  return yield* files.readFileString(fileURLToPath(page)).pipe(Effect.orDie);
+  return yield* shippedDoc(`problems/${code}.md`);
 });
+
+/** The topic `explain` prints beside the problem codes: the agent guide. */
+export const AGENTS_TOPIC = "agents";
+
+/**
+ * The agent guide, as shipped (`docs/agents.md`): the loop from `extract` to `check` a coding agent runs, and the
+ * contracts it works under.
+ *
+ * @returns The guide's text, byte for byte.
+ */
+export const agentsGuide = /* @__PURE__ */ Effect.fn("elmera-intl.explain.agents")(function* () {
+  return yield* shippedDoc("agents.md");
+});
+
+// A page under the package's `docs`. Two directories up from this module wherever it runs: `tools/src` in the workspace,
+// and the flat `dist/tools` of the build, which holds every chunk at its top level. Both sit two levels below the
+// package root, beside `docs`. A page missing from the package is a defect of its build, so its read failing stays one.
+const shippedDoc = (path: string) =>
+  FileSystem.FileSystem.use((files) =>
+    files.readFileString(fileURLToPath(new URL(`../../docs/${path}`, import.meta.url)))
+  ).pipe(Effect.orDie);

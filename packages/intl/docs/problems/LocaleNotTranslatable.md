@@ -4,11 +4,11 @@ The locale a command was given is not one it can translate into.
 
 ## What it means
 
-`todo --locale` takes exactly a locale `elmera-intl.json` lists in `"locales"`, spelled as it is there (`nb`, not `nb-NO` or `NB`), so the catalog it works on is the one `extract` writes. It never takes `en`: English is the source locale, and its text is the msgids, written in code.
+`todo --locale` and an `apply` patch's `"locale"` take exactly a locale `elmera-intl.json` lists in `"locales"`, spelled as it is there (`nb`, not `nb-NO` or `NB`), so the catalog it works on is the one `extract` writes. It never takes `en`: English is the source locale, and its text is the msgids, written in code.
 
 ## Why it fails
 
-Another spelling of a configured locale names another catalog path, which `extract` neither writes nor `check` reads; work listed or written there would never ship. English text changes in the source, where `extract` picks it up.
+Another spelling of a configured locale names another catalog path, which `extract` neither writes nor `check` reads; work listed or applied there would never ship. English text changes in the source, where `extract` picks it up.
 
 ## Fix
 

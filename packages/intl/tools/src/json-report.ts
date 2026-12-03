@@ -3,15 +3,16 @@
 
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
+import type { ApplyFields } from "./apply";
 import type { CommandReport } from "./commands";
 import type { Problem } from "./problem";
 import type { TodoFields, TodoItem } from "./todo";
 
 /**
- * A command's own fields in its `--json` document, after the envelope's: `extract` and `check`'s report, `todo`'s, or
- * none (a refusal of a command that leaves its fields empty).
+ * A command's own fields in its `--json` document, after the envelope's: `extract` and `check`'s report, `todo`'s,
+ * `apply`'s, or none (a refusal of a command that leaves its fields empty).
  */
-type CommandFields = Omit<CommandReport, "problems"> | TodoFields | Record<string, never>;
+type CommandFields = Omit<CommandReport, "problems"> | TodoFields | ApplyFields | Record<string, never>;
 
 /** The version of the `--json` document's shape. */
 const SCHEMA_VERSION = 1;
@@ -69,9 +70,26 @@ function jsonItem({
   };
 }
 
-// The command's fields as the document carries them.
-function jsonFields(fields: CommandFields): object {
-  return "items" in fields ? { ...fields, items: fields.items.map((item) => jsonItem(item)) } : fields;
+// The command's fields as the document carries them: every problem in them as the envelope's are.
+function jsonFields(fields: CommandFields) {
+  if ("items" in fields) {
+    return { ...fields, items: fields.items.map((item) => jsonItem(item)) };
+  }
+
+  if ("rejected" in fields) {
+    const { applied, unchanged, rejected } = fields;
+
+    return {
+      applied,
+      unchanged,
+      rejected: rejected.map(({ wire, problems }) => ({
+        wire,
+        problems: problems.map((problem) => jsonProblem(problem)),
+      })),
+    };
+  }
+
+  return fields;
 }
 
 /**

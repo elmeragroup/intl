@@ -1,24 +1,32 @@
 // The `elmera-intl` executable's program: the arguments parse into a command line, read once left to right by the
 // command's own parser (`COMMANDS`), a one-shot command runs through command-run.ts (which the hosts call directly), a
-// watch runs until a signal stops it, the to-do list prints translation work (from a module only the CLI loads), and
-// `explain` prints a problem's page.
+// watch runs until a signal stops it, the to-do list prints translation work and `apply` writes it (from modules only
+// the CLI loads), and `explain` prints a problem's page or the agent guide. Standard input is read here, for `apply`
+// alone: it reaches no module the hosts load.
 
 import * as NodeStdio from "@effect/platform-node-shared/NodeStdio";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import type * as Layer from "effect/Layer";
+import type * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import { basename, relative, resolve } from "node:path";
 import process from "node:process";
 
+import type { PatchRead, PatchSource } from "./apply";
+import { runApply } from "./apply";
+import { nodeSyncError, readText } from "./catalog-files";
 import type { OneShotCommand } from "./command-run";
 import { printProblems, ProblemsFound, reportCrash, runOnce } from "./command-run";
-import { parseProblemCode, problemPage } from "./explain";
+import { AGENTS_TOPIC, agentsGuide, parseProblemCode, problemPage } from "./explain";
 import type { ProblemCode } from "./problem";
 import { PROBLEM_CODES } from "./problem";
 import { CONFIG_FILE } from "./project-config";
@@ -43,7 +51,8 @@ export type CliIo = ReporterIo & CliOptions;
 const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl extract --watch [--poll <ms>] [--config <path to ${CONFIG_FILE}>]
        elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to ${CONFIG_FILE}>]
-       elmera-intl explain <problem code>`;
+       elmera-intl apply [<patch file> | -] [--json] [--config <path to ${CONFIG_FILE}>]
+       elmera-intl explain <problem code | ${AGENTS_TOPIC}>`;
 
 /** Arguments the CLI refuses, with the reason it prints above the usage text. Exit code 2. */
 export class UsageError
@@ -66,7 +75,8 @@ type CommandLine =
     }
   | { readonly _tag: "Watch"; readonly config: string; readonly mode: WatchMode }
   | { readonly _tag: "Todo"; readonly request: TodoRequest; readonly json: boolean; readonly config: string }
-  | { readonly _tag: "Explain"; readonly code: ProblemCode };
+  | { readonly _tag: "Apply"; readonly patch: PatchSource; readonly json: boolean; readonly config: string }
+  | { readonly _tag: "Explain"; readonly topic: ProblemCode | typeof AGENTS_TOPIC };
 
 const WATCH_WITHOUT_EXTRACT = "--watch goes with extract only, without --json";
 const POLL_WITHOUT_WATCH = "--poll goes with extract --watch only";
@@ -244,6 +254,44 @@ function parseTodo(rest: ReadonlyArray<string>): CommandLine | UsageError {
   };
 }
 
+/**
+ * `apply`'s syntax, by the same rules: `--json`, `--config <path>`, and at most one patch file, any argument not
+ * starting with `--`; `-`, or none, reads the patch from standard input. The patch itself is read when the command runs.
+ */
+function parseApply(rest: ReadonlyArray<string>): CommandLine | UsageError {
+  let json = false;
+  let config = CONFIG_FILE;
+  let patch: PatchSource | undefined;
+  const given = new Set<string>();
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index] ?? "";
+    const value = rest[index + 1];
+
+    if (given.has(arg) || (patch !== undefined && !arg.startsWith("--"))) {
+      return refuse(`unexpected argument: ${arg}`);
+    }
+
+    given.add(arg);
+
+    if (arg === "--json") {
+      json = true;
+    } else if (arg === "--config") {
+      if (value === undefined || value.startsWith("--")) {
+        return refuse("--config needs a path");
+      }
+
+      config = value;
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      return refuse(`unexpected argument: ${arg}`);
+    } else {
+      patch = arg === "-" ? { _tag: "Stdin" } : { _tag: "File", path: arg };
+    }
+  }
+
+  return { _tag: "Apply", patch: patch ?? { _tag: "Stdin" }, json, config };
+}
+
 // Every code, for an argument that names none and is near none.
 const everyCode = () => `the codes are ${PROBLEM_CODES.join(", ")}`;
 
@@ -262,10 +310,15 @@ function parseExplain(rest: ReadonlyArray<string>): CommandLine | UsageError {
     return refuse(`unexpected argument: ${unexpected}`);
   }
 
+  // The guide before the codes, so the nearest-code match never weighs it.
+  if (given === AGENTS_TOPIC) {
+    return { _tag: "Explain", topic: AGENTS_TOPIC };
+  }
+
   const parsed = parseProblemCode(given);
 
   if (parsed._tag === "KnownProblemCode") {
-    return { _tag: "Explain", code: parsed.code };
+    return { _tag: "Explain", topic: parsed.code };
   }
 
   return refuse(
@@ -280,6 +333,7 @@ const COMMANDS = {
   extract: (rest) => parseRun("extract", rest),
   check: (rest) => parseRun("check", rest),
   todo: parseTodo,
+  apply: parseApply,
   explain: parseExplain,
 } as const satisfies Record<string, (rest: ReadonlyArray<string>) => CommandLine | UsageError>;
 
@@ -316,7 +370,7 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
     }
 
     if (line._tag === "Explain") {
-      const page = yield* problemPage(line.code);
+      const page = yield* line.topic === AGENTS_TOPIC ? agentsGuide() : problemPage(line.topic);
 
       return yield* Reporter.use((reporter) => reporter.stdout(page));
     }
@@ -327,6 +381,10 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
       return yield* runTodo(configPath, line.request, line.json);
     }
 
+    if (line._tag === "Apply") {
+      return yield* runApply(configPath, yield* readPatch(line.patch, options.cwd), line.json);
+    }
+
     return line._tag === "Watch"
       ? yield* watchUntilSignal(configPath, line.mode)
       : yield* runOnce(line.command, line.json, configPath);
@@ -335,6 +393,22 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
     Reporter.use((reporter) => reporter.stderr(`${error.reason}\n${USAGE}\n`))
   )
 );
+
+// The patch's text: a file through the file system, resolved in the working directory, or standard input through
+// `Stdio` (the executable's, or a test's), decoded as UTF-8 as a whole, so a character split across chunks stays one.
+// A read that fails is the patch's problem (`PatchInvalid`), worded as Node's synchronous read words it.
+const readPatch = /* @__PURE__ */ Effect.fnUntraced(function* (source: PatchSource, cwd: string) {
+  const file = source._tag === "File" ? source.path : undefined;
+  const read: Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem | Stdio.Stdio> =
+    source._tag === "File"
+      ? FileSystem.FileSystem.use((files) => readText(files, resolve(cwd, source.path)))
+      : Stdio.Stdio.use((stdio) => stdio.stdin.pipe(Stream.decodeText(), Stream.mkString));
+  const result = yield* Effect.result(read);
+
+  return Result.isSuccess(result)
+    ? ({ _tag: "Read", text: result.success, file } satisfies PatchRead)
+    : ({ _tag: "Unreadable", reason: nodeSyncError(result.failure).message, file } satisfies PatchRead);
+});
 
 // The signals that stop the watch. On just before the watch starts (a one-shot command, or a config still being read,
 // keeps Node's default and ends at once), so they are on before the first sync, and off again when the watch's scope

@@ -5,7 +5,8 @@
 // each fixture as a real copy, as npm users get it: bundlers treat an installed package differently from a linked one
 // (Vite's SSR externalizes it), and a file missing from the tarball fails there. The packed pass also runs the Effect
 // consumer (effect/server.ts) on a full install of the tarball in a directory of its own, and type-checks the tools'
-// declarations in a consumer without `effect`.
+// declarations in a consumer without `effect`, and runs the agent loop's commands (`todo`, `apply`, `explain agents`) on
+// the packed executable.
 import type { SpawnSyncReturns } from "node:child_process";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -408,6 +409,52 @@ function assertNodeFloor(runtime: (typeof RUNTIMES)[number]): void {
   process.stdout.write(`node floor, ${runtime} packages: loadCatalog renders "${rendered}"\n`);
 }
 
+// The agent loop's commands on the packed executable, against the Next fixture's catalog, which is fully translated:
+// `todo` lists no work, an empty patch applies nothing and leaves the catalog's bytes as they were, and
+// `explain agents` prints the guide the archive ships, byte for byte the workspace's `docs/agents.md`.
+function assertAgentCommands(executable: string): void {
+  const cwd = fixtureDir("next");
+  const catalog = join(cwd, "intl/no.po");
+  const before = readFileSync(catalog, "utf8");
+  const agent = (args: ReadonlyArray<string>, input = "") =>
+    spawnSync(process.execPath, [executable, ...args], { cwd, input, encoding: "utf8" });
+  const checks = [
+    {
+      what: "todo --json",
+      run: agent(["todo", "--json"]),
+      expected: `${JSON.stringify({ schemaVersion: 1, ok: true, problems: [], locales: { no: 0 } }, null, 2)}\n`,
+    },
+    {
+      what: "apply - --json",
+      run: agent(
+        ["apply", "-", "--json"],
+        JSON.stringify({ schemaVersion: 1, locale: "no", translations: {} })
+      ),
+      expected: `${JSON.stringify({ schemaVersion: 1, ok: true, problems: [], applied: [], unchanged: [], rejected: [] }, null, 2)}\n`,
+    },
+    {
+      what: "explain agents",
+      run: agent(["explain", "agents"]),
+      expected: readFileSync(join(packageSource, "docs/agents.md"), "utf8"),
+    },
+  ];
+  for (const { what, run, expected } of checks) {
+    if (run.status !== 0 || run.stdout !== expected) {
+      process.stderr.write(
+        `packed elmera-intl ${what}: exit ${String(run.status)}\n${run.stdout}${run.stderr}\n`
+      );
+      process.exit(1);
+    }
+  }
+
+  if (readFileSync(catalog, "utf8") !== before) {
+    process.stderr.write("packed elmera-intl apply of an empty patch rewrote intl/no.po\n");
+    process.exit(1);
+  }
+
+  process.stdout.write("packed elmera-intl: todo, apply and explain agents run\n");
+}
+
 uninstallPacked();
 process.on("exit", uninstallPacked);
 
@@ -428,6 +475,11 @@ for (const runtime of RUNTIMES) {
   // The Next fixture checks through the CLI, as a Next.js host app's build script would; the Start fixture's Vite plugin checks.
   const pkg = runtime === "packed" ? `${installed("next")}/` : packageSource;
   run(process.execPath, [join(pkg, manifest.bin["elmera-intl"]), "check"], fixtureDir("next"), env);
+
+  if (runtime === "packed") {
+    assertAgentCommands(join(pkg, manifest.bin["elmera-intl"]));
+  }
+
   run(bin("next"), ["build"], fixtureDir("next"), env);
   run(bin("vite"), ["build"], fixtureDir("start"), env);
   run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
