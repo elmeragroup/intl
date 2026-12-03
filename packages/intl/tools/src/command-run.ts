@@ -78,6 +78,25 @@ export const printProblems = (problems: ReadonlyArray<Problem>): Effect.Effect<v
   );
 
 /**
+ * Report a command refused before it had fields of its own, and fail: with `json` the envelope alone on stdout (a
+ * `remaining` or `applied` there would read as a result), otherwise the problems on stderr.
+ *
+ * @param problems - The problems that refuse it.
+ * @param json - Whether stdout carries the JSON document.
+ * @returns An effect that writes the refusal and fails with `ProblemsFound`.
+ */
+export const refuseCommand = /* @__PURE__ */ Effect.fnUntraced(function* (
+  problems: ReadonlyArray<Problem>,
+  json: boolean
+) {
+  yield* json
+    ? Reporter.use((reporter) => reporter.stdout(renderJsonDocument(false, problems, {})))
+    : printProblems(problems);
+
+  return yield* new ProblemsFound({ count: problems.length });
+});
+
+/**
  * Run `command` once on the config at `configPath` and report it: the problems on stderr and a summary line on
  * stdout, or with `json` only the JSON document on stdout.
  *

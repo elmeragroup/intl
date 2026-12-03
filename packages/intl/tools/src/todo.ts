@@ -14,9 +14,10 @@ import { catalogIdentities } from "./catalog-files";
 import { isSourceLocale, missingMessageProblem } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalogWith } from "./catalog-preflight";
-import { dieOnUnclassifiedIo, printProblems, ProblemsFound } from "./command-run";
+import { dieOnUnclassifiedIo, refuseCommand } from "./command-run";
 import { entryBasis } from "./entry-basis";
-import { renderJsonDocument } from "./json-report";
+import type { JsonFields } from "./json-report";
+import { jsonProblem, renderJsonDocument } from "./json-report";
 import { pluralCategories } from "./plural-categories";
 import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
@@ -278,6 +279,35 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(function
   } satisfies TodoReport;
 }, dieOnUnclassifiedIo);
 
+// The fields as the JSON document carries them: each item in the plan's order, its problems as every other problem
+// (`wire` included, so `wire` has one source). A field added to `TodoItem` fails the type-check here until it is
+// listed.
+function jsonFields(fields: TodoFields): JsonFields {
+  if ("locales" in fields) {
+    return fields;
+  }
+
+  return {
+    ...fields,
+    items: fields.items.map(
+      ({ wire, source, context, translation, basis, problems, tags, sites, ...unlisted }) => {
+        unlisted satisfies Record<string, never>;
+
+        return {
+          wire,
+          source,
+          context,
+          translation,
+          basis,
+          problems: problems.map((problem) => jsonProblem(problem)),
+          tags,
+          sites: sites.map(({ file, line, column }) => ({ file, line, column })),
+        };
+      }
+    ),
+  };
+}
+
 // The report as text: a count per locale, or the items, then the locale's count.
 function textReport(fields: TodoFields): string {
   if ("locales" in fields) {
@@ -318,12 +348,10 @@ export const runTodo = /* @__PURE__ */ Effect.fn("elmera-intl.todo.report")(func
 
   if (report._tag === "Refused") {
     // A refusal carries no command fields: a `remaining` of 0 there would read as "done".
-    yield* json
-      ? reporter.stdout(renderJsonDocument(false, report.problems, {}))
-      : printProblems(report.problems);
-
-    return yield* new ProblemsFound({ count: report.problems.length });
+    return yield* refuseCommand(report.problems, json);
   }
 
-  yield* reporter.stdout(json ? renderJsonDocument(true, [], report.fields) : textReport(report.fields));
+  yield* reporter.stdout(
+    json ? renderJsonDocument(true, [], jsonFields(report.fields)) : textReport(report.fields)
+  );
 });

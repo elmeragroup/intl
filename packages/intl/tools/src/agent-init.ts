@@ -6,7 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import { join } from "node:path";
 
 import { CatalogFiles, decodeUtf8, platformFailed } from "./catalog-files";
-import { printProblems, ProblemsFound } from "./command-run";
+import { refuseCommand } from "./command-run";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
 import { readConfig } from "./project-config-read";
@@ -256,11 +256,7 @@ export const runInit = /* @__PURE__ */ Effect.fn("elmera-intl.init.report")(func
   const report = yield* initReport(configPath);
 
   if (report._tag === "Refused") {
-    yield* json
-      ? reporter.stdout(renderJsonDocument(false, report.problems, {}))
-      : printProblems(report.problems);
-
-    return yield* new ProblemsFound({ count: report.problems.length });
+    return yield* refuseCommand(report.problems, json);
   }
 
   const { file, action } = report.fields;

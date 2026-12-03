@@ -19,10 +19,11 @@ import { CatalogFiles, sameBytes } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalog } from "./catalog-preflight";
 import { otherCatalogs, sharedAtWrite } from "./catalog-sync";
-import { dieOnUnclassifiedIo, printProblems, ProblemsFound } from "./command-run";
+import { dieOnUnclassifiedIo, printProblems, ProblemsFound, refuseCommand } from "./command-run";
 import { entryBasis } from "./entry-basis";
 import { scanJsonMembers } from "./json-members";
-import { renderJsonDocument } from "./json-report";
+import type { JsonFields } from "./json-report";
+import { jsonProblem, renderJsonDocument } from "./json-report";
 import type { PoEntry } from "./po";
 import { canonicalFlags, formatPo } from "./po";
 import type { Problem } from "./problem";
@@ -540,6 +541,18 @@ export type PatchRead =
   | { readonly _tag: "NotUtf8"; readonly file: string | undefined }
   | { readonly _tag: "Unreadable"; readonly reason: string; readonly file: string | undefined };
 
+// The fields as the JSON document carries them: each rejected entry's problems as every other problem.
+function jsonFields({ applied, unchanged, rejected }: ApplyFields): JsonFields {
+  return {
+    applied,
+    unchanged,
+    rejected: rejected.map(({ wire, problems }) => ({
+      wire,
+      problems: problems.map((problem) => jsonProblem(problem)),
+    })),
+  };
+}
+
 // The report as text: one line of counts; the rejected entries' problems go to stderr.
 const textReport = (locale: string, fields: ApplyFields) =>
   `${locale}: ${fields.applied.length} applied, ${fields.unchanged.length} unchanged, ${fields.rejected.length} rejected\n`;
@@ -560,12 +573,6 @@ export const runApply = /* @__PURE__ */ Effect.fn("elmera-intl.apply.report")(fu
   json: boolean
 ) {
   const reporter = yield* Reporter;
-  const refused = Effect.fnUntraced(function* (problems: ReadonlyArray<Problem>) {
-    // A refusal carries no command fields, as the to-do list's does: nothing was judged.
-    yield* json ? reporter.stdout(renderJsonDocument(false, problems, {})) : printProblems(problems);
-
-    return yield* new ProblemsFound({ count: problems.length });
-  });
   const parsed: ReturnType<typeof parsePatch> =
     read._tag === "Read"
       ? parsePatch(read.text)
@@ -574,20 +581,21 @@ export const runApply = /* @__PURE__ */ Effect.fn("elmera-intl.apply.report")(fu
         : { _tag: "Invalid", reason: `cannot be read: ${read.reason}` };
 
   if (parsed._tag === "Invalid") {
-    return yield* refused([patchInvalid(parsed.reason, read.file)]);
+    // A refusal carries no command fields, as the to-do list's does: nothing was judged.
+    return yield* refuseCommand([patchInvalid(parsed.reason, read.file)], json);
   }
 
   const report = yield* applyReport(configPath, parsed.patch);
 
   if (report._tag === "Refused") {
-    return yield* refused(report.problems);
+    return yield* refuseCommand(report.problems, json);
   }
 
   const { problems, fields } = report;
   const shown = [...problems, ...fields.rejected.flatMap((rejected) => rejected.problems)];
 
   yield* json
-    ? reporter.stdout(renderJsonDocument(shown.length === 0, problems, fields))
+    ? reporter.stdout(renderJsonDocument(shown.length === 0, problems, jsonFields(fields)))
     : Effect.andThen(reporter.stdout(textReport(parsed.patch.locale, fields)), printProblems(shown));
 
   if (shown.length > 0) {

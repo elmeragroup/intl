@@ -3,36 +3,44 @@
 
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
-import type { InitFields } from "./agent-init";
-import type { ApplyFields } from "./apply";
-import type { CommandReport } from "./commands";
 import type { Problem } from "./problem";
-import type { TodoFields, TodoItem } from "./todo";
 
 /**
- * A command's own fields in its `--json` document, after the envelope's: `extract` and `check`'s report, `todo`'s,
- * `apply`'s, `init`'s, or none (a refusal of a command that leaves its fields empty).
+ * A command's own fields in its `--json` document, after the envelope's, each problem in them already as
+ * `jsonProblem` gives it: the command projects its own fields, so this module knows no command's shape. A refusal of a
+ * command that leaves its fields empty passes none.
  */
-type CommandFields =
-  | Omit<CommandReport, "problems">
-  | TodoFields
-  | ApplyFields
-  | InitFields
-  | Record<string, never>;
+export type JsonFields = { readonly [field: string]: JsonValue };
+
+/** A value the document carries, as JSON.stringify writes it (an undefined field is dropped). */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | ReadonlyArray<JsonValue>
+  | { readonly [field: string]: JsonValue };
 
 /** The version of the `--json` document's shape. */
 const SCHEMA_VERSION = 1;
 
 /** A problem as the JSON document carries it: a keyed one with its wire key beside its key. */
-type JsonProblem = Problem & {
+export type JsonProblem = Problem & {
   /** The wire key the compiled catalog indexes the message by; only on a problem with a non-empty `key`. */
   readonly wire: string | undefined;
 };
 
-// Every problem's fields in the README's order, `wire` right after `key`. JSON.stringify drops a field that is
-// undefined, so a file-level problem (no key, or an empty one: a PO the compiler cannot read) carries no `wire`. A
-// field added to `Problem` fails the type-check here until it is listed, so none drops out of the document unseen.
-function jsonProblem({
+/**
+ * A problem as the JSON document carries it: every field in the README's order, `wire` right after `key`.
+ * JSON.stringify drops a field that is undefined, so a file-level problem (no key, or an empty one: a PO the compiler
+ * cannot read) carries no `wire`. A field added to `Problem` fails the type-check here until it is listed, so none
+ * drops out of the document unseen.
+ *
+ * @param problem - The problem.
+ * @returns It as the document carries it.
+ */
+export function jsonProblem({
   code,
   message,
   fix,
@@ -49,68 +57,19 @@ function jsonProblem({
   return { code, message, fix, file, line, column, locale, key, wire };
 }
 
-// A to-do item in the plan's order, its problems as every other problem (`wire` included, so `wire` has one source).
-// A field added to `TodoItem` fails the type-check here until it is listed.
-function jsonItem({
-  wire,
-  source,
-  context,
-  translation,
-  basis,
-  problems,
-  tags,
-  sites,
-  ...unlisted
-}: TodoItem) {
-  unlisted satisfies Record<string, never>;
-
-  return {
-    wire,
-    source,
-    context,
-    translation,
-    basis,
-    problems: problems.map((problem) => jsonProblem(problem)),
-    tags,
-    sites: sites.map(({ file, line, column }) => ({ file, line, column })),
-  };
-}
-
-// The command's fields as the document carries them: every problem in them as the envelope's are.
-function jsonFields(fields: CommandFields) {
-  if ("items" in fields) {
-    return { ...fields, items: fields.items.map((item) => jsonItem(item)) };
-  }
-
-  if ("rejected" in fields) {
-    const { applied, unchanged, rejected } = fields;
-
-    return {
-      applied,
-      unchanged,
-      rejected: rejected.map(({ wire, problems }) => ({
-        wire,
-        problems: problems.map((problem) => jsonProblem(problem)),
-      })),
-    };
-  }
-
-  return fields;
-}
-
 /**
  * A command's `--json` document: the schema version, `ok`, the problems (each keyed one with its `wire`), then the
  * command's own fields in their order, two-space indented, with a trailing newline.
  *
  * @param ok - Whether the command succeeded.
  * @param problems - The problems it reports.
- * @param fields - The command's own fields.
+ * @param fields - The command's own fields, projected by the command.
  * @returns The document's text.
  */
 export function renderJsonDocument(
   ok: boolean,
   problems: ReadonlyArray<Problem>,
-  fields: CommandFields
+  fields: JsonFields
 ): string {
-  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ok, problems: problems.map((problem) => jsonProblem(problem)), ...jsonFields(fields) }, null, 2)}\n`;
+  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ok, problems: problems.map((problem) => jsonProblem(problem)), ...fields }, null, 2)}\n`;
 }
