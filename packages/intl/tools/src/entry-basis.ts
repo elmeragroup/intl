@@ -1,5 +1,5 @@
-// An entry's basis: what an agent saw of a translation when the to-do list handed it out, so `apply` overwrites only text the
-// agent saw. The wire key already pins the msgid and the context; the basis pins the rest of the entry's state.
+// An entry's basis: what an agent saw of a translation when the to-do list handed it out, so `apply` overwrites only
+// text the agent saw. The wire key already pins the msgid and the context; the basis pins the rest of the entry's state.
 import { createHash } from "node:crypto";
 
 import type { PoEntry } from "./po";

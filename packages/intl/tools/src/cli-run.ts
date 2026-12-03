@@ -1,7 +1,7 @@
 // The `elmera-intl` executable's program: the arguments parse into a command line, read once left to right by the
 // command's own parser (`COMMANDS`), a one-shot command runs through command-run.ts (which the hosts call directly), a
-// watch runs until a signal stops it, the to-do list prints translation work (from a module only the CLI loads), and `explain`
-// prints a problem's page.
+// watch runs until a signal stops it, the to-do list prints translation work (from a module only the CLI loads), and
+// `explain` prints a problem's page.
 
 import * as NodeStdio from "@effect/platform-node-shared/NodeStdio";
 import * as Cause from "effect/Cause";

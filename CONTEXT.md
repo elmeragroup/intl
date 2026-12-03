@@ -51,6 +51,19 @@ _Avoid_: bundle, JSON messages
 `elmera-intl check`: proves the catalogs are in sync with the source and that every message compiles
 and dry-formats with the app's formats.
 
+**Catalog preflight**:
+What the to-do list (`elmera-intl todo`) and `apply` prove about one locale's catalog before they hand out or write
+work: the locale is exactly a configured one and not `en`, and its PO is its own, exists, parses, carries the current
+serializer header and holds each message once under a wire key of its own.
+
+**Basis**:
+A short hash of an entry's msgstr and flag set that the to-do list hands out with a translated entry, so a repair
+overwrites only the text the agent saw.
+
+**Site**:
+Where code declares a message: a file, a 1-based line and a 0-based column, as the to-do list points an agent at it.
+_Avoid_: reference (the PO's `#:` file list)
+
 **Host**:
 The framework an app runs on (Next.js, TanStack Start). Each host has one subpath adapter in the
 runtime and one build plugin in the tools.

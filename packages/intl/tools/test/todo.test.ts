@@ -110,7 +110,7 @@ function translate(project: Project, locale: string, msgid: string, msgstr: stri
   project.write(path, po.replace(from, `msgid ${JSON.stringify(msgid)}\nmsgstr ${JSON.stringify(msgstr)}`));
 }
 
-// Hand-written expectations shared by several cases. Wire keys as `check --json` pins them (cli.test.ts); sites counted
+// Hand-written expectations. Wire keys as `check --json` pins them (cli.test.ts); sites counted
 // by hand in the sources above (1-based line, 0-based column of the call or of `<T`).
 const HELLO_ITEM = {
   wire: "ly2632c",
@@ -124,67 +124,117 @@ const HELLO_ITEM = {
     { file: "src/page.tsx", line: 5, column: 49 },
   ],
 };
-const ORDER_SITES = [
-  { file: "src/list.tsx", line: 6, column: 11 },
-  { file: "src/menu.tsx", line: 4, column: 9 },
-];
 const OPEN_SITES = [{ file: "src/page.tsx", line: 2, column: 23 }];
 
-// Unit under test: the `elmera-intl` to-do command with `--json`, the agent's view of the work. Oracle: the documents written out by hand
-// from the plan's contract (`.ref/agentic-intl/plan.md`, "PR 4"), for the fixture project above.
+// Unit under test: the `elmera-intl` to-do command with `--json`, the agent's view of the work. Oracle: the documents
+// written out by hand from the plan's contract (`.ref/agentic-intl/plan.md`, "PR 4"), for the fixture project above.
 describe("todo", () => {
-  // Summary mode counts each locale's work, `en` left out though the config lists it.
+  // Summary mode counts each locale's work, `en` left out though the config lists it. Pinned as bytes: tooling parses
+  // the document, so its field order is the contract too.
   it("counts each configured locale's work, en left out", async ({ project }) => {
     expect((await cli(project, "extract")).code).toBe(0);
     translate(project, "nb", "Open", "Åpen");
-    expect(await todo(project)).toStrictEqual({
+    expect(await cli(project, "todo", "--json")).toStrictEqual({
       code: 0,
-      document: { schemaVersion: 1, ok: true, problems: [], locales: { nb: 2, oc: 3 } },
+      stdout: `{
+  "schemaVersion": 1,
+  "ok": true,
+  "problems": [],
+  "locales": {
+    "nb": 2,
+    "oc": 3
+  }
+}
+`,
+      stderr: "",
     });
   });
 
   // Locale mode: an empty entry and a failing one are work, in the catalog's order; a passing entry and an entry no
-  // source uses are not, and count nowhere.
+  // source uses (here untranslated, the one a careless count would include) are not, and count nowhere. Pinned as
+  // bytes, in the plan's field order; an empty entry carries no `basis`.
   it("lists a locale's empty and failing entries, with their sites, tags and basis", async ({ project }) => {
     expect((await cli(project, "extract")).code).toBe(0);
     translate(project, "nb", "Open", "Åpen");
     translate(project, "nb", "Order {id}", "Ordre");
-    project.write("messages/nb.po", `${project.read("messages/nb.po")}\nmsgid "Old"\nmsgstr "Gammel"\n`);
+    project.write("messages/nb.po", `${project.read("messages/nb.po")}\nmsgid "Old"\nmsgstr ""\n`);
 
-    expect(await todo(project, "--locale", "nb")).toStrictEqual({
+    // `basis` is sha256 of `["Ordre",[]]`, base64url, first 8 characters: computed apart from the code under test.
+    expect(await cli(project, "todo", "--locale", "nb", "--json")).toStrictEqual({
       code: 0,
-      document: {
-        schemaVersion: 1,
-        ok: true,
-        problems: [],
-        locale: "nb",
-        plural: { cardinal: ["one", "other"], ordinal: ["other"] },
-        items: [
-          HELLO_ITEM,
-          {
-            wire: "0yj642b",
-            source: "Order {id}",
-            context: null,
-            translation: "Ordre",
-            // sha256 of `["Ordre",[]]`, base64url, first 8 characters: computed apart from the code under test.
-            basis: "GewTlT7U",
-            problems: [
-              {
-                code: "PlaceholderMismatch",
-                message: "translation uses {}, the source {id}",
-                fix: "use exactly the source's placeholders in the msgstr in messages/nb.po",
-                file: "messages/nb.po",
-                locale: "nb",
-                key: "Order {id}",
-                wire: "0yj642b",
-              },
-            ],
-            tags: [],
-            sites: ORDER_SITES,
-          },
-        ],
-        remaining: 2,
-      },
+      stdout: `{
+  "schemaVersion": 1,
+  "ok": true,
+  "problems": [],
+  "locale": "nb",
+  "plural": {
+    "cardinal": [
+      "one",
+      "other"
+    ],
+    "ordinal": [
+      "other"
+    ]
+  },
+  "items": [
+    {
+      "wire": "ly2632c",
+      "source": "Hello {name}, read the <x0>terms</x0>.",
+      "context": null,
+      "translation": "",
+      "problems": [],
+      "tags": [
+        "<x0> = <a href>"
+      ],
+      "sites": [
+        {
+          "file": "src/list.tsx",
+          "line": 8,
+          "column": 8
+        },
+        {
+          "file": "src/page.tsx",
+          "line": 5,
+          "column": 49
+        }
+      ]
+    },
+    {
+      "wire": "0yj642b",
+      "source": "Order {id}",
+      "context": null,
+      "translation": "Ordre",
+      "basis": "GewTlT7U",
+      "problems": [
+        {
+          "code": "PlaceholderMismatch",
+          "message": "translation uses {}, the source {id}",
+          "fix": "use exactly the source's placeholders in the msgstr in messages/nb.po",
+          "file": "messages/nb.po",
+          "locale": "nb",
+          "key": "Order {id}",
+          "wire": "0yj642b"
+        }
+      ],
+      "tags": [],
+      "sites": [
+        {
+          "file": "src/list.tsx",
+          "line": 6,
+          "column": 11
+        },
+        {
+          "file": "src/menu.tsx",
+          "line": 4,
+          "column": 9
+        }
+      ]
+    }
+  ],
+  "remaining": 2
+}
+`,
+      stderr: "",
     });
   });
 
@@ -202,7 +252,7 @@ describe("todo", () => {
         locale: "oc",
         plural: null,
         items: [
-          { ...HELLO_ITEM, problems: [] },
+          HELLO_ITEM,
           {
             wire: "z7q0321",
             source: "Open",
