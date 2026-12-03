@@ -679,3 +679,47 @@ describe("a write whose file becomes another catalog's before its rename", () =>
     }
   );
 });
+
+// Unit under test: `CatalogFiles.write` on Node's files in a real directory, under `IfHolds`, with catalogs at
+// `versions/current/{locale}.po` and `current` relinked from `one` to `two` while nb's bytes flush: `two/nb.po` holds
+// the same bytes as `one/nb.po`, and `two/ja.po` links to `../one/nb.po`, so ja's path now lands on the file nb's
+// bytes were staged for while nb's own path has left it. Oracle: the contract by hand: the path no longer lands on the
+// staged target, which is a change for the caller's guarded retry to re-plan, not a sharing to refuse, so the write
+// ends `Changed`; `one/nb.po` keeps the bytes it held and no temporary file is left beside it.
+describe("a guarded write whose path is retargeted onto a file another catalog's path reaches", () => {
+  withProject("ends Changed, not Shared", async ({ project }) => {
+    project.write("versions/one/nb.po", HAND_WRITTEN_NB);
+    project.write("versions/two/nb.po", HAND_WRITTEN_NB);
+    symlinkSync("../one/nb.po", project.path("versions/two/ja.po"));
+    symlinkSync("one", project.path("versions/current"));
+    const ops: CatalogWriteOps = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+        symlinkSync("two", project.path("versions/current.next"));
+        renameSync(project.path("versions/current.next"), project.path("versions/current"));
+      },
+    };
+    const fs: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+    };
+    const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
+    const outcome = await Effect.runPromise(
+      CatalogFiles.use((files) =>
+        files.write({
+          path: project.path("versions/current/nb.po"),
+          text: `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`,
+          guard: { _tag: "IfHolds", holds: (current) => sameBytes(current, OLD) },
+          others: [project.path("versions/current/ja.po")],
+        })
+      ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
+    );
+
+    expect({
+      outcome,
+      one: project.read("versions/one/nb.po"),
+      files: readdirSync(project.path("versions/one")),
+    }).toEqual({ outcome: { _tag: "Changed" }, one: HAND_WRITTEN_NB, files: ["nb.po"] });
+  });
+});

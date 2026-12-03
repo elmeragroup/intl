@@ -414,7 +414,7 @@ function guardedRead(fs: CatalogFileSystem, path: string, guard: WriteGuard): Gu
  * guard, `Unchanged` when the text is already there, the missing directories, the identity check again (a directory
  * just made can let a link reach another catalog, `sv/catalog.po -> ../da/../da/catalog.po`), then the bytes. Between
  * their flush and their rename (`writeCatalogFile`), the identity check runs a third time on the file the rename
- * replaces, and the guard is asked once more on it once the path is found to land there still, so a link to or from
+ * replaces (under `IfHolds`, once the path is found to land there still), and the guard is asked once more on it, so a link to or from
  * another catalog, a save or a retargeted link made while they were written is seen too. So a write the first read
  * finds `Changed` or `Unchanged` makes no directory; one refused after the directories, or found `Changed` or `Shared`
  * before the rename, leaves them and writes no catalog.
