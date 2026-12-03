@@ -10,9 +10,10 @@ import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { CompiledSource } from "./catalog-check";
 import { checkSources, judgeTranslation } from "./catalog-check";
+import { catalogIdentities } from "./catalog-files";
 import { isSourceLocale, RUN_EXTRACT } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
-import { catalogIdentities, loadProject, preflightCatalogWith } from "./catalog-preflight";
+import { loadProject, preflightCatalogWith } from "./catalog-preflight";
 import { printProblems, ProblemsFound } from "./command-run";
 import { entryBasis } from "./entry-basis";
 import { renderJsonDocument } from "./json-report";

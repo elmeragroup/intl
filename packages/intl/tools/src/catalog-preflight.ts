@@ -11,8 +11,8 @@ import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import type { Formats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
-import type { ProjectIoFailed } from "./catalog-files";
-import { CatalogFiles, decodeUtf8, ioFailureReason, readCatalog } from "./catalog-files";
+import type { CatalogIdentities, ProjectIoFailed } from "./catalog-files";
+import { catalogIdentities, decodeUtf8, ioFailureReason, readCatalog } from "./catalog-files";
 import type { CatalogText } from "./catalog-plan";
 import {
   catalogShared,
@@ -24,7 +24,6 @@ import {
 } from "./catalog-plan";
 import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
-import type { CatalogIdentity } from "./project-catalogs";
 import { catalogPath, sameCatalog } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE } from "./project-config";
@@ -160,31 +159,6 @@ export function entryProblems(
     ];
   });
 }
-
-/** Each configured locale's catalog, as problems show it, and the file its path names now (`CatalogFiles.identity`). */
-export type CatalogIdentities = ReadonlyArray<{
-  readonly locale: string;
-  readonly shown: string;
-  readonly identity: CatalogIdentity | undefined;
-}>;
-
-/**
- * Which file each configured locale's catalog path names now, one lookup per locale: what the preflight compares to
- * refuse a catalog another locale shares. A run that preflights several locales looks them up once for all of them.
- *
- * @param config - The project config.
- * @returns Each locale's catalog and its identity, in the config's order.
- */
-export const catalogIdentities = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
-  const files = yield* CatalogFiles;
-  const catalogs: Array<CatalogIdentities[number]> = [];
-  for (const locale of config.locales) {
-    const path = catalogPath(config, locale);
-    catalogs.push({ locale, shown: relative(config.root, path), identity: yield* files.identity(path) });
-  }
-
-  return catalogs satisfies CatalogIdentities;
-});
 
 // Whether the locale's catalog is the same file as another configured locale's (`sameCatalog`), either way round:
 // `sharedCatalogProblems` names only the later locale of a pair, and the preflight runs for one locale, earlier or later.
