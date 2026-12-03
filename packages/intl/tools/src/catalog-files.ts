@@ -177,7 +177,9 @@ export function sameBytes(left: Uint8Array | undefined, right: Uint8Array | unde
 /**
  * A file's content, or undefined when the file system says it does not exist. On Node that is `existsSync`
  * (project-services.ts): any failure to reach the file (a self-looping link, a file where a directory goes) reads as
- * absent, so it surfaces where the file is next used, while a denied read fails here, as it always did.
+ * absent, so it surfaces where the file is next used, while a denied read fails here, as it always did. A file removed
+ * between that check and the read (`NotFound`) is absent too, as the guarded write's synchronous read takes it
+ * (`readIfExists`): the caller reports a missing catalog, or plans a new file, rather than crashing.
  *
  * @param files - The file system.
  * @param path - The file.
@@ -189,7 +191,14 @@ const readContentIfExists = /* @__PURE__ */ Effect.fnUntraced(function* (
 ) {
   const exists = yield* files.exists(path);
 
-  return exists ? yield* readContent(files, path) : undefined;
+  return exists
+    ? yield* readContent(files, path).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.undefined
+        )
+      )
+    : undefined;
 });
 
 /**

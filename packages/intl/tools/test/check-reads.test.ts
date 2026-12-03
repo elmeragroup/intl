@@ -2,15 +2,15 @@ import { describe, expect } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import type * as FileSystem from "effect/FileSystem";
-import type * as Layer from "effect/Layer";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import { Buffer } from "node:buffer";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import { CatalogFiles } from "../src/catalog-files";
 import type { OneShotCommand } from "../src/command-run";
 import { oneShot } from "../src/command-run";
-import { projectServices } from "../src/project-services";
+import { NodePlatform, projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
 import type { Project } from "./project-fixture";
 import { component, it, wrapped } from "./watch-project";
@@ -22,7 +22,8 @@ type Operation = "read" | "readExisting";
 const run = (
   project: Project,
   command: OneShotCommand,
-  files: Layer.Layer<CatalogFiles, never, FileSystem.FileSystem>
+  files: Layer.Layer<CatalogFiles, never, FileSystem.FileSystem>,
+  platform = NodePlatform
 ) => {
   let output = "";
 
@@ -39,7 +40,7 @@ const run = (
           output += text;
         },
       }),
-      projectServices(files),
+      projectServices(files, platform),
     ]),
     Effect.exit,
     Effect.map((exit) => ({ exit, output }))
@@ -220,6 +221,49 @@ describe("extract on a catalog in sync that is not all UTF-8", () => {
         exit: Exit.succeed("ok"),
         output: "1 messages; wrote 0 file(s)\n",
         bytes: latin1,
+      });
+    })
+  );
+});
+
+// A PO removed after the file system says it exists, before it is read: the read is the snapshot `check`, the to-do
+// list and `apply` judge (`CatalogFiles.read`). Unit under test: `oneShot("check")` on the project's services on Node, whose
+// `exists` removes nb's PO once right after answering for it. Oracle: the contract by hand: a PO gone by its read is
+// absent, as the guarded write's own read takes it, so `check` reports it missing (`CatalogMissing`) rather than
+// crashing on the read's ENOENT.
+describe("check reads a catalog removed after its existence check", () => {
+  it.effect("reports it missing", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      const nb = project.path("messages/nb.po");
+      let removed = false;
+      const platform = Layer.effect(
+        FileSystem.FileSystem,
+        FileSystem.FileSystem.useSync((live) => ({
+          ...live,
+          exists: (path: string) =>
+            live.exists(path).pipe(
+              Effect.tap((exists) =>
+                Effect.sync(() => {
+                  if (exists && !removed && path === nb) {
+                    removed = true;
+                    rmSync(nb);
+                  }
+                })
+              )
+            ),
+        }))
+      ).pipe(Layer.provideMerge(NodePlatform));
+      const { exit, output } = yield* run(project, "check", CatalogFiles.layer(), platform);
+
+      expect({
+        exit,
+        removed,
+        missing: output.includes("CatalogMissing: messages/nb.po does not exist"),
+      }).toEqual({
+        exit: Exit.succeed("problems"),
+        removed: true,
+        missing: true,
       });
     })
   );
