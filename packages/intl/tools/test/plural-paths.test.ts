@@ -1,0 +1,275 @@
+import { describe, expect, test } from "vitest";
+
+import { resolveFormats } from "@elmeragroup/intl/internal/icu";
+
+import { judgeTranslation, sourceSlots } from "../src/catalog-check";
+
+// Unit under test: `judgeTranslation`'s `PluralCountDropped` and `ExactCaseDropped`, through the judge every command
+// calls. Oracle: the plan's cases, each outcome written by hand from CLDR's plural rules as the first block asserts Node
+// selects them, and from the runtime's dispatch (an exact `=N`, else the category's arm, else `other`).
+
+// Every category below that an outcome relies on, written out by hand from CLDR and asserted against the running Node
+// first: when this fails, CLDR moved, not the rules.
+const CATEGORIES: ReadonlyArray<readonly [string, "cardinal" | "ordinal", number, string]> = [
+  ["en", "cardinal", 0, "other"],
+  ["en", "cardinal", 1, "one"],
+  ["en", "cardinal", 2, "other"],
+  ["de", "cardinal", 0, "other"],
+  ["de", "cardinal", 1, "one"],
+  ["de", "cardinal", 2, "other"],
+  ["pt", "cardinal", 0, "one"],
+  ["pt", "cardinal", 1, "one"],
+  ["pt", "cardinal", 2, "other"],
+  ["nb", "cardinal", 0, "other"],
+  ["sv", "cardinal", 0, "other"],
+  ["fi", "cardinal", 0, "other"],
+  ["ru", "cardinal", 0, "many"],
+  ["ru", "cardinal", 1, "one"],
+  ["ru", "cardinal", 2, "few"],
+  ["ru", "cardinal", 21, "one"],
+  ["fr", "cardinal", 999_999, "other"],
+  ["fr", "cardinal", 1_000_000, "many"],
+  ["fr", "cardinal", 2_000_000, "many"],
+  ["en-GB", "ordinal", 0, "other"],
+  ["en-GB", "ordinal", 1, "one"],
+  ["en-GB", "ordinal", 4, "other"],
+];
+
+describe("the categories the outcomes rely on", () => {
+  test.for(CATEGORIES)(
+    "Node's %s %s rules select %s as the table does",
+    ([locale, type, value, category]) => {
+      expect(new Intl.PluralRules(locale, { type }).select(value)).toBe(category);
+    }
+  );
+});
+
+const judge = (source: string, translation: string, locale: string) =>
+  judgeTranslation(
+    { source, context: undefined, translation, references: [], comments: [], flags: [] },
+    source,
+    sourceSlots(source),
+    { file: `messages/${locale}.po`, locale, formats: resolveFormats(undefined) }
+  )
+    .problems.filter(({ code }) => code === "PluralCountDropped" || code === "ExactCaseDropped")
+    .map(({ code, message }) => `${code}: ${message}`);
+
+const dropped = (selector: string, key: string, first: number, second: number) =>
+  `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${first} and ${second} without showing the count, where the source shows it`;
+
+const GOALS = "{n, plural, one {# goal} other {# goals}}";
+const FILES = "{n, plural, one {# file} other {# files}}";
+
+describe("PluralCountDropped", () => {
+  test.for([
+    // de `other` takes 0 and 2..: one text for all of them.
+    [
+      "de other without the count",
+      GOALS,
+      "de",
+      "{n, plural, one {# Ziel} other {Ziele}}",
+      [dropped("{n, plural}", "other", 0, 2)],
+    ],
+    // An outer exact `=5000` (outside the sample, so a class of no counts) still leads to the inner plural.
+    [
+      "an inner arm behind an outer =5000",
+      "{m, plural, =5000 {{n, plural, one {# goal} other {# goals}}} other {# milestones}}",
+      "de",
+      "{m, plural, =5000 {{n, plural, one {# Ziel} other {Ziele}}} other {# Meilensteine}}",
+      [dropped("{n, plural}", "other", 0, 2)],
+    ],
+    // pt (Brazilian) `one` is 0 and 1; English's `one {One goal}` covers 1 alone, so it puts no exemption on n.
+    [
+      "pt one covering 0 and 1",
+      "{n, plural, one {One goal} other {# goals}}",
+      "pt",
+      "{n, plural, one {Uma meta} other {# metas}}",
+      [dropped("{n, plural}", "one", 0, 1)],
+    ],
+    [
+      "pt one with =0 taking 0",
+      "{n, plural, one {One goal} other {# goals}}",
+      "pt",
+      "{n, plural, =0 {Nenhuma meta} one {Uma meta} other {# metas}}",
+      [],
+    ],
+    [
+      "nb one covering 1 alone",
+      "{n, plural, one {One meter} other {# meters}}",
+      "nb",
+      "{n, plural, one {én måler} other {# målere}}",
+      [],
+    ],
+    [
+      "sv one covering 1 alone",
+      "{n, plural, one {One meter} other {# meters}}",
+      "sv",
+      "{n, plural, one {én måler} other {# målere}}",
+      [],
+    ],
+    [
+      "fi one covering 1 alone",
+      "{n, plural, one {One meter} other {# meters}}",
+      "fi",
+      "{n, plural, one {én måler} other {# målere}}",
+      [],
+    ],
+    // ru `one` is 1, 21, 31...
+    [
+      "ru one without the count",
+      FILES,
+      "ru",
+      "{n, plural, one {файл} few {# файла} many {# файлов} other {# файла}}",
+      [dropped("{n, plural}", "one", 1, 21)],
+    ],
+    // Without `few` and `many`, 0 (many) and 2 (few) fall through to `other`.
+    [
+      "ru other taking the missing few and many",
+      FILES,
+      "ru",
+      "{n, plural, one {# файл} other {файлов}}",
+      [dropped("{n, plural}", "other", 0, 2)],
+    ],
+    // fr `many` is 1,000,000 and its multiples, in the sample as 1e6 and 2e6.
+    [
+      "fr many without the count",
+      FILES,
+      "fr",
+      "{n, plural, one {# fichier} many {de fichiers} other {# fichiers}}",
+      [dropped("{n, plural}", "many", 1_000_000, 2_000_000)],
+    ],
+    // With offset:1 the category is of n - 1: the sample shifted by the offset holds 1,000,001 and 2,000,001.
+    [
+      "fr many under offset:1",
+      "{n, plural, offset:1 one {# other file} other {# other files}}",
+      "fr",
+      "{n, plural, offset:1 one {# autre fichier} many {de fichiers} other {# autres fichiers}}",
+      [dropped("{n, plural}", "many", 1_000_001, 2_000_001)],
+    ],
+    ["{n, number} before the selector", GOALS, "de", "{n, number} {n, plural, one {Ziel} other {Ziele}}", []],
+    ["{n, number} inside the arm", GOALS, "de", "{n, plural, one {# Ziel} other {{n, number} Ziele}}", []],
+    [
+      "{n, number} beside an enclosing select",
+      "{g, select, female {{n, plural, one {# goal} other {# goals}}} other {{n, plural, one {# goal} other {# goals}}}}",
+      "de",
+      "{n, number} {g, select, female {{n, plural, one {Ziel} other {Ziele}}} other {{n, plural, one {Ziel} other {Ziele}}}}",
+      [],
+    ],
+    // The parser reads a `#` inside a nested select as literal text, and the runtime renders it so.
+    [
+      "a # inside a nested select",
+      "{g, select, female {{n, plural, one {# goal} other {# goals}}} other {{n, plural, one {# goal} other {# goals}}}}",
+      "de",
+      "{n, plural, one {# Ziel} other {{g, select, female {# Ziele} other {# Ziele}}}}",
+      [dropped("{n, plural}", "other", 0, 2)],
+    ],
+    // The source's own `other` shows no count: it does not tell 0 and 2 apart either.
+    [
+      "a source that drops the count itself",
+      "{n, plural, one {# ticket} other {tickets}}",
+      "de",
+      "{n, plural, one {# Ticket} other {Tickets}}",
+      [],
+    ],
+    // en-GB ordinals: `other` is 0, 4, 5...
+    [
+      "an ordinal other without #",
+      "{n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}",
+      "en-GB",
+      "{n, selectordinal, one {#st} two {#nd} few {#rd} other {th}}",
+      [dropped("{n, selectordinal}", "other", 0, 4)],
+    ],
+    // `oc` has no plural rules in Node, which would judge it by another language's.
+    [
+      "a locale Node has no plural rules for",
+      GOALS,
+      "oc",
+      "{n, plural, one {# objectiu} other {objectius}}",
+      [],
+    ],
+  ] as const)("%s", ([, source, locale, translation, expected]) => {
+    expect(judge(source, translation, locale)).toEqual(expected);
+  });
+});
+
+const exact = (selector: string, key: string, path: string) =>
+  `ExactCaseDropped: the source's ${selector} arm \`${key}\` renders for ${path}, and the translation renders no \`${key}\` arm of a ${selector} there`;
+
+const NONE = "{n, plural, =0 {No goals} one {# goal} other {# goals}}";
+const NESTED =
+  "{g, select, female {{n, plural, =0 {none} other {# goals}}} other {{n, plural, =0 {none} other {# goals}}}}";
+
+describe("ExactCaseDropped", () => {
+  test.for([
+    [
+      "=0 dropped",
+      NONE,
+      "nb",
+      "{n, plural, one {# mål} other {# mål}}",
+      [exact("{n, plural}", "=0", "n = 0")],
+    ],
+    ["=0 kept", NONE, "nb", "{n, plural, =0 {Ingen mål} one {# mål} other {# mål}}", []],
+    ["=1 added", NONE, "nb", "{n, plural, =0 {Ingen mål} =1 {Ett mål} one {# mål} other {# mål}}", []],
+    [
+      "=0 in two nested source selectors, hoisted once",
+      NESTED,
+      "nb",
+      "{n, plural, =0 {ingen} other {{g, select, female {{n, number} mål} other {{n, number} mål}}}}",
+      [],
+    ],
+    [
+      "=0 kept in one select branch and dropped in the other",
+      NESTED,
+      "nb",
+      "{g, select, female {{n, plural, =0 {ingen} other {# mål}}} other {{n, plural, other {# mål}}}}",
+      [exact("{n, plural}", "=0", "g matching no key, n = 0")],
+    ],
+    // A selectordinal counts something else than a plural: its `=1` is not the plural's.
+    [
+      "=1 on a plural for =1 on a selectordinal",
+      "{n, selectordinal, =1 {first!} one {#st} two {#nd} few {#rd} other {#th}}",
+      "nb",
+      "{n, plural, =1 {første} other {#.}}",
+      [exact("{n, selectordinal}", "=1", "n = 1")],
+    ],
+    // The source only prints {role}; the translation selects on it, and each branch is visited.
+    [
+      "=0 dropped in one branch of a translation-only select",
+      "{role} {n, plural, =0 {nothing} other {# items}}",
+      "nb",
+      "{role, select, vip {{n, plural, other {# ting}}} other {{n, plural, =0 {ingenting} other {# ting}}}}",
+      [exact("{n, plural}", "=0", 'n = 0, role = "vip"')],
+    ],
+    [
+      "an outer =5000 enclosing the selector on n",
+      "{m, plural, =5000 {{n, plural, =0 {none} other {# goals}}} other {# milestones}}",
+      "nb",
+      "{m, plural, =5000 {{n, plural, other {# mål}}} other {# milepæler}}",
+      [exact("{n, plural}", "=0", "m = 5000, n = 0")],
+    ],
+  ] as const)("%s", ([, source, locale, translation, expected]) => {
+    expect(judge(source, translation, locale)).toEqual(expected);
+  });
+});
+
+// The 256-path cap per entry. n has three classes (0 by the source's `=0`, 1, and 2 and up, by de's `one` and `other`),
+// and each select two (its key, and any other value): six selects give 3 × 2⁶ = 192 paths, seven 384.
+describe("the path cap", () => {
+  const selects = (count: number) =>
+    Array.from({ length: count }, (_, i) => `{s${i}, select, x {} other {}}`).join("");
+
+  test.for([
+    [
+      6,
+      [
+        dropped("{n, plural}", "other", 0, 2),
+        exact("{n, plural}", "=0", 'n = 0, s0 = "x", s1 = "x", s2 = "x", s3 = "x", s4 = "x", s5 = "x"'),
+      ],
+    ],
+    [7, []],
+  ] as const)("%i selects beside the plural", ([count, expected]) => {
+    expect(
+      judge(`${selects(count)}${NONE}`, `${selects(count)}{n, plural, one {# Ziel} other {Ziele}}`, "de")
+    ).toEqual(expected);
+  });
+});
