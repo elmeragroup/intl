@@ -167,7 +167,7 @@ function checkSource(message: ProjectMessage, slots: SlotsOrError, formats: Reso
     fix: (arm) =>
       `remove the \`${arm}\` arm from the message in the source file, or key it \`=N\` for an exact number (\`=0\` for zero)`,
     ...at,
-  }).problems;
+  });
 
   if (conflicts.length > 0) {
     return [...conflicts, ...categories];
@@ -185,32 +185,26 @@ function checkSource(message: ProjectMessage, slots: SlotsOrError, formats: Reso
 const selectorOf = (argument: string, type: PluralType) =>
   `{${argument}, ${type === "ordinal" ? "selectordinal" : "plural"}}`;
 
-// What the category rule found in one message: `judged` is false when it stood down for the locale.
-type CategoryProblems = { readonly problems: ReadonlyArray<Problem>; readonly judged: boolean };
-
 // `PluralCategoryUnreachable`: an arm keyed by a category the message's locale never selects is text no count renders,
-// so a translator's (or an English author's) wording there never shows. `judged` is false when the rule stood down.
+// so a translator's (or an English author's) wording there never shows. None when the rule stands down for the locale.
 function categoryProblems(
   ast: ReadonlyArray<MessageFormatElement>,
   locale: string,
   at: { readonly fix: (key: string) => string } & Pick<Problem, "file" | "locale" | "key">
-): CategoryProblems {
+): Array<Problem> {
   const { fix, ...where } = at;
   const found = unselectedArms(ast, locale);
 
   if (found._tag === "StoodDown") {
-    return { problems: [], judged: false };
+    return [];
   }
 
-  return {
-    problems: found.arms.map(({ argument, type, key, categories }) => ({
-      code: "PluralCategoryUnreachable",
-      message: `${selectorOf(argument, type)} arm \`${key}\` is a category ${locale} never selects (its ${type} categories: ${categories.join(", ")})`,
-      fix: fix(key),
-      ...where,
-    })),
-    judged: true,
-  };
+  return found.arms.map(({ argument, type, key, categories }) => ({
+    code: "PluralCategoryUnreachable",
+    message: `${selectorOf(argument, type)} arm \`${key}\` is a category ${locale} never selects (its ${type} categories: ${categories.join(", ")})`,
+    fix: fix(key),
+    ...where,
+  }));
 }
 
 /**
@@ -420,12 +414,13 @@ export function judgeTranslation(
     problems.push(...slotProblems(source.slots, translated.slots, where));
   }
 
-  const categories = categoryProblems(translated.ast, at.locale, {
-    fix: (arm) =>
-      `remove the \`${arm}\` arm from the msgstr in ${at.file}, or key it \`=N\` for an exact number`,
-    ...where,
-  });
-  problems.push(...categories.problems);
+  problems.push(
+    ...categoryProblems(translated.ast, at.locale, {
+      fix: (arm) =>
+        `remove the \`${arm}\` arm from the msgstr in ${at.file}, or key it \`=N\` for an exact number`,
+      ...where,
+    })
+  );
 
   // The samples give each argument one value, so a message using one as two kinds is reported as the conflict alone
   // (by the source when it conflicts too), never dry-formatted.

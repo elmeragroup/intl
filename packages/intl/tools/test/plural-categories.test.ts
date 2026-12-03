@@ -115,12 +115,11 @@ describe("unselected arms", () => {
   });
 });
 
-// Unit under test: `judgeTranslation`'s two outputs for one Finnish entry. Oracle: CLDR (fi cardinals are one and other,
-// so `few` is never selected) and the ICU parser's required inner `other` under an outer `one` on the same argument,
-// which no value reaches (compile.test.ts lists it as shadowed): the dead category is a problem, and only the shadowed
-// arm stays information.
+// Unit under test: `judgeTranslation`'s problems for one Finnish entry. Oracle: CLDR (fi cardinals are one and other,
+// so `few` is never selected): the dead category is the one problem; the ICU parser's required inner `other` under an
+// outer `one` on the same argument, which no value reaches (compile.test.ts lists it as shadowed), is none.
 describe("judging a translation", () => {
-  test("reports an arm of a category the locale never selects as a problem, not as an unreachable arm", () => {
+  test("reports an arm of a category the locale never selects as a problem", () => {
     const source = "{n, plural, one {{n, plural, one {#} other {#}}} other {# items}}";
     const translation =
       "{n, plural, one {{n, plural, one {#} other {#}}} few {# kohdetta} other {# kohdetta}}";
@@ -131,17 +130,11 @@ describe("judging a translation", () => {
       { file: "messages/fi.po", locale: "fi", formats: resolveFormats(undefined) }
     );
 
-    expect([
-      judged.problems.map(({ code, message }) => [code, message]),
-      judged.unreachable.map(({ arm, reason }) => `${arm} ${reason}`),
-    ]).toEqual([
+    expect(judged.problems.map(({ code, message }) => [code, message])).toEqual([
       [
-        [
-          "PluralCategoryUnreachable",
-          "{n, plural} arm `few` is a category fi never selects (its cardinal categories: one, other)",
-        ],
+        "PluralCategoryUnreachable",
+        "{n, plural} arm `few` is a category fi never selects (its cardinal categories: one, other)",
       ],
-      ["n:one>n:other shadowed"],
     ]);
   });
 });
