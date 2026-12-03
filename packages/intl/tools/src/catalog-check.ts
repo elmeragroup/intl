@@ -6,8 +6,10 @@ import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogText } from "./catalog-plan";
 import {
+  catalogMissingProblem,
   duplicateEntryProblem,
   isSourceLocale,
+  missingMessageProblem,
   parseCatalog,
   RUN_EXTRACT,
   serializerHeaderProblem,
@@ -237,15 +239,7 @@ export function checkLocale(
   }
 
   if (read.file === undefined) {
-    return [
-      {
-        code: "CatalogMissing",
-        message: `${po} does not exist`,
-        fix: RUN_EXTRACT,
-        file: po,
-        locale: catalog.locale,
-      },
-    ];
+    return [catalogMissingProblem({ file: po, locale: catalog.locale })];
   }
 
   const { file } = read;
@@ -271,13 +265,7 @@ export function checkLocale(
 
   for (const { message } of sources) {
     if (!entries.has(message.key)) {
-      problems.push({
-        code: "CatalogOutOfSync",
-        message: "message missing from the catalog",
-        fix: RUN_EXTRACT,
-        ...at,
-        key: message.key,
-      });
+      problems.push(missingMessageProblem(message.key, at));
     }
   }
 

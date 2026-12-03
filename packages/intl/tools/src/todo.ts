@@ -11,7 +11,7 @@ import { hashKey } from "@elmeragroup/intl/internal/message";
 import type { CompiledSource } from "./catalog-check";
 import { checkSources, judgeTranslation } from "./catalog-check";
 import { catalogIdentities } from "./catalog-files";
-import { isSourceLocale, RUN_EXTRACT } from "./catalog-plan";
+import { isSourceLocale, missingMessageProblem } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalogWith } from "./catalog-preflight";
 import { printProblems, ProblemsFound } from "./command-run";
@@ -122,18 +122,8 @@ function localeWork(
   const { catalog } = ready;
   const at = { file: catalog.shown, locale: catalog.locale };
   const present = new Set(ready.entries.map(({ key }) => key));
-  const missing = sources.flatMap(({ message }): ReadonlyArray<Problem> =>
-    present.has(message.key)
-      ? []
-      : [
-          {
-            code: "CatalogOutOfSync",
-            message: "message missing from the catalog",
-            fix: RUN_EXTRACT,
-            ...at,
-            key: message.key,
-          },
-        ]
+  const missing = sources.flatMap(({ message }) =>
+    present.has(message.key) ? [] : [missingMessageProblem(message.key, at)]
   );
 
   if (missing.length > 0) {

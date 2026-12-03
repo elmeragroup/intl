@@ -14,6 +14,7 @@ import type { CatalogIdentities, ProjectIoFailed } from "./catalog-files";
 import { catalogIdentities, decodeUtf8, ioFailureReason, isUnreadable, readCatalog } from "./catalog-files";
 import type { CatalogText } from "./catalog-plan";
 import {
+  catalogMissingProblem,
   catalogShared,
   duplicateEntryProblem,
   isSourceLocale,
@@ -255,9 +256,7 @@ export const preflightCatalogWith = /* @__PURE__ */ Effect.fn("elmera-intl.prefl
   const at = { file: catalog.shown, locale };
 
   if (read.file === undefined) {
-    return refused([
-      { code: "CatalogMissing", message: `${catalog.shown} does not exist`, fix: RUN_EXTRACT, ...at },
-    ]);
+    return refused([catalogMissingProblem(at)]);
   }
 
   const header = serializerHeaderProblem(read.file, at);

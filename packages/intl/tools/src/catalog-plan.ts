@@ -69,6 +69,36 @@ export function duplicateEntryProblem(
   };
 }
 
+/**
+ * The problem that a configured catalog does not exist, as `check` and the `todo`/`apply` preflight report it.
+ *
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `CatalogMissing` problem.
+ */
+export function catalogMissingProblem(at: { readonly file: string; readonly locale: string }): Problem {
+  return { code: "CatalogMissing", message: `${at.file} does not exist`, fix: RUN_EXTRACT, ...at };
+}
+
+/**
+ * The problem that a catalog lacks a message a source declares, as `check` and the to-do list report it.
+ *
+ * @param key - The message's key.
+ * @param at - The catalog as problems show it, and its locale.
+ * @returns A `CatalogOutOfSync` problem.
+ */
+export function missingMessageProblem(
+  key: string,
+  at: { readonly file: string; readonly locale: string }
+): Problem {
+  return {
+    code: "CatalogOutOfSync",
+    message: "message missing from the catalog",
+    fix: RUN_EXTRACT,
+    ...at,
+    key,
+  };
+}
+
 /** A catalog file with the exact text written to it. */
 export type WrittenCatalog = { readonly locale: string; readonly path: string; readonly text: string };
 
