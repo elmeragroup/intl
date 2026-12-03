@@ -182,6 +182,33 @@ describe("apply's patch input", () => {
     expect(project.read("messages/nb.po")).toBe(before);
   });
 
+  // A patch nested deeper than the call stack holds is still read: 8,000 arrays around an object naming a member twice
+  // is that duplicate's refusal, at its path; 5,500 objects under an unknown member is that member's refusal. Each is a
+  // PatchInvalid (exit 1), never a RangeError's crash.
+  it.for([
+    [
+      "8,000 arrays around a member named twice",
+      `"extra":${"[".repeat(8000)}{"a":1,"a":2}${"]".repeat(8000)}`,
+      `the patch names the member "a" twice at ["extra"]${"[0]".repeat(8000)}`,
+    ],
+    [
+      "5,500 objects under an unknown member",
+      `"extra":${'{"x":'.repeat(5500)}1${"}".repeat(5500)}`,
+      'the patch does not parse: Expected no excess property at ["extra"]',
+    ],
+  ] as const)("refuses a patch nesting %s", async ([, member, message], { project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const text = `{"schemaVersion":1,"locale":"nb","translations":{},${member}}`;
+    const { code, stdout } = await cli(project, ["apply", "--json"], { stdin: [utf8(text)] });
+
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout)).toStrictEqual({
+      schemaVersion: 1,
+      ok: false,
+      problems: [{ code: "PatchInvalid", message, fix: PATCH_FIX }],
+    });
+  });
+
   // A byte order mark before the JSON (as some Windows editors save) is dropped, from a file as from standard input.
   it("reads a patch that starts with a byte order mark", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);

@@ -148,7 +148,7 @@ export function parsePatch(
 ): { readonly _tag: "Patch"; readonly patch: Patch } | { readonly _tag: "Invalid"; readonly reason: string } {
   // Member names as written, before the decoding that reads only the last of two with one name: valid JSON only, so
   // text that is not JSON gets the decoder's own wording.
-  const members = isJson(text) ? scanJsonMembers(text) : undefined;
+  const members = isJson(text) ? scanJsonMembers(text, ["translations"]) : undefined;
 
   if (members?._tag === "Duplicate") {
     const where = members.path.map((name) => `[${JSON.stringify(name)}]`).join("");
@@ -170,7 +170,7 @@ export function parsePatch(
 
   const { locale, translations } = decoded.success;
   // The patch's order is the text's: an object's own keys put integer-like names (an all-digit wire key) first.
-  const wires = members?.namesAt(["translations"]) ?? Object.keys(translations);
+  const wires = members?.names ?? Object.keys(translations);
 
   return {
     _tag: "Patch",

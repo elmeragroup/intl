@@ -1,13 +1,14 @@
 // The member names of a JSON text's objects, as written: `JSON.parse` keeps the last of two members with one name and
 // orders an object's integer-like names first, so a patch that names `locale` twice, or lists an all-digit wire key
 // after another, would be read other than it is written. This scan sees each name once, in the text's order. It
-// reads text `JSON.parse` already accepted, so it checks no syntax.
+// reads text `JSON.parse` already accepted, so it checks no syntax. It walks with a stack of its own, not the call
+// stack, so a text nested as deep as `JSON.parse` takes is scanned too.
 import * as Predicate from "effect/Predicate";
 
 /** Where a member sits: the names (and array indexes) from the document's root to its object. */
 export type JsonPath = ReadonlyArray<string | number>;
 
-/** What a scan found: a name an object holds twice, or each object's member names in the text's order. */
+/** What a scan found: a name an object holds twice, or the member names of the object it was asked to order. */
 export type JsonMembers =
   | {
       readonly _tag: "Duplicate";
@@ -18,25 +19,48 @@ export type JsonMembers =
     }
   | {
       readonly _tag: "Unique";
-      /** The member names of the object at `path`, in the text's order; undefined when no object is there. */
-      readonly namesAt: (path: JsonPath) => ReadonlyArray<string> | undefined;
+      /** The member names of the object at the path asked about, in the text's order; undefined when none is there. */
+      readonly names: ReadonlyArray<string> | undefined;
     };
 
-// An object's place, as one map key: the path as JSON, which no two paths share.
-const pathKey = (path: JsonPath) => JSON.stringify(path);
+/** An object or array the scan is inside: the names it has seen, or the index it is at. */
+type Frame =
+  | {
+      readonly _tag: "Object";
+      /** Its names so far; a Set iterates in insertion order, the text's. */
+      readonly seen: Set<string>;
+      /** The name of the member whose value the scan is in. */
+      name: string;
+    }
+  | {
+      readonly _tag: "Array";
+      /** The index of the element the scan is in. */
+      index: number;
+    };
 
 // The JSON whitespace characters.
 const WHITESPACE = new Set([" ", "\t", "\n", "\r"]);
 
+// The path to the value the innermost of `frames` is in: each frame's member name or index.
+const pathOf = (frames: ReadonlyArray<Frame>): JsonPath =>
+  frames.map((frame) => (frame._tag === "Object" ? frame.name : frame.index));
+
+// Whether two paths are one.
+const samePath = (left: JsonPath, right: JsonPath) =>
+  left.length === right.length && left.every((step, index) => step === right[index]);
+
 /**
  * Scan a JSON text's objects for their member names: the first object, in the text's order, that holds one name
- * twice, or every object's names in order.
+ * twice, or the names of the object at `ordered`, in order. A path is built only for the duplicate it reports, and to
+ * compare with `ordered` an object as deep as it.
  *
  * @param text - A JSON text `JSON.parse` accepts.
- * @returns The first duplicate, or each object's names.
+ * @param ordered - The path of the object whose names the scan gives in order.
+ * @returns The first duplicate, or the ordered object's names.
  */
-export function scanJsonMembers(text: string): JsonMembers {
-  const names = new Map<string, ReadonlyArray<string>>();
+export function scanJsonMembers(text: string, ordered: JsonPath): JsonMembers {
+  const frames: Array<Frame> = [];
+  let names: ReadonlyArray<string> | undefined;
   let at = 0;
   const skip = () => {
     while (WHITESPACE.has(text.charAt(at))) {
@@ -58,90 +82,89 @@ export function scanJsonMembers(text: string): JsonMembers {
     return Predicate.isString(decoded) ? decoded : "";
   };
 
-  // A value at `at`, `at` left after it; the first duplicate found in it, if any.
-  const value = (path: JsonPath): JsonMembers | undefined => {
+  // A member's name at `at`, and the `:` after it, into the object `frame`; the duplicate, when the object holds it.
+  const member = (frame: Extract<Frame, { readonly _tag: "Object" }>): JsonMembers | undefined => {
+    skip();
+    const name = string();
+
+    if (frame.seen.has(name)) {
+      return { _tag: "Duplicate", path: pathOf(frames.slice(0, -1)), name };
+    }
+
+    frame.seen.add(name);
+    frame.name = name;
+    skip();
+    // The `:`.
+    at += 1;
+
+    return undefined;
+  };
+
+  for (;;) {
+    // A value at `at`: an object or array opens a frame, and its first member or element is the next value.
     skip();
     const first = text.charAt(at);
 
-    if (first === "{") {
-      return object(path);
-    }
-
-    if (first === "[") {
+    if (first === "{" || first === "[") {
       at += 1;
       skip();
-      for (let index = 0; text.charAt(at) !== "]"; index += 1) {
-        const found = value([...path, index]);
+      const empty = text.charAt(at) === (first === "{" ? "}" : "]");
+      const frame: Frame =
+        first === "{" ? { _tag: "Object", seen: new Set(), name: "" } : { _tag: "Array", index: 0 };
+      frames.push(frame);
+
+      if (!empty) {
+        const found = frame._tag === "Object" ? member(frame) : undefined;
 
         if (found !== undefined) {
           return found;
         }
 
-        skip();
-
-        if (text.charAt(at) === ",") {
-          at += 1;
-        }
-
-        skip();
+        continue;
       }
-
-      at += 1;
-
-      return undefined;
-    }
-
-    if (first === '"') {
+    } else if (first === '"') {
       string();
-
-      return undefined;
-    }
-
-    // A number, true, false or null: up to the next delimiter.
-    while (at < text.length && !WHITESPACE.has(text.charAt(at)) && !",]}".includes(text.charAt(at))) {
-      at += 1;
-    }
-
-    return undefined;
-  };
-
-  const object = (path: JsonPath): JsonMembers | undefined => {
-    at += 1;
-    const seen = new Set<string>();
-    skip();
-    while (text.charAt(at) !== "}") {
-      skip();
-      const name = string();
-
-      if (seen.has(name)) {
-        return { _tag: "Duplicate", path, name };
+    } else {
+      // A number, true, false or null: up to the next delimiter.
+      while (at < text.length && !WHITESPACE.has(text.charAt(at)) && !",]}".includes(text.charAt(at))) {
+        at += 1;
       }
+    }
 
-      seen.add(name);
-      skip();
-      // The `:`.
-      at += 1;
-      const found = value([...path, name]);
+    // After a value: close each object or array it ends, then step to the next member or element.
+    for (;;) {
+      const frame = frames.at(-1);
 
-      if (found !== undefined) {
-        return found;
+      if (frame === undefined) {
+        return { _tag: "Unique", names };
       }
 
       skip();
 
       if (text.charAt(at) === ",") {
         at += 1;
+
+        if (frame._tag === "Array") {
+          frame.index += 1;
+          break;
+        }
+
+        const found = member(frame);
+
+        if (found !== undefined) {
+          return found;
+        }
+
+        break;
       }
 
-      skip();
+      // The `}` or `]`.
+      at += 1;
+      frames.pop();
+
+      if (frame._tag === "Object" && frames.length === ordered.length && samePath(pathOf(frames), ordered)) {
+        names = [...frame.seen];
+      }
     }
-
-    at += 1;
-    // A Set iterates in insertion order: the text's.
-    names.set(pathKey(path), [...seen]);
-
-    return undefined;
-  };
-
-  return value([]) ?? { _tag: "Unique", namesAt: (path) => names.get(pathKey(path)) };
+  }
 }
