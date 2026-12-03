@@ -18,7 +18,7 @@ import { CatalogFiles, sameBytes } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalog } from "./catalog-preflight";
 import { otherCatalogs, sharedAtWrite } from "./catalog-sync";
-import { printProblems, ProblemsFound } from "./command-run";
+import { dieOnUnclassifiedIo, printProblems, ProblemsFound } from "./command-run";
 import { entryBasis } from "./entry-basis";
 import { scanJsonMembers } from "./json-members";
 import { renderJsonDocument } from "./json-report";
@@ -482,53 +482,53 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
  * @param patch - The parsed patch.
  * @returns The report; I/O the commands do not classify is a defect, as for `check`.
  */
-export const applyReport = /* @__PURE__ */ Effect.fn("elmera-intl.apply")(
-  function* (configPath: string, patch: Patch) {
-    const loaded = yield* loadProject(configPath, patch.locale);
+export const applyReport = /* @__PURE__ */ Effect.fn("elmera-intl.apply")(function* (
+  configPath: string,
+  patch: Patch
+) {
+  const loaded = yield* loadProject(configPath, patch.locale);
 
-    if (loaded._tag === "Refused") {
-      return refuse(loaded.problems);
-    }
+  if (loaded._tag === "Refused") {
+    return refuse(loaded.problems);
+  }
 
-    const { config } = loaded;
-    const resolved = resolveFormats(loaded.formats);
-    const first = yield* attempt(config, patch, resolved);
+  const { config } = loaded;
+  const resolved = resolveFormats(loaded.formats);
+  const first = yield* attempt(config, patch, resolved);
 
-    if (first._tag === "Done") {
-      return first.report;
-    }
+  if (first._tag === "Done") {
+    return first.report;
+  }
 
-    const second = yield* attempt(config, patch, resolved);
+  const second = yield* attempt(config, patch, resolved);
 
-    if (second._tag === "Done") {
-      // A run that judged its entries keeps their results: a retry refused before it judged (the catalog now unreadable,
-      // say) reports the first judgment, nothing written, and the refusal as the run's problems.
-      return second.report._tag === "Refused"
-        ? ({
-            _tag: "Judged",
-            problems: second.report.problems,
-            fields: fieldsOf(first.judged.results, "NotWritten"),
-          } satisfies ApplyReport)
-        : second.report;
-    }
+  if (second._tag === "Done") {
+    // A run that judged its entries keeps their results: a retry refused before it judged (the catalog now unreadable,
+    // say) reports the first judgment, nothing written, and the refusal as the run's problems.
+    return second.report._tag === "Refused"
+      ? ({
+          _tag: "Judged",
+          problems: second.report.problems,
+          fields: fieldsOf(first.judged.results, "NotWritten"),
+        } satisfies ApplyReport)
+      : second.report;
+  }
 
-    const at = { file: second.shown, locale: patch.locale };
+  const at = { file: second.shown, locale: patch.locale };
 
-    return {
-      _tag: "Judged",
-      problems: [
-        {
-          code: "CatalogChanged",
-          message: `${at.file} changed while apply wrote it, on the retry too; nothing was written`,
-          fix: `${rerunTodo(patch.locale)} and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)`,
-          ...at,
-        },
-      ],
-      fields: fieldsOf(second.judged.results, "NotWritten"),
-    } satisfies ApplyReport;
-  },
-  /* @__PURE__ */ Effect.catchTag("ProjectIoFailed", (failure) => Effect.die(failure.cause))
-);
+  return {
+    _tag: "Judged",
+    problems: [
+      {
+        code: "CatalogChanged",
+        message: `${at.file} changed while apply wrote it, on the retry too; nothing was written`,
+        fix: `${rerunTodo(patch.locale)} and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)`,
+        ...at,
+      },
+    ],
+    fields: fieldsOf(second.judged.results, "NotWritten"),
+  } satisfies ApplyReport;
+}, dieOnUnclassifiedIo);
 
 /** A patch as read: its text, or why it could not be read, and the file it came from (undefined: standard input). */
 export type PatchRead =
