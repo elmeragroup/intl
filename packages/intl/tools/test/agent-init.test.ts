@@ -176,16 +176,26 @@ describe("init --agent", () => {
     expect(project.read("AGENTS.md")).toBe(after);
   });
 
-  // A file whose first line ends in a lone CR and whose last ends in a CRLF: the block takes the first break, CR, and
-  // the file's last line already ends in a break, so one CR makes the blank line before the block. Oracle: the bytes
-  // written out by hand: the file, one CR, the CR block, a CR.
-  it("appends after one blank line to a file ending in a break of another kind", async ({ project }) => {
-    project.write("AGENTS.md", "# Project\rworking notes\r\n");
-    const run = await cli(project, "init", "--agent", "--json");
+  // A file whose first line ends in one kind of break and whose last ends in another: the block takes the first break,
+  // and the file's last line already ends in a break, so one more makes the blank line before the block. After a lone
+  // CR, an LF would join it into one CRLF break, so two LFs do. Oracle: the bytes written out by hand per case.
+  it.for([
+    [
+      "a lone CR first, a CRLF last",
+      "# Project\rworking notes\r\n",
+      `# Project\rworking notes\r\n\r${BLOCK.join("\r")}\r`,
+    ],
+    ["an LF first, a lone CR last", "first\nlast\r", `first\nlast\r\n\n${LF_BLOCK}\n`],
+  ] as const)(
+    "appends after one blank line to a file ending in a break of another kind: %s",
+    async ([, before, after], { project }) => {
+      project.write("AGENTS.md", before);
+      const run = await cli(project, "init", "--agent", "--json");
 
-    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
-    expect(project.read("AGENTS.md")).toBe(`# Project\rworking notes\r\n\r${BLOCK.join("\r")}\r`);
-  });
+      expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+      expect(project.read("AGENTS.md")).toBe(after);
+    }
+  );
 
   it("replaces a block in a CRLF file with a CRLF block", async ({ project }) => {
     project.write(
