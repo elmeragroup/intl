@@ -1,13 +1,10 @@
 import { describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
-import { existsSync, linkSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, symlinkSync } from "node:fs";
 import { relative } from "node:path";
 
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
-import { formatPo } from "../src/po";
 import type { SyncResult, WatchMode } from "../src/watch";
 import type { Project } from "./project-fixture";
 import {
@@ -24,7 +21,7 @@ import {
 // the next sync merges it. Unit under test: `watchCatalogs` with the real `CatalogSync`, on the test clock, its catalogs
 // on Node's files, with a hook after a storage operation where a case saves. Oracle: the contract per case, by hand: a
 // msgstr saved during a sync survives and the next sync merges it; every catalog a sync wrote is reported and taken
-// for the watch's own write; locales that share one catalog write it in turn, the last locale's text left.
+// for the watch's own write; locales whose catalogs are one file are refused (`CatalogShared`), nothing written.
 describe("extract --watch keeps a catalog saved during a sync", () => {
   // Native file events, which a test delivers itself through `deliveredEvents`.
   const NATIVE: WatchMode = { _tag: "native" };
@@ -38,7 +35,9 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
         lines.push(
           result._tag === "Written"
             ? `wrote ${result.files.map((file) => relative(project.root, file)).join(", ")}`
-            : result._tag
+            : result._tag === "Failed"
+              ? `failed: ${result.problems.map((problem) => `${problem.code} ${problem.locale ?? ""} ${problem.message}`).join("; ")}`
+              : result._tag
         );
       });
 
@@ -215,13 +214,14 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
           ...live,
           read: (path) =>
             live.read(path).pipe(Effect.tap(() => (path === sv ? yieldingToSave : Effect.void))),
-          write: (path, text, guard) =>
-            live.write(path, text, guard).pipe(
+          write: (write) =>
+            live.write(write).pipe(
               Effect.tap((outcome) =>
                 Effect.suspend(() => {
-                  nbWritten ||= outcome === "written" && path === nb && text.includes(`msgid "Ready"`);
+                  nbWritten ||=
+                    outcome._tag === "Written" && write.path === nb && write.text.includes(`msgid "Ready"`);
 
-                  return path === sv ? yieldingToSave : Effect.void;
+                  return write.path === sv ? yieldingToSave : Effect.void;
                 })
               )
             ),
@@ -302,15 +302,6 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
       event: "da.po",
       atRetryDue: ["wrote messages/nb.po"],
     },
-    {
-      changed: "da.po, a hard link to nb holding the sync's write",
-      setup: (project: Project) => {
-        project.write("messages/nb.po", "");
-        linkSync(project.path("messages/nb.po"), project.path("messages/da.po"));
-      },
-      event: "da.po",
-      atRetryDue: ["wrote messages/nb.po"],
-    },
   ])(
     "times the retry after a superseded sync from a change to $changed",
     ({ setup, event, atRetryDue }, { project }) =>
@@ -351,107 +342,122 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
       })
   );
 
-  // Locales whose catalogs are links to one file write it in turn, as the layer 4 watch did (62bfdb1): every write
-  // reported, and the file left with the last locale's catalog. That text differs from what the watch wrote to the
-  // earlier locales' paths (each catalog's header names its locale), and those paths' change events must still read as
-  // the watch's own (#15). Oracle: the contract by hand: the first sync's report and the last locale's header at once;
-  // five debounces later, with no save and no source change, still that one sync; a new source then makes exactly one
-  // more, and the file holds the last locale's catalog with it.
+  // Locales whose catalogs are links to one file (#120): each locale's write would replace the other's, so the watch's
+  // sync refuses the config before it writes anything, naming each later locale and the first whose file it is. Oracle:
+  // the contract by hand: one failed sync with a `CatalogShared` for sv and for da, each naming nb's catalog; the one
+  // file still holds what the test put there (nothing, or no file for dangling links); five debounces later, still that
+  // one sync.
   it.effect.each([
     {
       link: "symbolic links",
+      nb: "",
       setup: (project: Project) => {
-        mkdirSync(project.path("messages"));
+        project.write("messages/nb.po", "");
         symlinkSync("nb.po", project.path("messages/sv.po"));
         symlinkSync("nb.po", project.path("messages/da.po"));
       },
     },
     {
       link: "hard links",
+      nb: "",
       setup: (project: Project) => {
         project.write("messages/nb.po", "");
         linkSync(project.path("messages/nb.po"), project.path("messages/sv.po"));
         linkSync(project.path("messages/nb.po"), project.path("messages/da.po"));
       },
     },
-  ])(
-    "takes its own writes through $link to one catalog for its own, and syncs no more",
-    ({ setup }, { project }) =>
-      Effect.gen(function* () {
-        project.write(
-          "elmera-intl.json",
-          `{ "include": ["src/**/*.{ts,tsx}"], "catalogs": "messages/{locale}.po", "locales": ["nb", "sv", "da"] }`
-        );
-        setup(project);
-        const reports = recorded(project);
-        yield* startWatch(project, { report: reports.report });
-
-        expect(reports.lines).toEqual(["wrote messages/nb.po, messages/sv.po, messages/da.po"]);
-        expect(project.read("messages/sv.po")).toContain(String.raw`"Language: da\n"`);
-        for (let debounce = 0; debounce < 5; debounce += 1) {
-          yield* TestClock.adjust("1 second");
-        }
-
-        const settled = [...reports.lines];
-        project.write("src/ready.tsx", component("Ready"));
-        for (let debounce = 0; debounce < 5; debounce += 1) {
-          yield* TestClock.adjust("1 second");
-        }
-
-        expect({ settled, after: reports.lines.slice(settled.length) }).toEqual({
-          settled: ["wrote messages/nb.po, messages/sv.po, messages/da.po"],
-          after: ["wrote messages/nb.po, messages/sv.po, messages/da.po"],
-        });
-        expect(project.read("messages/nb.po")).toMatch(/"Language: da\\n"[\s\S]*msgid "Ready"/u);
-      })
-  );
-
-  // A linked group whose first path already holds its locale's catalog: the sync leaves nb.po, the file, as it is and
-  // writes sv's catalog through the link. The watch records what each path reads back after the writes, the paths it
-  // left included, so nb's change event finds its own record. Oracle: the contract by hand: five debounces after the
-  // watch starts, its first sync, which wrote sv alone, is the only one.
-  it.effect("takes a linked catalog it left unwritten for its own, and syncs no more", ({ project }) =>
+    {
+      link: "dangling symbolic links",
+      nb: "absent",
+      setup: (project: Project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("nb.po", project.path("messages/sv.po"));
+        symlinkSync("nb.po", project.path("messages/da.po"));
+      },
+    },
+  ])("refuses locales whose catalogs are $link to one file, writing nothing", ({ setup, nb }, { project }) =>
     Effect.gen(function* () {
       project.write(
         "elmera-intl.json",
-        `{ "include": ["src/**/*.{ts,tsx}"], "catalogs": "messages/{locale}.po", "locales": ["nb"] }`
+        `{ "include": ["src/**/*.{ts,tsx}"], "catalogs": "messages/{locale}.po", "locales": ["nb", "sv", "da"] }`
       );
-      const alone = yield* startWatch(project);
-      yield* Scope.close(alone.scope, Exit.void);
-      project.write("elmera-intl.json", TWO_LOCALES);
-      symlinkSync("nb.po", project.path("messages/sv.po"));
+      setup(project);
       const reports = recorded(project);
       yield* startWatch(project, { report: reports.report });
       for (let debounce = 0; debounce < 5; debounce += 1) {
         yield* TestClock.adjust("1 second");
       }
 
-      expect(reports.lines).toEqual(["wrote messages/sv.po"]);
+      expect(reports.lines).toEqual([
+        "failed: CatalogShared sv sv's catalog is the same file as nb's (messages/nb.po), so each locale's write would replace the other's; " +
+          "CatalogShared da da's catalog is the same file as nb's (messages/nb.po), so each locale's write would replace the other's",
+      ]);
+      expect(existsSync(project.path("messages/nb.po")) ? project.read("messages/nb.po") : "absent").toBe(nb);
     })
   );
 
-  // A write to a catalog absent at the read can make another path reach a file through a link: here da's write creates
-  // `messages/da`, so `sv/catalog.po -> ../da/../nb/catalog.po`, absent at the read, now names nb's catalog. The source
-  // declares no message and nb's catalog holds da's empty one, so sv's guard finds da's text there (written to an absent
-  // path: the sync's own), and once sv's write lands on it, nb's path, present at the read, holds a text this sync wrote
-  // to a path that was absent: the sync's own, and nb is written too. Oracle: the contract by hand
-  // (`isOwnWrite`): the first sync writes all three catalogs and is not superseded.
+  // A write to a catalog absent at the read can make another catalog's link reach a third's file: here da's write
+  // creates `messages/da`, so `sv/catalog.po -> ../da/../nb/catalog.po`, which named no file at the read, now names
+  // nb's catalog. Each write checks the file it lands on against the other catalogs', so da is written and sv's write
+  // is refused, naming nb. A failed sync leaves no record, so da's write is a change: the next sync's check before any
+  // write finds nb's catalog is sv's file, and refuses it the other way round. Oracle: the contract by hand: those two
+  // failed syncs and no more; da's catalog names da; nb's holds the text the test wrote.
   it.effect(
-    "takes its write through a link an absent catalog's write made reachable for its own",
+    "refuses a write a link an earlier write made reachable lands on another catalog through",
     ({ project }) =>
       Effect.gen(function* () {
+        const nb = 'msgid ""\nmsgstr ""\n"Language: nb\\n"\n';
         project.write("src/page.tsx", `export const page = "no message";\n`);
-        project.write("messages/nb/catalog.po", formatPo("da", []));
+        project.write("messages/nb/catalog.po", nb);
         mkdirSync(project.path("messages/sv"));
         symlinkSync("../da/../nb/catalog.po", project.path("messages/sv/catalog.po"));
         configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv", "nb"] });
         const reports = recorded(project);
         yield* startWatch(project, { report: reports.report });
+        for (let debounce = 0; debounce < 5; debounce += 1) {
+          yield* TestClock.adjust("1 second");
+        }
 
-        expect(reports.lines).toEqual([
-          "wrote messages/da/catalog.po, messages/sv/catalog.po, messages/nb/catalog.po",
-        ]);
+        expect({
+          lines: reports.lines,
+          da: project.read("messages/da/catalog.po").includes(String.raw`"Language: da\n"`),
+          nb: project.read("messages/nb/catalog.po"),
+        }).toEqual({
+          lines: [
+            "failed: CatalogShared sv sv's catalog is the same file as nb's (messages/nb/catalog.po), so each locale's write would replace the other's",
+            "failed: CatalogShared nb nb's catalog is the same file as sv's (messages/sv/catalog.po), so each locale's write would replace the other's",
+          ],
+          da: true,
+          nb,
+        });
       })
+  );
+
+  // A link through which a directory da's own write makes lets da's path and sv's reach one missing file:
+  // `sv/catalog.po -> ../da/../da/catalog.po` names no file while `messages/da` is absent, and da's own catalog once
+  // it exists. da's write checks before it makes the directory (no match), makes it, checks again and finds sv's
+  // catalog, so it writes no catalog. A directory is no source and no catalog, so it starts no sync: the refusal stands
+  // until the next change. Oracle: the contract by hand: that one failed sync and no more; `messages/da/` exists,
+  // empty.
+  it.effect("refuses a write whose own directory makes another catalog's link reach it", ({ project }) =>
+    Effect.gen(function* () {
+      project.write("src/page.tsx", `export const page = "no message";\n`);
+      mkdirSync(project.path("messages/sv"), { recursive: true });
+      symlinkSync("../da/../da/catalog.po", project.path("messages/sv/catalog.po"));
+      configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv"] });
+      const reports = recorded(project);
+      yield* startWatch(project, { report: reports.report });
+      for (let debounce = 0; debounce < 5; debounce += 1) {
+        yield* TestClock.adjust("1 second");
+      }
+
+      expect({ lines: reports.lines, da: readdirSync(project.path("messages/da")) }).toEqual({
+        lines: [
+          "failed: CatalogShared da da's catalog is the same file as sv's (messages/sv/catalog.po), so each locale's write would replace the other's",
+        ],
+        da: [],
+      });
+    })
   );
 
   // A translator copies a catalog the watch wrote onto another: nb.po, saved with "Ready" before its source, is left
@@ -557,55 +563,6 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
         nb: false,
       });
       expect(project.read("other/nb.po")).toContain(`msgid "Ready"`);
-    })
-  );
-
-  // An editor's atomic save (write a new file, rename it over the old) breaks a hard link: nb.po becomes a new file,
-  // and da.po keeps the old one. The check before the first write reads every path, nb's included, so the sync is
-  // superseded with nothing written, as at 62bfdb1, and the next sync merges the save.
-  it.effect("writes nothing when an atomic save breaks a hard link after the plan", ({ project }) =>
-    Effect.gen(function* () {
-      project.write(
-        "elmera-intl.json",
-        `{ "include": ["src/**/*.{ts,tsx}"], "catalogs": "messages/{locale}.po", "locales": ["sv", "nb", "da"] }`
-      );
-      project.write("messages/nb.po", "");
-      linkSync(project.path("messages/nb.po"), project.path("messages/da.po"));
-      const da = project.path("messages/da.po");
-      let armed = false;
-      let saved = false;
-      const files = wrapped((live) => ({
-        ...live,
-        read: (path) =>
-          live.read(path).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (armed && !saved && path === da) {
-                  saved = true;
-                  const tmp = project.path("messages/nb.po.tmp");
-                  writeFileSync(
-                    tmp,
-                    project
-                      .read("messages/nb.po")
-                      .replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "Hei"`)
-                  );
-                  renameSync(tmp, project.path("messages/nb.po"));
-                }
-              })
-            )
-          ),
-      }));
-      const reports = recorded(project);
-      yield* startWatch(project, { files, report: reports.report });
-      armed = true;
-      project.write("src/ready.tsx", component("Ready"));
-      yield* TestClock.adjust("1 second");
-
-      expect({ saved, lines: reports.lines.slice(0, 2) }).toEqual({
-        saved: true,
-        lines: ["wrote messages/sv.po, messages/nb.po, messages/da.po", "Superseded"],
-      });
-      expect(project.read("messages/nb.po")).toMatch(/msgid "Hello"\nmsgstr "Hei"[\s\S]*msgid "Ready"/u);
     })
   );
 });

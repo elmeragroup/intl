@@ -56,7 +56,9 @@ export function compileCatalogImport(request: CatalogImportRequest): CatalogImpo
   const file = relative(config.root, request.file);
 
   // A file several locales' catalogs resolve to is refused for each of them, naming them: compiled for one, another's
-  // import would get its plural rules and formats with no error. `check` still passes such a file (#120).
+  // import would get its plural rules and formats with no error. Only the same real path is refused here: a hard link
+  // reaches the import as two paths, each compiled for its own locale. `check`, `extract` and the watch refuse both
+  // (`CatalogShared`, #120), so `check` refuses at least what this refuses.
   if (locale !== undefined && others.length > 0) {
     return failed(
       [request.config],

@@ -45,6 +45,7 @@ describe("problem pages", () => {
     CatalogInvalid: [],
     CatalogMissing: [],
     CatalogOutOfSync: [P],
+    CatalogShared: [],
     CatalogUnreadable: ["PoParseError", P],
     ConfigInvalid: [],
     EmptyMessage: [],

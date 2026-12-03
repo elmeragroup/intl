@@ -24,7 +24,7 @@ export type CatalogText = {
 };
 
 /** A catalog file with the exact text written to it. */
-export type WrittenCatalog = { readonly path: string; readonly text: string };
+export type WrittenCatalog = { readonly locale: string; readonly path: string; readonly text: string };
 
 /** What a Catalog sync read and would write. */
 export type CatalogPlan = {
@@ -99,6 +99,28 @@ function climbsMissing(missing: string, at: CatalogText): Problem {
   };
 }
 
+/** A locale's catalog, as a problem names it. */
+export type CatalogAt = { readonly locale: string; readonly shown: string };
+
+/**
+ * The problem that two locales' catalogs are one file (#120), through a symbolic or a hard link: each locale's write
+ * would replace the other's, and the build would compile one file for two locales. Refused before any write, and at a
+ * write that finds a link an earlier write made reachable.
+ *
+ * @param at - The locale the problem is reported for: the later one, or the one being written.
+ * @param other - The locale whose catalog is the same file.
+ * @returns A `CatalogShared` problem naming both locales and both paths.
+ */
+export function catalogShared(at: CatalogAt, other: CatalogAt): Problem {
+  return {
+    code: "CatalogShared",
+    message: `${at.locale}'s catalog is the same file as ${other.locale}'s (${other.shown}), so each locale's write would replace the other's`,
+    fix: "give each locale a PO of its own",
+    file: at.shown,
+    locale: at.locale,
+  };
+}
+
 /**
  * The problem that a catalog is keyed by another serializer: rewriting it would drop every translation whose key
  * changed.
@@ -154,7 +176,7 @@ export function mergeCatalogs(
     }
 
     const entries = mergeEntries(existing.file?.entries ?? [], messages, unused);
-    outputs.push({ path: catalog.path, text: formatPo(catalog.locale, entries) });
+    outputs.push({ locale: catalog.locale, path: catalog.path, text: formatPo(catalog.locale, entries) });
   }
 
   return { problems, messages: messages.length, read, outputs: problems.length > 0 ? [] : outputs };
