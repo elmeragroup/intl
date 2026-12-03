@@ -5,8 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { join } from "node:path";
 
-import { decodeUtf8, ioEdge, platformFailed } from "./catalog-files";
-import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "./catalog-write";
+import { CatalogFiles, decodeUtf8, platformFailed } from "./catalog-files";
 import { printProblems, ProblemsFound } from "./command-run";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
@@ -145,6 +144,11 @@ const readAgentsFile = /* @__PURE__ */ Effect.fnUntraced(function* (path: string
   return text === undefined ? ({ _tag: "NotUtf8" } as const) : ({ _tag: "Text", text } as const);
 });
 
+/** One try: the file read, planned and written while it still holds what was read, or the file changed meanwhile. */
+type Attempt =
+  | { readonly _tag: "Done"; readonly report: InitReport }
+  | { readonly _tag: "Changed" };
+
 const refusal = (reason: string): InitReport => ({
   _tag: "Refused",
   problems: [
@@ -157,10 +161,54 @@ const refusal = (reason: string): InitReport => ({
   ],
 });
 
-// The file beside the config, planned and, unless unchanged, written: atomically, through the catalogs' writer
-// (`writeCatalogFile`), so an interrupted run leaves the old file or the new one, a symlinked file stays a link, the
-// file keeps its mode, and a read-only one fails with `EACCES`, a crash as every I/O the commands do not classify. A
-// file that is not UTF-8 is refused before any plan: a lenient decoding would write U+FFFD over its bytes.
+// Read the file, plan its text and, unless unchanged, write it through the catalogs' guarded writer
+// (`CatalogFiles.write`): atomically, so an interrupted run leaves the old file or the new one, a symlinked file stays
+// a link, the file keeps its mode, and a read-only one fails with `EACCES`, a crash as every I/O the commands do not
+// classify. The writer reads the file again in the same synchronous call as the write, and writes only while it holds
+// the text the plan was made from, so an editor's save since is never written over.
+const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
+  const read = yield* readAgentsFile(path);
+
+  if (read._tag === "NotUtf8") {
+    return { _tag: "Done", report: refusal("is not UTF-8 text") } satisfies Attempt;
+  }
+
+  const snapshot = read._tag === "Text" ? read.text : undefined;
+  const plan = planBlock(snapshot);
+
+  if (plan._tag === "Invalid") {
+    return { _tag: "Done", report: refusal(plan.reason) } satisfies Attempt;
+  }
+
+  const done = { _tag: "Done", report: { _tag: "Done", fields: { file: path, action: plan.action } } } as const;
+
+  if (plan.action === "unchanged") {
+    return done satisfies Attempt;
+  }
+
+  const files = yield* CatalogFiles;
+  const outcome = yield* files.write({
+    path,
+    text: plan.text,
+    guard: { _tag: "IfHolds", holds: (current) => current === snapshot },
+    others: [],
+  });
+
+  switch (outcome._tag) {
+    case "Written":
+    case "Unchanged":
+      return done satisfies Attempt;
+    case "Changed":
+      return { _tag: "Changed" } satisfies Attempt;
+    case "Shared":
+      // No other path is passed, so no other file can be the one written.
+      return yield* Effect.die(new Error(`${path} was refused as another catalog's file, with none named`));
+  }
+});
+
+// The file beside the config, planned and written (`attempt`). When it changed between the read and the write, it is
+// read and planned once more from its new text; a second change writes nothing and fails as a crash (exit 2), telling
+// the user to rerun: another writer kept saving it.
 const initReport = /* @__PURE__ */ Effect.fn("elmera-intl.init")(
   function* (configPath: string) {
     const loaded = yield* readConfig(configPath);
@@ -170,25 +218,23 @@ const initReport = /* @__PURE__ */ Effect.fn("elmera-intl.init")(
     }
 
     const path = join(loaded.config.root, AGENTS_MD);
-    const read = yield* readAgentsFile(path);
+    const first = yield* attempt(path);
 
-    if (read._tag === "NotUtf8") {
-      return refusal("is not UTF-8 text");
+    if (first._tag === "Done") {
+      return first.report;
     }
 
-    const plan = planBlock(read._tag === "Text" ? read.text : undefined);
+    const second = yield* attempt(path);
 
-    if (plan._tag === "Invalid") {
-      return refusal(plan.reason);
+    if (second._tag === "Done") {
+      return second.report;
     }
 
-    if (plan.action !== "unchanged") {
-      yield* ioEdge("write", () => {
-        writeCatalogFile(NODE_CATALOG_WRITE_OPS, path, plan.text);
-      });
-    }
-
-    return { _tag: "Done", fields: { file: path, action: plan.action } } satisfies InitReport;
+    return yield* Effect.die(
+      new Error(
+        `${path} changed while init --agent wrote it, on the retry too; nothing was written. Rerun \`elmera-intl init --agent\` once nothing else is saving it`
+      )
+    );
   },
   /* @__PURE__ */ Effect.catchTag("ProjectIoFailed", (failure) => Effect.die(failure.cause))
 );

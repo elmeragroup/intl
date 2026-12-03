@@ -7,6 +7,8 @@ import { Buffer } from "node:buffer";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
+import type { CatalogFileSystem } from "../src/catalog-files";
+import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
 import { CliPlatform, cliProgram, exitCodeOf } from "../src/cli-run";
 import { projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
@@ -51,6 +53,11 @@ type CliRun = { readonly code: number; readonly stdout: string; readonly stderr:
 
 // `cliProgram` in-process, its exit read as the executable reads it; a crash rejects with the thrown Error.
 async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
+  return cliWith(project, NODE_CATALOG_FILES, args);
+}
+
+// `cli`, its guarded writes run through `files`.
+async function cliWith(project: Project, files: CatalogFileSystem, args: ReadonlyArray<string>): Promise<CliRun> {
   let stdout = "";
   let stderr = "";
   const io = Reporter.layer({
@@ -67,7 +74,7 @@ async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
         Effect.provide([
           CliPlatform,
           io,
-          Layer.provideMerge(CatalogSync.layer(), projectServices()),
+          Layer.provideMerge(CatalogSync.layer(), projectServices(CatalogFiles.layer(files))),
           FileEvents.layer(),
         ])
       )
@@ -290,6 +297,50 @@ describe("init --agent", () => {
     expect((await cli(project, "init", "--agent", "--json")).stdout).toBe(
       doneDocument(agentsPath(project), "unchanged")
     );
+  });
+
+  // Another writer saving between the read and the write: the run reads and plans again from the saved text, and
+  // writes the block into it, so the save survives.
+  it("plans again from a save that lands before its write", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\n");
+    let saves = 0;
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      read: (path) => {
+        if (saves === 0) {
+          saves += 1;
+          writeFileSync(path, "# Project\n\nSaved meanwhile.\n");
+        }
+
+        return NODE_CATALOG_FILES.read(path);
+      },
+    };
+    const run = await cliWith(project, files, ["init", "--agent", "--json"]);
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+    expect(project.read("AGENTS.md")).toBe(`# Project\n\nSaved meanwhile.\n\n${LF_BLOCK}\n`);
+  });
+
+  // A save before each write: nothing is written over it, and the run fails as a crash (exit 2), telling the user to
+  // rerun. The file holds the last save.
+  it("writes nothing and fails when the file changes before both writes", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\n");
+    let saves = 0;
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      read: (path) => {
+        saves += 1;
+        writeFileSync(path, `# Project\n\nSave ${saves}.\n`);
+
+        return NODE_CATALOG_FILES.read(path);
+      },
+    };
+
+    await expect(cliWith(project, files, ["init", "--agent", "--json"])).rejects.toThrow(
+      `${agentsPath(project)} changed while init --agent wrote it, on the retry too; nothing was written. Rerun \`elmera-intl init --agent\` once nothing else is saving it`
+    );
+    expect(saves).toBe(2);
+    expect(project.read("AGENTS.md")).toBe("# Project\n\nSave 2.\n");
   });
 
   // Every command the block names is one the CLI runs, with `--config` where the block says to pass it: with its
