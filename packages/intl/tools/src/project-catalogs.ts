@@ -41,7 +41,7 @@ export function catalogLocales(config: ProjectConfig, file: string): ReadonlyArr
   const { base, rest } = nearestReal(resolve(file), identityPathSync);
   const real = join(base, ...rest);
 
-  return config.locales.filter((locale) => catalogRealPath(catalogPath(config, locale)) === real);
+  return config.locales.filter((locale) => missingTarget(catalogPath(config, locale))?.path === real);
 }
 
 // The file a write lands on, on its nearest existing ancestor's real path as the kernel resolves it, or none when a
@@ -51,11 +51,6 @@ function missingTarget(path: string): { readonly path: string; readonly existing
   const { base, rest } = nearestReal(path, identityPathSync);
 
   return rest.includes("..") ? undefined : { path: join(base, ...rest), existing: base };
-}
-
-// A catalog's real path, as `missingTarget` resolves it.
-function catalogRealPath(path: string): string | undefined {
-  return missingTarget(path)?.path;
 }
 
 // A guard on the dangling-link walk below, which runs only on a chain the kernel already followed to a missing file
