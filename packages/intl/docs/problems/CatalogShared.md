@@ -10,7 +10,7 @@ A write can also find it: when a directory an earlier write in the same run made
 
 ## Why it fails
 
-Each locale's catalog holds that locale's translations, header and plural forms. Written through one file, `extract` and the watch write one locale's catalog over the other's, so the translations of the locale written first are lost. The build ships no locale another's plural rules: it refuses a catalog import whose real path is several locales' catalogs, and compiles a hard-linked file with each locale's own rules.
+Each locale's catalog holds that locale's translations under that locale's header. Written through one file, `extract` and the watch rewrite it once for each locale: its `msgstr` values survive, since each rewrite keeps the file's translations, but its `Language` header flips to whichever locale was written last, and with it the plural rules a PO editor or translation platform reads for the file. Both locales then share one set of translations, which can be right for at most one of them. The build ships no locale another's plural rules: it refuses a catalog import whose real path is several locales' catalogs, and compiles a hard-linked file with each locale's own rules.
 
 ## Fix
 
