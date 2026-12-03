@@ -23,8 +23,6 @@ export type KnownProblemCode = {
 export type UnknownProblemCode = {
   /** The tag. */
   readonly _tag: "UnknownProblemCode";
-  /** The argument as given. */
-  readonly given: string;
   /** The codes nearest to it, in the registry's order; empty when none is near. */
   readonly nearest: ReadonlyArray<ProblemCode>;
 };
@@ -57,7 +55,7 @@ export function parseProblemCode(given: string): KnownProblemCode | UnknownProbl
       ? []
       : distances.filter(({ distance }) => distance === least).map(({ candidate }) => candidate);
 
-  return { _tag: "UnknownProblemCode", given, nearest };
+  return { _tag: "UnknownProblemCode", nearest };
 }
 
 // Levenshtein distance between two strings, by UTF-16 code unit.
