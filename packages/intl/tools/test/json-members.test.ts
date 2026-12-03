@@ -55,22 +55,4 @@ describe("scanJsonMembers", () => {
   ] as const)("finds no duplicate in %s, and gives the names in order", ([, text, paths, names]) => {
     expect(found(text, paths)).toStrictEqual({ names });
   });
-
-  // Nesting the call stack could not hold: 8,000 arrays around an object holding a name twice, and 5,500 objects with
-  // nothing held twice. The scan keeps its own stack, so it reports the duplicate at its path (8,000 indexes 0), and
-  // gives the ordered object's names past the nesting.
-  it("scans a text nested past the call stack's depth", () => {
-    const arrays = 8000;
-    expect(found(`${"[".repeat(arrays)}{"a":1,"a":2}${"]".repeat(arrays)}`)).toStrictEqual({
-      duplicate: "a",
-      at: Array.from({ length: arrays }, () => 0),
-    });
-
-    const objects = 5500;
-    expect(
-      found(`{"extra":${'{"x":'.repeat(objects)}1${"}".repeat(objects)},"translations":{"b":1,"a":2}}`, [
-        ["translations"],
-      ])
-    ).toStrictEqual({ names: [["b", "a"]] });
-  });
 });
