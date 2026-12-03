@@ -565,7 +565,7 @@ describe("check", () => {
         "PluralCountDropped",
         "nb",
         plural,
-        "{n, plural} arm `other` renders one text for 0 and 2 without showing the count, where the source shows it",
+        "{n, plural} arm `other` renders one text for 0 and 2 without showing the count, where the source tells them apart",
         "show the count in that arm (`#` or {n, number}), or give the counts it covers arms of their own (`=N` for one number) in the msgstr in messages/nb.po",
       ],
       [

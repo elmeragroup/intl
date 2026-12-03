@@ -38,14 +38,17 @@ type Value =
 
 const NO_MATCH: Value = { _tag: "NoMatch" };
 
-/** An arm of a translation's plural that renders one text for two or more sampled counts, none of them shown. */
+/**
+ * An arm of a translation's plural that renders one leaf for two or more sampled counts the source tells apart, without
+ * showing the count.
+ */
 export type DroppedCount = {
   /** The selector's argument. */
   readonly argument: string;
   readonly type: PluralType;
   /** The arm's key. */
   readonly key: string;
-  /** The two smallest sampled counts the arm renders without showing the count. */
+  /** The two smallest sampled counts the arm renders through one leaf without showing the count. */
   readonly witnesses: readonly [number, number];
 };
 
@@ -60,31 +63,36 @@ export type DroppedExactCase = {
 };
 
 /**
- * What the two rules found in one translation, or why they stood down for it: more than `MAX_PATHS` paths, or an
- * argument one message selects on as text and the other as a number (an `ArgumentKindMismatch` or
- * `ArgumentKindConflict`, reported as such).
+ * What the two rules found in one translation, or why they stood down for it: a locale Node has no plural rules for
+ * (see `pluralCategories`), more than `MAX_PATHS` paths, or an argument one message selects on as text and the other as
+ * a number (an `ArgumentKindMismatch` or `ArgumentKindConflict`, reported as such).
  */
 export type PluralPaths =
   | {
       readonly _tag: "Judged";
-      /** Empty when Node has no plural rules for the locale (see `pluralCategories`). */
       readonly droppedCounts: ReadonlyArray<DroppedCount>;
       readonly droppedExactCases: ReadonlyArray<DroppedExactCase>;
     }
-  | { readonly _tag: "StoodDown"; readonly reason: "paths" | "kinds" };
+  | { readonly _tag: "StoodDown"; readonly reason: "locale" | "paths" | "kinds" };
 
 // One side of the comparison: a message and the locale whose rules its plurals select by.
-type Side = { readonly ast: ReadonlyArray<Element>; readonly locale: string };
+// `index` numbers its selectors in the order they are written.
+type Side = {
+  readonly ast: ReadonlyArray<Element>;
+  readonly locale: string;
+  readonly index: ReadonlyMap<Selector, number>;
+};
 
 // A dispatch class: the value the paths render it with, and the sampled counts it holds (none for a select argument, or
 // an exact key outside the sample).
 type DispatchClass = { readonly value: Value; readonly sample: Array<number> };
 
-// What one message renders on one path: the arms it enters, the arguments it prints, and the plurals whose `#` it prints.
+// What one message renders on one path: the arms it enters, the leaf they make (every arm entered, in order), and the
+// arguments whose value it displays, as `{A}`, `{A, number}` or a `#` bound to a plural on `A`.
 type Rendered = {
   readonly entered: ReadonlyArray<{ readonly selector: Selector; readonly key: string }>;
-  readonly printed: ReadonlySet<string>;
-  readonly pounds: ReadonlySet<Selector>;
+  readonly leaf: string;
+  readonly shown: ReadonlySet<string>;
 };
 
 type Path = ReadonlyMap<string, DispatchClass>;
@@ -102,14 +110,19 @@ export function judgePluralPaths(
   translation: ReadonlyArray<Element>,
   locale: string
 ): PluralPaths {
-  const sides = {
-    source: { ast: source, locale: SOURCE_LOCALE },
-    translation: { ast: translation, locale },
-  } as const satisfies Record<string, Side>;
+  // Both rules dispatch the translation by its locale's rules: another language's would judge a text it does not render.
+  if (pluralCategories(locale, "cardinal") === undefined) {
+    return { _tag: "StoodDown", reason: "locale" };
+  }
+
   const selectors = {
     source: selectorsOf(source),
     translation: selectorsOf(translation),
   };
+  const sides = {
+    source: { ast: source, locale: SOURCE_LOCALE, index: new Map(selectors.source.map((s, i) => [s, i])) },
+    translation: { ast: translation, locale, index: new Map(selectors.translation.map((s, i) => [s, i])) },
+  } as const satisfies Record<string, Side>;
   const all = [
     ...selectors.source.map((s) => ({ s, side: sides.source })),
     ...selectors.translation.map((s) => ({ s, side: sides.translation })),
@@ -147,10 +160,7 @@ export function judgePluralPaths(
 
   return {
     _tag: "Judged",
-    droppedCounts:
-      pluralCategories(locale, "cardinal") === undefined
-        ? []
-        : droppedCounts(rendered, selectors.source, selectors.translation),
+    droppedCounts: droppedCounts(rendered, selectors.translation),
     droppedExactCases: droppedExactCases(rendered, selectors.source),
   };
 }
@@ -171,7 +181,8 @@ function selectorsOf(ast: ReadonlyArray<Element>): Array<Selector> {
 }
 
 // One argument's dispatch classes, over its candidates: for a plural argument the sample, each value of it shifted by
-// every offset on the argument, and every `=N` key; for a select argument every key but `other`, and one value matching
+// every offset on the argument that stays a count (a negative offset shifts some below zero), and every `=N` key, a
+// negative one included; for a select argument every key but `other`, and one value matching
 // none (which `other` renders).
 function dispatchClasses(
   on: ReadonlyArray<{ readonly s: Selector; readonly side: Side }>
@@ -189,7 +200,11 @@ function dispatchClasses(
     candidates.set("none", NO_MATCH);
   } else {
     for (const offset of new Set([0, ...on.map(({ s }) => (s.type === 6 ? s.offset : 0))])) {
-      BASE_SAMPLE.forEach((value) => sample.add(value + offset));
+      BASE_SAMPLE.forEach((value) => {
+        if (value + offset >= 0) {
+          sample.add(value + offset);
+        }
+      });
     }
     sample.forEach((count) => candidates.set(`c${count}`, { _tag: "Count", count }));
     on.forEach(({ s }) =>
@@ -267,17 +282,17 @@ function categoryOf(locale: string, type: PluralType, value: number): string {
 }
 
 // Render one side on one path. `#` binds to the innermost enclosing plural, as the parser binds it: a select resets it
-// (the parser reads a `#` under a select as literal text, and the runtime renders it so, icu.ts `OP_SELECT`).
+// (the parser reads a `#` under a select as literal text, and the runtime renders it so, icu.ts `OP_SELECT`). A bound
+// `#` displays its plural's argument, less the offset: the count all the same, whichever plural on it binds it.
 function render(side: Side, path: Path): Rendered {
   const entered: Array<{ readonly selector: Selector; readonly key: string }> = [];
-  const printed = new Set<string>();
-  const pounds = new Set<Selector>();
+  const shown = new Set<string>();
   const walk = (elements: ReadonlyArray<Element>, plural: Plural | undefined): void => {
     for (const element of elements) {
       switch (element.type) {
         case 1:
         case 2:
-          printed.add(element.value);
+          shown.add(element.value);
           break;
         case 5:
         case 6: {
@@ -290,7 +305,7 @@ function render(side: Side, path: Path): Rendered {
         }
         case 7:
           if (plural !== undefined) {
-            pounds.add(plural);
+            shown.add(plural.value);
           }
           break;
         case 8:
@@ -302,77 +317,107 @@ function render(side: Side, path: Path): Rendered {
     }
   };
   walk(side.ast, undefined);
+  // Selectors are distinct objects of one AST: their position in it names them.
+  const leaf = entered.map(({ selector, key }) => `${side.index.get(selector) ?? -1}:${key}`).join("\u0000");
 
-  return { entered, printed, pounds };
+  return { entered, leaf, shown };
 }
 
 type RenderedPath = { readonly path: Path; readonly source: Rendered; readonly translation: Rendered };
 
-// Per plural arm of one side, the sampled counts it renders on paths where its output does not show the count: no `#`
-// bound to its selector, and no `{A}` or `{A, number}` anywhere the message renders.
-function uncounted(
-  rendered: ReadonlyArray<RenderedPath>,
-  side: "source" | "translation"
-): Map<Selector, Map<string, Set<number>>> {
-  const covered = new Map<Selector, Map<string, Set<number>>>();
-  for (const { path, [side]: out } of rendered) {
-    for (const { selector, key } of out.entered) {
-      if (selector.type !== 6 || out.printed.has(selector.value) || out.pounds.has(selector)) {
-        continue;
-      }
-
-      const arms = covered.get(selector) ?? new Map<string, Set<number>>();
-      covered.set(selector, arms);
-      const values = arms.get(key) ?? new Set<number>();
-      arms.set(key, values);
-      path.get(selector.value)?.sample.forEach((value) => values.add(value));
+// Per argument, the sampled counts each source leaf renders. A leaf only one count renders tells that count apart from
+// every other, as a `#` would: `one {One goal}` is 1 alone, `=0 {No goals}` 0 alone.
+function sourceLeaves(rendered: ReadonlyArray<RenderedPath>): Map<string, Map<string, Set<number>>> {
+  const leaves = new Map<string, Map<string, Set<number>>>();
+  for (const { path, source } of rendered) {
+    for (const [argument, { sample }] of path) {
+      const of = leaves.get(argument) ?? new Map<string, Set<number>>();
+      leaves.set(argument, of);
+      const values = of.get(source.leaf) ?? new Set<number>();
+      of.set(source.leaf, values);
+      sample.forEach((value) => values.add(value));
     }
   }
 
-  return covered;
+  return leaves;
 }
 
-// `PluralCountDropped`: a translation arm rendering two or more sampled counts without showing the count, on an
-// argument whose source shows the count in every non-exact arm that renders two or more.
+// `PluralCountDropped`, per assignment: a translation arm's witnesses are the sampled counts (with the rest of the path)
+// on which the translation renders it without showing the count while the source, on the same assignment, shows it or
+// renders a leaf no other count renders. The arm fails when two witnesses render through one translation leaf: the same
+// text for counts the source tells apart.
 function droppedCounts(
   rendered: ReadonlyArray<RenderedPath>,
-  sourceSelectors: ReadonlyArray<Selector>,
   translationSelectors: ReadonlyArray<Selector>
 ): Array<DroppedCount> {
-  const source = uncounted(rendered, "source");
-  const exempt = new Set(
-    sourceSelectors.flatMap((selector) =>
-      [...(source.get(selector) ?? [])].some(([key, values]) => !key.startsWith("=") && values.size >= 2)
-        ? [selector.value]
-        : []
-    )
-  );
-  const translation = uncounted(rendered, "translation");
+  const leaves = sourceLeaves(rendered);
+  const witnesses = new Map<Selector, Map<string, Map<string, Set<number>>>>();
+  for (const { path, source, translation } of rendered) {
+    for (const { selector, key } of translation.entered) {
+      const argument = selector.value;
+      const sample = path.get(argument)?.sample ?? [];
+
+      if (
+        selector.type !== 6 ||
+        sample.length === 0 ||
+        translation.shown.has(argument) ||
+        !(source.shown.has(argument) || (leaves.get(argument)?.get(source.leaf)?.size ?? 0) < 2)
+      ) {
+        continue;
+      }
+
+      const arms = witnesses.get(selector) ?? new Map<string, Map<string, Set<number>>>();
+      witnesses.set(selector, arms);
+      const byLeaf = arms.get(key) ?? new Map<string, Set<number>>();
+      arms.set(key, byLeaf);
+      const values = byLeaf.get(translation.leaf) ?? new Set<number>();
+      byLeaf.set(translation.leaf, values);
+      sample.forEach((value) => values.add(value));
+    }
+  }
+
   // One arm repeated in several branches (a plural under each arm of a select) is reported once, at its first.
   const reported = new Set<string>();
 
   return translationSelectors.flatMap((selector) => {
-    if (selector.type !== 6 || exempt.has(selector.value)) {
+    if (selector.type !== 6) {
       return [];
     }
 
-    const arms = translation.get(selector) ?? new Map<string, Set<number>>();
+    const arms = witnesses.get(selector) ?? new Map<string, Map<string, Set<number>>>();
 
     return Object.keys(selector.options).flatMap((key): Array<DroppedCount> => {
-      const [first, second] = [...(arms.get(key) ?? [])].toSorted((a, b) => a - b);
-
+      const pair = smallestPair(arms.get(key)?.values() ?? []);
       const type = selector.pluralType ?? "cardinal";
       const id = `${selector.value}\u0000${type}\u0000${key}`;
 
-      if (first === undefined || second === undefined || reported.has(id)) {
+      if (pair === undefined || reported.has(id)) {
         return [];
       }
 
       reported.add(id);
 
-      return [{ argument: selector.value, type, key, witnesses: [first, second] }];
+      return [{ argument: selector.value, type, key, witnesses: pair }];
     });
   });
+}
+
+// The smallest two values one set holds, over every set holding two or more: first by the first, then the second.
+function smallestPair(sets: Iterable<ReadonlySet<number>>): readonly [number, number] | undefined {
+  let best: readonly [number, number] | undefined;
+  for (const values of sets) {
+    const [first, second] = [...values].toSorted((a, b) => a - b);
+
+    if (
+      first !== undefined &&
+      second !== undefined &&
+      (best === undefined || first < best[0] || (first === best[0] && second < best[1]))
+    ) {
+      best = [first, second];
+    }
+  }
+
+  return best;
 }
 
 // `ExactCaseDropped`: for each source `=N` arm on `(A, type)`, each path on which the source renders through it with

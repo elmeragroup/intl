@@ -462,7 +462,7 @@ function pathProblems(
   return [
     ...judged.droppedCounts.map(({ argument, type, key, witnesses: [first, second] }): Problem => ({
       code: "PluralCountDropped",
-      message: `${selectorOf(argument, type)} arm \`${key}\` renders one text for ${first} and ${second} without showing the count, where the source shows it`,
+      message: `${selectorOf(argument, type)} arm \`${key}\` renders one text for ${first} and ${second} without showing the count, where the source tells them apart`,
       fix: `show the count in that arm (\`#\` or {${argument}, number}), or give the counts it covers arms of their own (\`=N\` for one number) in the msgstr in ${at.file}`,
       ...at,
     })),

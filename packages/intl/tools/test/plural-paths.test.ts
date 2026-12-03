@@ -20,6 +20,7 @@ const CATEGORIES: ReadonlyArray<readonly [string, "cardinal" | "ordinal", number
   ["pt", "cardinal", 0, "one"],
   ["pt", "cardinal", 1, "one"],
   ["pt", "cardinal", 2, "other"],
+  ["pt", "cardinal", -1, "one"],
   ["nb", "cardinal", 0, "other"],
   ["sv", "cardinal", 0, "other"],
   ["fi", "cardinal", 0, "other"],
@@ -55,7 +56,7 @@ const judge = (source: string, translation: string, locale: string) =>
     .map(({ code, message }) => `${code}: ${message}`);
 
 const dropped = (selector: string, key: string, first: number, second: number) =>
-  `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${first} and ${second} without showing the count, where the source shows it`;
+  `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${first} and ${second} without showing the count, where the source tells them apart`;
 
 const GOALS = "{n, plural, one {# goal} other {# goals}}";
 const FILES = "{n, plural, one {# file} other {# files}}";
@@ -194,6 +195,46 @@ describe("PluralCountDropped", () => {
       "{n, selectordinal, one {#st} two {#nd} few {#rd} other {th}}",
       [dropped("{n, selectordinal}", "other", 0, 4)],
     ],
+    // On `s = hide` the source renders "Goals" for every count, the translation "Ziele": neither shows it there.
+    [
+      "a branch where the source hides the count too",
+      "{s, select, hide {Goals} other {{n, plural, other {# goals}}}}",
+      "de",
+      "{n, plural, other {{s, select, hide {Ziele} other {{n, number} Ziele}}}}",
+      [],
+    ],
+    // `one` takes 0 and 1, but an inner `=0` renders 0 through another leaf than 1.
+    [
+      "pt one split by an inner =0",
+      GOALS,
+      "pt",
+      "{n, plural, one {{n, plural, =0 {Nenhuma meta} other {Uma meta}}} other {# metas}}",
+      [],
+    ],
+    // The outer plural's `#` shows n inside the inner plural's arms.
+    [
+      "a # bound to an enclosing plural on the same argument",
+      GOALS,
+      "de",
+      "{n, plural, other {# {n, plural, one {Ziel} other {Ziele}}}}",
+      [],
+    ],
+    // A `#` under offset:1 displays n - 1: still the count, shown beside the second plural.
+    [
+      "a # under an offset beside another plural on the same argument",
+      "{n, plural, offset:1 other {#}} {n, plural, offset:1 one {other user} other {other users}} waiting",
+      "nb",
+      "{n, plural, offset:1 other {#}} {n, plural, offset:1 one {annen bruker} other {andre brukere}} venter",
+      [],
+    ],
+    // With offset:-1 `one` is n + 1 in pt's 0 and 1: among counts, n = 0 alone (n = -1 is none).
+    [
+      "pt one under a negative offset",
+      "{n, plural, offset:-1 one {One person} other {# people}}",
+      "pt",
+      "{n, plural, offset:-1 one {Uma pessoa} other {# pessoas}}",
+      [],
+    ],
     // `oc` has no plural rules in Node, which would judge it by another language's.
     [
       "a locale Node has no plural rules for",
@@ -254,6 +295,14 @@ describe("ExactCaseDropped", () => {
       "nb",
       "{role, select, vip {{n, plural, other {# ting}}} other {{n, plural, =0 {ingenting} other {# ting}}}}",
       [exact("{n, plural}", "=0", 'n = 0, role = "vip"')],
+    ],
+    // `oc` has no plural rules in Node: the rule does not dispatch the translation by another language's.
+    [
+      "a locale Node has no plural rules for",
+      NONE,
+      "oc",
+      "{n, plural, one {# objectiu} other {# objectius}}",
+      [],
     ],
     [
       "an outer =5000 enclosing the selector on n",
