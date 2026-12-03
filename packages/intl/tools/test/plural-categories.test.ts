@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
 
+import { resolveFormats } from "@elmeragroup/intl/internal/icu";
+
+import { judgeTranslation, sourceSlots } from "../src/catalog-check";
 import { parseIcu } from "../src/icu-parse";
 import type { PluralType } from "../src/plural-categories";
 import { pluralCategories, unselectedArms } from "../src/plural-categories";
@@ -36,6 +39,7 @@ describe("plural categories", () => {
     );
   });
 
+  // The guard applies to every locale in the table: none stands down.
   test.for(TABLE)("the rule reads %s %s as the table does", ([locale, type, categories]) => {
     expect(sorted(pluralCategories(locale, type))).toEqual(categories);
   });
@@ -84,5 +88,36 @@ describe("unselected arms", () => {
 
   test("stands down for a locale Node has no plural rules for", () => {
     expect(arms("{n, plural, few {#} other {#}}", "oc")).toBe("stood down");
+  });
+});
+
+// Unit under test: `judgeTranslation`'s two outputs for one Finnish entry. Oracle: CLDR (fi cardinals are one and other,
+// so `few` is never selected) and the ICU parser's required inner `other` under an outer `one` on the same argument,
+// which no value reaches (compile.test.ts lists it as shadowed): the dead category is a problem, and only the shadowed
+// arm stays information.
+describe("judging a translation", () => {
+  test("reports an arm of a category the locale never selects as a problem, not as an unreachable arm", () => {
+    const source = "{n, plural, one {{n, plural, one {#} other {#}}} other {# items}}";
+    const translation =
+      "{n, plural, one {{n, plural, one {#} other {#}}} few {# kohdetta} other {# kohdetta}}";
+    const judged = judgeTranslation(
+      { source, context: undefined, translation, references: [], comments: [], flags: [] },
+      source,
+      sourceSlots(source),
+      { file: "messages/fi.po", locale: "fi", formats: resolveFormats(undefined) }
+    );
+
+    expect([
+      judged.problems.map(({ code, message }) => [code, message]),
+      judged.unreachable.map(({ arm, reason }) => `${arm} ${reason}`),
+    ]).toEqual([
+      [
+        [
+          "PluralCategoryUnreachable",
+          "{n, plural} arm `few` is a category fi never selects (its cardinal categories: one, other)",
+        ],
+      ],
+      ["n:one>n:other shadowed"],
+    ]);
   });
 });
