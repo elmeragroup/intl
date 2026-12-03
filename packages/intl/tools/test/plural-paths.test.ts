@@ -61,6 +61,18 @@ const judge = (source: string, translation: string, locale: string) =>
 const dropped = (selector: string, key: string, first: number, second: number) =>
   `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${first} and ${second} without showing the count, where the source tells them apart`;
 
+const droppedEach = (
+  selector: string,
+  first: string,
+  firstCount: number,
+  second: string,
+  secondCount: number
+) =>
+  `PluralCountDropped: ${selector} arms \`${first}\` for ${firstCount} and \`${second}\` for ${secondCount} render one text without showing the count, where the source tells them apart`;
+
+const droppedBranch = (selector: string, key: string, argument: string, first: number, second: number) =>
+  `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${argument} = ${first} and ${argument} = ${second}, with no plural on ${argument} and without showing it, where the source tells them apart`;
+
 const GOALS = "{n, plural, one {# goal} other {# goals}}";
 const FILES = "{n, plural, one {# file} other {# files}}";
 
@@ -269,13 +281,49 @@ describe("PluralCountDropped", () => {
       "{n, plural, one {{n, plural, =0 {Nenhuma meta} other {Uma meta}}} other {# metas}}",
       [],
     ],
-    // 0 and 1 render one text through two arms of one plural, sharing none: the problem names the smaller count's arm.
+    // 0 and 1 render one text through two arms of one plural, sharing none: the problem names each count's own arm (the
+    // runtime takes `=0` for 0 and pt's `one` for 1), not one arm for both.
     [
       "one text for 0 and 1 through =0 and one",
       "{n, plural, =0 {# goals} one {One goal} other {# goals}}",
       "pt",
       "{n, plural, =0 {Uma meta} one {Uma meta} other {# metas}}",
-      [dropped("{n, plural}", "=0", 0, 1)],
+      [droppedEach("{n, plural}", "=0", 0, "one", 1)],
+    ],
+    // The reviewer's: the source's `=0 {No goals}` and `one {One goal}` are each one count's alone.
+    [
+      "one text for 0 and 1 through =0 and one, a source with words of its own for each",
+      "{n, plural, =0 {No goals} one {One goal} other {# goals}}",
+      "pt",
+      "{n, plural, =0 {Uma meta} one {Uma meta} other {# metas}}",
+      [droppedEach("{n, plural}", "=0", 0, "one", 1)],
+    ],
+    // Where `view` is `compact` the translation has no plural on n: "In der Warteschlange" for 0 and 1, which the source
+    // shows ("Waiting: 0", "Waiting: 1"). No arm on n to name, so the problem names the branch.
+    [
+      "a branch whose plural the translation replaces with one text",
+      "{view, select, compact {Waiting: {n, number}} other {{n, plural, one {# person is waiting} other {# people are waiting}}}}",
+      "de",
+      "{view, select, compact {In der Warteschlange} other {{n, plural, one {# Person wartet} other {# Personen warten}}}}",
+      [droppedBranch("{view, select}", "compact", "n", 0, 1)],
+    ],
+    [
+      "a select branch dropping the source's plural",
+      "{mode, select, summary {{n, plural, one {# goal} other {# goals}}} other {{n, plural, one {Total: # goal} other {Total: # goals}}}}",
+      "de",
+      "{mode, select, summary {Ziele} other {{n, plural, one {Gesamt: # Ziel} other {Gesamt: # Ziele}}}}",
+      [droppedBranch("{mode, select}", "summary", "n", 0, 1)],
+    ],
+    // No selector at all: "Ziele" for every count, which the source shows. (PlaceholderMismatch reports the missing
+    // {n} too; this rule says what that costs the reader.)
+    [
+      "a translation without the plural or the count",
+      GOALS,
+      "de",
+      "Ziele",
+      [
+        "PluralCountDropped: the translation renders one text for n = 0 and n = 1, with no plural on n and without showing it, where the source tells them apart",
+      ],
     ],
     // Another argument printed beside the plural is held fixed: the source tells 1 apart ("One goal"), no other count.
     [

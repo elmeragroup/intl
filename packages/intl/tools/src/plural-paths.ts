@@ -39,18 +39,32 @@ type Value =
 
 const NO_MATCH: Value = { _tag: "NoMatch" };
 
+/** An arm of a selector: its argument, its kind and its key. */
+export type Arm = {
+  readonly argument: string;
+  readonly kind: "select" | PluralType;
+  readonly key: string;
+};
+
 /**
- * An arm of a translation's plural through which the translation renders one text for two or more sampled counts the
- * source tells apart, every other argument held at one value.
+ * A text the translation renders for two or more sampled counts of `argument` the source tells apart, every other
+ * argument held at one value, and where it renders.
  */
 export type DroppedCount = {
-  /** The selector's argument. */
+  /** The counted argument. */
   readonly argument: string;
-  readonly type: PluralType;
-  /** The arm's key. */
-  readonly key: string;
   /** The two smallest such counts of one text. */
   readonly witnesses: readonly [number, number];
+  /**
+   * Where the text renders: an arm of a plural on the argument both counts take (`Shared`); each count's own arm, when
+   * they share none (`Each`); else, with no plural on the argument there, the innermost arm of another argument's
+   * selector enclosing the text (`Branch`), or the whole message when no selector encloses it (`Message`).
+   */
+  readonly through:
+    | { readonly _tag: "Shared"; readonly arm: Arm }
+    | { readonly _tag: "Each"; readonly arms: readonly [Arm, Arm] }
+    | { readonly _tag: "Branch"; readonly arm: Arm }
+    | { readonly _tag: "Message" };
 };
 
 /** A source's `=N` arm that renders on a path where the translation renders no `=N` arm of a selector of its kind. */
@@ -160,7 +174,7 @@ export function judgePluralPaths(
 
   return {
     _tag: "Judged",
-    droppedCounts: droppedCounts(rendered, [...classes.keys()], selectors.translation),
+    droppedCounts: droppedCounts(rendered, [...classes.keys()]),
     droppedExactCases: droppedExactCases(rendered, selectors.source),
   };
 }
@@ -356,16 +370,16 @@ type Witness = { readonly count: number; readonly entered: Entered };
 // `PluralCountDropped`, per argument `A` and per value of every other argument (the path's other classes, held fixed):
 // the source tells a sampled count apart when no other count renders its text. A text displaying `A` is unique per
 // count; one without it, rendered for one count alone, is too (`one {One goal}`, `=0 {No goals}`). A text the
-// translation renders without `A` for two or more counts the source tells apart fails, at the arm of a plural on `A`
-// its two smallest such counts take.
+// translation renders without `A` for two or more counts the source tells apart fails, wherever it renders: through an
+// arm of a plural on `A`, or in a branch with none. One finding repeated in several branches (a plural under each arm of
+// a select) is reported once, with its smallest counts.
 function droppedCounts(
   rendered: ReadonlyArray<RenderedPath>,
-  names: ReadonlyArray<string>,
-  translationSelectors: ReadonlyArray<Selector>
+  names: ReadonlyArray<string>
 ): Array<DroppedCount> {
   // Another argument held at a negative value (`=-1`, or one a negative offset shifts below zero) is a value the runtime
   // renders like any other; only the judged argument's own classes of no counts weigh nothing (`droppedIn`).
-  const found = new Map<Selector, Map<string, readonly [number, number]>>();
+  const found = new Map<string, DroppedCount>();
   for (const argument of names) {
     const held = Map.groupBy(rendered, ({ path }) =>
       [...path]
@@ -374,58 +388,24 @@ function droppedCounts(
         .join(",")
     );
     for (const group of held.values()) {
-      for (const { selector, key, witnesses } of droppedIn(group, argument)) {
-        const arms = found.get(selector) ?? new Map<string, readonly [number, number]>();
-        found.set(selector, arms);
-        const best = arms.get(key);
+      for (const dropped of droppedIn(group, argument)) {
+        const id = JSON.stringify([argument, dropped.through]);
+        const best = found.get(id)?.witnesses;
+        const [first, second] = dropped.witnesses;
 
-        if (
-          best === undefined ||
-          witnesses[0] < best[0] ||
-          (witnesses[0] === best[0] && witnesses[1] < best[1])
-        ) {
-          arms.set(key, witnesses);
+        if (best === undefined || first < best[0] || (first === best[0] && second < best[1])) {
+          found.set(id, dropped);
         }
       }
     }
   }
 
-  // One arm repeated in several branches (a plural under each arm of a select) is reported once, at its first.
-  const reported = new Set<string>();
-
-  return translationSelectors.flatMap((selector) => {
-    if (selector.type !== 6) {
-      return [];
-    }
-
-    const arms = found.get(selector);
-
-    return Object.keys(selector.options).flatMap((key): Array<DroppedCount> => {
-      const witnesses = arms?.get(key);
-      const type = selector.pluralType ?? "cardinal";
-      const id = `${selector.value}\u0000${type}\u0000${key}`;
-
-      if (witnesses === undefined || reported.has(id)) {
-        return [];
-      }
-
-      reported.add(id);
-
-      return [{ argument: selector.value, type, key, witnesses }];
-    });
-  });
+  return [...found.values()];
 }
 
 // In one group of paths that differ in `argument` alone, the texts the translation renders for two or more counts the
-// source tells apart: each as the arm it fails at and its two smallest such counts.
-function droppedIn(
-  group: ReadonlyArray<RenderedPath>,
-  argument: string
-): Array<{
-  readonly selector: Selector;
-  readonly key: string;
-  readonly witnesses: readonly [number, number];
-}> {
+// source tells apart: each with its two smallest such counts and where it renders.
+function droppedIn(group: ReadonlyArray<RenderedPath>, argument: string): Array<DroppedCount> {
   const counted = group.flatMap(({ path, source, translation }) => {
     const of = path.get(argument);
 
@@ -468,28 +448,51 @@ function droppedIn(
     );
   }
 
-  return [...texts.values()].flatMap(([first, second]) => {
-    const arm = first === undefined || second === undefined ? undefined : armTaken(first, second, argument);
-
-    return arm === undefined || first === undefined || second === undefined
+  return [...texts.values()].flatMap(([first, second]) =>
+    first === undefined || second === undefined
       ? []
-      : [{ ...arm, witnesses: [first.count, second.count] as const }];
-  });
+      : [
+          {
+            argument,
+            witnesses: [first.count, second.count] as const,
+            through: through(first, second, argument),
+          },
+        ]
+  );
 }
 
-// The arm a failing text renders through: the innermost arm of a plural on `argument` both counts take, else the first
-// count's innermost one. A translation with no plural on the argument has no arm to name.
-function armTaken(
-  first: Witness,
-  second: Witness,
-  argument: string
-): { readonly selector: Selector; readonly key: string } | undefined {
-  const on = first.entered.filter(({ selector }) => selector.type === 6 && selector.value === argument);
-  const shared = on.filter((arm) =>
+// Where one text renders for two counts: the innermost arm of a plural on `argument` both take, else each count's own
+// innermost one. The two part only at selectors on `argument`, so when neither enters a plural on it, both render in
+// the same branch of the other arguments' selectors: its innermost arm, if any.
+function through(first: Witness, second: Witness, argument: string): DroppedCount["through"] {
+  const on = (witness: Witness) =>
+    witness.entered.filter(({ selector }) => selector.type === 6 && selector.value === argument);
+  const shared = on(first).filter((arm) =>
     second.entered.some(({ selector, key }) => selector === arm.selector && key === arm.key)
   );
+  const both = shared.at(-1);
 
-  return shared.at(-1) ?? on.at(-1);
+  if (both !== undefined) {
+    return { _tag: "Shared", arm: armRef(both) };
+  }
+
+  const [one, other] = [on(first).at(-1), on(second).at(-1)];
+
+  if (one !== undefined && other !== undefined) {
+    return { _tag: "Each", arms: [armRef(one), armRef(other)] };
+  }
+
+  const enclosing = first.entered.findLast(({ selector }) => selector.value !== argument);
+
+  return enclosing === undefined ? { _tag: "Message" } : { _tag: "Branch", arm: armRef(enclosing) };
+}
+
+function armRef({ selector, key }: Entered[number]): Arm {
+  return {
+    argument: selector.value,
+    kind: selector.type === 5 ? "select" : (selector.pluralType ?? "cardinal"),
+    key,
+  };
 }
 
 // `ExactCaseDropped`: for each source `=N` arm on `(A, type)`, each path on which the source renders through it with
