@@ -84,7 +84,7 @@ export type DroppedExactCase = {
 };
 
 /**
- * What the two rules found in one translation, or why they stood down for it: a locale Node has no plural rules for
+ * What the two rules found in one translation, or that they stood down for it, on a locale Node has no plural rules for
  * (see `pluralCategories`), more than `MAX_PATHS` paths, an argument with more than 4096 values to try (distinct offsets far apart), or an argument one message selects on as text and the other as
  * a number (an `ArgumentKindMismatch` or `ArgumentKindConflict`, reported as such).
  */
@@ -94,7 +94,7 @@ export type PluralPaths =
       readonly droppedCounts: ReadonlyArray<DroppedCount>;
       readonly droppedExactCases: ReadonlyArray<DroppedExactCase>;
     }
-  | { readonly _tag: "StoodDown"; readonly reason: "locale" | "paths" | "candidates" | "kinds" };
+  | { readonly _tag: "StoodDown" };
 
 // One side of the comparison: a message, the locale whose rules its plurals select by, and the categories asked of those
 // rules in this judgement for values outside the base sample (`sampleCategories` holds the sample's), keyed by type and
@@ -138,7 +138,7 @@ export function judgePluralPaths(
 ): PluralPaths {
   // Both rules dispatch the translation by its locale's rules: another language's would judge a text it does not render.
   if (pluralCategories(locale, "cardinal") === undefined) {
-    return { _tag: "StoodDown", reason: "locale" };
+    return { _tag: "StoodDown" };
   }
 
   const selectors = {
@@ -165,13 +165,13 @@ export function judgePluralPaths(
     const types = new Set(on.map(({ s }) => s.type));
 
     if (types.size > 1) {
-      return { _tag: "StoodDown", reason: "kinds" };
+      return { _tag: "StoodDown" };
     }
 
     const of = dispatchClasses(on);
 
     if (of === undefined) {
-      return { _tag: "StoodDown", reason: "candidates" };
+      return { _tag: "StoodDown" };
     }
 
     classes.set(argument, of);
@@ -180,7 +180,7 @@ export function judgePluralPaths(
   const count = [...classes.values()].reduce((product, of) => product * of.length, 1);
 
   if (count > MAX_PATHS) {
-    return { _tag: "StoodDown", reason: "paths" };
+    return { _tag: "StoodDown" };
   }
 
   const paths = enumeratePaths([...classes]);
