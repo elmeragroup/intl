@@ -1,7 +1,3 @@
-import * as Cause from "effect/Cause";
-import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import { Buffer } from "node:buffer";
 import {
   existsSync,
@@ -18,13 +14,10 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import type { CatalogFileSystem } from "../src/catalog-files";
-import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
+import { NODE_CATALOG_FILES } from "../src/catalog-files";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
-import { CliPlatform, cliProgram, exitCodeOf } from "../src/cli-run";
-import { projectServices } from "../src/project-services";
-import { Reporter } from "../src/reporter";
-import { CatalogSync } from "../src/watch";
-import { FileEvents } from "../src/watch-trees";
+import type { CliRun } from "./apply-project";
+import { cli as runCli } from "./apply-project";
 import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 
@@ -60,49 +53,13 @@ const it = test.extend("project", ({ task }, { onCleanup }) => {
   return project;
 });
 
-type CliRun = { readonly code: number; readonly stdout: string; readonly stderr: string };
-
-// `cliProgram` in-process, its exit read as the executable reads it; a crash rejects with the thrown Error.
-async function cli(project: Project, ...args: Array<string>): Promise<CliRun> {
-  return cliWith(project, NODE_CATALOG_FILES, args);
-}
+// `cliProgram` in-process (`apply-project.ts`), its exit read as the executable reads it; a crash rejects with the
+// thrown Error.
+const cli = (project: Project, ...args: Array<string>): Promise<CliRun> => runCli(project, args);
 
 // `cli`, its guarded writes run through `files`.
-async function cliWith(
-  project: Project,
-  files: CatalogFileSystem,
-  args: ReadonlyArray<string>
-): Promise<CliRun> {
-  let stdout = "";
-  let stderr = "";
-  const io = Reporter.layer({
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-  });
-  const exit = await project.within(
-    Effect.runPromiseExit(
-      cliProgram(args, { cwd: project.root }).pipe(
-        Effect.provide([
-          CliPlatform,
-          io,
-          Layer.provideMerge(CatalogSync.layer(), projectServices(CatalogFiles.layer(files))),
-          FileEvents.layer(),
-        ])
-      )
-    ),
-    `elmera-intl ${args.join(" ")}`
-  );
-
-  if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
-    throw Cause.squash(exit.cause);
-  }
-
-  return { code: exitCodeOf(exit), stdout, stderr };
-}
+const cliWith = (project: Project, files: CatalogFileSystem, args: ReadonlyArray<string>): Promise<CliRun> =>
+  runCli(project, args, { files });
 
 // The `--json` document of a run that wrote or kept the file, written out by hand: the envelope's fields first.
 const doneDocument = (file: string, action: string) =>
