@@ -147,6 +147,22 @@ export const readText = (
   readContent(files, path).pipe(Effect.map(({ text }) => text));
 
 /**
+ * Bytes as UTF-8 text, decoded strictly: undefined when they are not UTF-8 (a Latin-1 `å`, a Windows-1252 `é`), where
+ * a lenient decoding would turn each bad byte into U+FFFD and a write would then replace the user's bytes for good. A
+ * leading byte order mark is kept, as `readText` keeps it.
+ *
+ * @param bytes - The bytes.
+ * @returns Their text, or undefined when they are not UTF-8.
+ */
+export function decodeUtf8(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Whether two files' bytes are the same (undefined: absent), the comparison a guarded write makes: the decoded texts
  * can be equal where the bytes differ (a Windows-1252 `é` and a literal U+FFFD both decode to U+FFFD).
  *

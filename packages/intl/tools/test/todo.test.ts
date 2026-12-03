@@ -2,7 +2,8 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import { rmSync, symlinkSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 import type { CatalogFileSystem } from "../src/catalog-files";
@@ -477,6 +478,42 @@ export function Order() {
         ],
       },
     });
+  });
+
+  // A catalog saved in Windows-1252 (Open's msgstr `Café`, its `é` the single byte E9): read leniently it would be
+  // U+FFFD, and `apply`'s write of that text would replace the byte for good. Oracle: the envelope written out by hand
+  // from the preflight's rule, as bytes; the catalog's bytes stay as saved.
+  it("refuses a catalog that is not UTF-8 as CatalogUnreadable", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    const po = readFileSync(project.path("messages/nb.po"));
+    const at = po.indexOf('msgid "Open"\nmsgstr ""');
+    expect(at).toBeGreaterThan(0);
+    const saved = Buffer.concat([
+      po.subarray(0, at),
+      Buffer.from('msgid "Open"\nmsgstr "Caf\u00E9"', "latin1"),
+      po.subarray(at + 'msgid "Open"\nmsgstr ""'.length),
+    ]);
+    writeFileSync(project.path("messages/nb.po"), saved);
+
+    expect(await cli(project, "todo", "--locale", "nb", "--json")).toStrictEqual({
+      code: 1,
+      stdout: `{
+  "schemaVersion": 1,
+  "ok": false,
+  "problems": [
+    {
+      "code": "CatalogUnreadable",
+      "message": "messages/nb.po cannot be read: not UTF-8 text",
+      "fix": "save messages/nb.po as UTF-8",
+      "file": "messages/nb.po",
+      "locale": "nb"
+    }
+  ]
+}
+`,
+      stderr: "",
+    });
+    expect(readFileSync(project.path("messages/nb.po"))).toStrictEqual(saved);
   });
 
   it("refuses a source that does not compile", async ({ project }) => {

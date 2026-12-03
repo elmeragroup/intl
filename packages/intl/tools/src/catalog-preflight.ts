@@ -11,7 +11,7 @@ import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { ProjectIoFailed } from "./catalog-files";
-import { CatalogFiles, ioFailureReason, readCatalog } from "./catalog-files";
+import { CatalogFiles, decodeUtf8, ioFailureReason, readCatalog } from "./catalog-files";
 import type { CatalogText } from "./catalog-plan";
 import {
   catalogShared,
@@ -169,12 +169,24 @@ function unreadableReason(failure: ProjectIoFailed): string | undefined {
     : undefined;
 }
 
-// The locale's catalog as read, or the problem when its read failed in a way the preflight classifies.
+// The locale's catalog as read, or the problem when its read failed in a way the preflight classifies, or its bytes
+// are not UTF-8: read leniently, each bad byte would be U+FFFD, and a write of that text (`apply`'s, after a save in
+// another encoding landed) would replace the user's bytes for good.
 const readPreflighted = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig, locale: string) {
   const read = yield* Effect.result(readCatalog(config, locale));
+  const shown = relative(config.root, catalogPath(config, locale));
+  const unreadable = (message: string, fix: string) =>
+    ({
+      _tag: "Unreadable",
+      problem: { code: "CatalogUnreadable", message, fix, file: shown, locale } satisfies Problem,
+    }) as const;
 
   if (Result.isSuccess(read)) {
-    return { _tag: "Read", catalog: read.success } as const;
+    const { content } = read.success;
+
+    return content !== undefined && decodeUtf8(content.bytes) === undefined
+      ? unreadable(`${shown} cannot be read: not UTF-8 text`, `save ${shown} as UTF-8`)
+      : ({ _tag: "Read", catalog: read.success } as const);
   }
 
   const reason = unreadableReason(read.failure);
@@ -183,24 +195,18 @@ const readPreflighted = /* @__PURE__ */ Effect.fnUntraced(function* (config: Pro
     return yield* read.failure;
   }
 
-  const shown = relative(config.root, catalogPath(config, locale));
-  const problem: Problem = {
-    code: "CatalogUnreadable",
-    message: `${shown} cannot be read: ${reason}`,
-    fix: `put the locale's PO file at ${shown}, readable by you (run \`elmera-intl extract\` once nothing else is there)`,
-    file: shown,
-    locale,
-  };
-
-  return { _tag: "Unreadable", problem } as const;
+  return unreadable(
+    `${shown} cannot be read: ${reason}`,
+    `put the locale's PO file at ${shown}, readable by you (run \`elmera-intl extract\` once nothing else is there)`
+  );
 });
 
 /**
  * The catalog preflight `todo` and `apply` share, for one locale: it is exactly a configured locale and not `en`, its
  * PO is a file no other configured locale's path reaches (`CatalogShared`, judged on `identities`), and it exists, can
- * be read (a directory at its path, or a file the user cannot read, is `CatalogUnreadable`), parses, carries this
- * package's serializer header, and holds each entry once, under a wire key of its own. Reads the one catalog; writes
- * nothing.
+ * be read (a directory at its path, a file the user cannot read, or bytes that are not UTF-8 are `CatalogUnreadable`),
+ * parses, carries this package's serializer header, and holds each entry once, under a wire key of its own. Reads the
+ * one catalog; writes nothing.
  *
  * @param config - The project config.
  * @param locale - The locale as given.
