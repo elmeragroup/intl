@@ -90,11 +90,7 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
     return -1;
   }
 
-  const key =
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- style is either a named style string or a plain options object
-    typeof style === "string"
-      ? `s:${style}`
-      : `o:${JSON.stringify(Object.entries(style).toSorted(([a], [b]) => compareText(a, b)))}`;
+  const key = styleKey(style);
   const existing = indices.get(key);
 
   if (existing !== undefined) {
@@ -106,6 +102,37 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
   indices.set(key, index);
 
   return index;
+}
+
+/**
+ * The key a style is deduplicated by: a named style by its name, an options object by its entries in key order, so two
+ * skeletons that parse to the same options (`::+!` and `::sign-always`, tokens in either order) share one key.
+ *
+ * @param style - A style as the compiler ships it (`numberStyle` for a number argument's).
+ * @returns Its key.
+ */
+export function styleKey(style: IrNumberStyle | IrDateTimeStyle): string {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- style is either a named style string or a plain options object
+  return typeof style === "string"
+    ? `s:${style}`
+    : `o:${JSON.stringify(Object.entries(style).toSorted(([a], [b]) => compareText(a, b)))}`;
+}
+
+/**
+ * A number argument's style as the compiler ships it: a named style as written, a skeleton as the options it parses to
+ * (`scale` included), without the fields it leaves undefined.
+ *
+ * @param style - The argument's style as parsed: a name, or a skeleton.
+ * @returns The style.
+ */
+export function numberStyle(
+  style: NonNullable<Extract<MessageFormatElement, { type: 2 }>["style"]>
+): IrNumberStyle {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- FormatJS represents a named style as string and a skeleton as an object
+  return typeof style === "string"
+    ? style
+    : // SAFETY: FormatJS NumberSkeleton.parsedOptions holds Intl.NumberFormatOptions plus optional `scale`.
+      cleanOptions(style.parsedOptions as IrNumberOptions);
 }
 
 function cleanOptions<T extends object>(options: T): Readonly<T> {
@@ -269,14 +296,7 @@ function compileExpr(
         return [OP_NUM, element.value];
       }
 
-      const style: IrNumberStyle =
-        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- FormatJS represents a named style as string and a skeleton as an object
-        typeof element.style === "string"
-          ? element.style
-          : // SAFETY: FormatJS NumberSkeleton.parsedOptions holds Intl.NumberFormatOptions plus optional `scale`.
-            cleanOptions(element.style.parsedOptions as IrNumberOptions);
-
-      return [OP_NUM, element.value, internStyle(table.ns, table.nsIndex, style, table)];
+      return [OP_NUM, element.value, internStyle(table.ns, table.nsIndex, numberStyle(element.style), table)];
     }
 
     case 3:

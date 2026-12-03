@@ -430,6 +430,25 @@ describe("PluralCountDropped", () => {
       "{n, plural, =0 {Plätze: {m, number}} one {Plätze: {m, number}} other {# Ziele}}",
       [droppedEach("{n, plural}", "=0", 0, "one", 1)],
     ],
+    // A skeleton formats by the options it parses to, whatever their order or spelling: `::group-off sign-always` and
+    // `::sign-always group-off` are one format (`+1200` for 1200), so the translation renders one text for 0 (`=0`) and
+    // 1 (`one`), where the source shows n for every count.
+    [
+      "one number format in two skeleton spellings, one text",
+      "{n, plural, other {# goals}} {m, number}",
+      "de",
+      "{n, plural, =0 {{m, number, ::group-off sign-always}} one {{m, number, ::sign-always group-off}} other {# Ziele {m, number}}}",
+      [droppedEach("{n, plural}", "=0", 0, "one", 1)],
+    ],
+    // The reverse: the source's `::+!` and `::sign-always` are one format, so the source renders one text for 0 and 1,
+    // and so does the translation, `::+!` in both arms.
+    [
+      "one number format in two skeleton spellings in the source, one text",
+      "{n, plural, =0 {{m, number, ::+!}} =1 {{m, number, ::sign-always}} other {Other {m, number}}}",
+      "nb",
+      "{n, plural, =0 {{m, number, ::+!}} =1 {{m, number, ::+!}} other {Andre {m, number}}}",
+      [],
+    ],
     // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
     [
       "ja other for a source telling only 1 apart",

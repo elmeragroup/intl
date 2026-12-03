@@ -11,6 +11,7 @@
 // text as written, and a token for every argument it displays, so every count of one class renders the same text.
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 
+import { numberStyle, styleKey } from "./compile-ir";
 import { pluralRules } from "./compile-message";
 import type { MessageFormatElement } from "./icu-parse";
 import type { PluralType } from "./plural-categories";
@@ -436,9 +437,14 @@ function render(side: Side, path: Path): Rendered {
 }
 
 // An argument displayed as a number: the argument, the offset subtracted from it, and the style it is formatted with
-// (`null` for the default format).
+// (`null` for the default format), keyed as the compiler dedupes it (`styleKey`): a skeleton by the options it parses
+// to, so `::sign-always group-off` and `::group-off sign-always` (or `::+!` and `::sign-always`) render alike.
 function numberToken(name: string, offset: number, style: Extract<Element, { type: 2 }>["style"]): string {
-  return token(2, name, `${offset}\u0002${JSON.stringify(style)}`);
+  return token(
+    2,
+    name,
+    `${offset}\u0002${style === null || style === undefined ? "null" : styleKey(numberStyle(style))}`
+  );
 }
 
 // An argument displayed, or a tag's edge, in a rendered text: control characters no literal text of a message holds.
