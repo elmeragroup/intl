@@ -14,7 +14,7 @@ import type { ProjectIoFailed } from "./catalog-files";
 import { ioEdge, platformFailed, readText } from "./catalog-files";
 import { isCatalogTemp } from "./catalog-write";
 import type { ExtractOptions } from "./extract";
-import { extractMessages } from "./extract";
+import { extractMessages, NO_SITES } from "./extract";
 import type { Problem } from "./problem";
 import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE } from "./project-config";
@@ -108,9 +108,6 @@ export class SourceDiscovery
 
 /** Where a message is declared: a file relative to the root, `/`-separated, a 1-based line and a 0-based column. */
 export type MessageSite = { readonly file: string; readonly line: number; readonly column: number };
-
-// The scan the other commands and the hosts run: no sites.
-const NO_SITES: ExtractOptions = { sites: false };
 
 /** The most sites a scan keeps per message: enough to find it in code, without listing every use. */
 const MAX_SITES = 2;

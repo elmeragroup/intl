@@ -45,7 +45,8 @@ export type ExtractedMessage = {
  */
 export type ExtractOptions = { readonly sites: boolean };
 
-const NO_SITES: ExtractOptions = { sites: false };
+/** The extraction lint, `extract`, `check` and the hosts run: no sites. */
+export const NO_SITES: ExtractOptions = { sites: false };
 
 /** A use of the package the extractor cannot resolve. */
 export type ExtractFailure = {
