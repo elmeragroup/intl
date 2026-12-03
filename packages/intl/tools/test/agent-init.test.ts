@@ -499,19 +499,17 @@ describe("init --agent", () => {
     expect(project.read("AGENTS.md")).toBe("# Project\n\nSave 2.\n");
   });
 
-  // Every command the block names is one the CLI runs, with `--config` where the block says to pass it: with its
-  // placeholders filled in, none is a usage error (exit 2).
+  // Every command the block `init --agent` writes names is one the CLI runs, with `--config` where the block says to
+  // pass it: with its placeholders filled in, none is a usage error (exit 2). The commands are read from the file init
+  // wrote, so a command the code writes and the CLI does not parse fails here; the byte-for-byte cases above hold the
+  // wording.
   it("names only commands and flags the CLI parses", async ({ project }) => {
-    const commands = [...LF_BLOCK.matchAll(/`elmera-intl ([^`]+)`/gu)].map(([, command]) => command ?? "");
-    expect(commands).toEqual([
-      "extract",
-      "todo --json",
-      "todo --locale <locale> --json",
-      "apply <patch file> --json",
-      "todo --locale <locale> --json",
-      "check",
-      "explain agents",
-    ]);
+    expect((await cli(project, "init", "--agent")).code).toBe(0);
+    const commands = [...project.read("AGENTS.md").matchAll(/`elmera-intl ([^`]+)`/gu)].map(
+      ([, command]) => command ?? ""
+    );
+    // The seven the block names (the per-locale to-do list twice), so a block that lost its commands cannot pass empty.
+    expect(commands).toHaveLength(7);
     project.write("app/elmera-intl.json", JSON.stringify(CONFIG));
     const filled = (command: string) =>
       command.replace("<locale>", "nb").replace("<patch file>", "patch.json").split(" ");
