@@ -1,6 +1,6 @@
 // The `elmera-intl` to-do list: the translation work a coding agent picks up. Read-only. Without a locale it counts each
 // configured locale's work; with one it lists that locale's entries to translate or repair, each with what the agent
-// needs to write it (the source, its tags, its sites in code, the problems to fix, the `basis` `apply` checks a repair
+// needs to write it (the source, its tags, its sites in code, the problems to fix, the `basis` `apply` checks a value
 // against). The CLI (cli-run.ts) is its only caller: the hosts never run it, so neither their graphs nor `check` load it.
 import * as Effect from "effect/Effect";
 
@@ -40,8 +40,8 @@ export type TodoItem = {
   readonly context: string | null;
   /** The current msgstr; empty when untranslated. */
   readonly translation: string;
-  /** The entry's `entryBasis`, which a repair echoes; undefined (left out of the JSON) for an empty entry. */
-  readonly basis: string | undefined;
+  /** The entry's `entryBasis`: its source identity and translation state, which every patch value echoes. */
+  readonly basis: string;
   /** What the current translation fails; none for an empty entry. */
   readonly problems: ReadonlyArray<Problem>;
   /** What each positional tag stands for (`<x0> = <a href>`). */
@@ -130,18 +130,19 @@ function localeWork(
       source: entry.source,
       context: entry.context ?? null,
       translation: entry.translation,
+      basis: entryBasis(entry),
       tags: source.message.comments,
       sites: source.message.sites ?? [],
     };
 
-    // Empty is the work itself: no problem to show, and no basis, since a fill requires the entry still empty.
+    // Empty is the work itself: no problem to show.
     if (entry.translation === "") {
-      return [{ ...item, basis: undefined, problems: [] }];
+      return [{ ...item, problems: [] }];
     }
 
     const { problems } = judgeTranslation(entry, key, source.slots, { ...at, formats });
 
-    return problems.length === 0 ? [] : [{ ...item, basis: entryBasis(entry), problems }];
+    return problems.length === 0 ? [] : [{ ...item, problems }];
   });
 
   return { _tag: "Work", items };

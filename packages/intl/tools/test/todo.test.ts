@@ -117,6 +117,8 @@ const HELLO_ITEM = {
   source: HELLO,
   context: null,
   translation: "",
+  // sha256 of `[null,"Hello {name}, read the <x0>terms</x0>.","",[]]`, base64url, first 8 characters (`node -e`).
+  basis: "X8yClQtr",
   problems: [],
   tags: ["<x0> = <a href>"],
   sites: [
@@ -152,14 +154,16 @@ describe("todo", () => {
 
   // Locale mode: an empty entry and a failing one are work, in the catalog's order; a passing entry and an entry no
   // source uses (here untranslated, the one a careless count would include) are not, and count nowhere. Pinned as
-  // bytes, in the plan's field order; an empty entry carries no `basis`.
+  // bytes, in the plan's field order; every item carries its `basis`.
   it("lists a locale's empty and failing entries, with their sites, tags and basis", async ({ project }) => {
     expect((await cli(project, "extract")).code).toBe(0);
     translate(project, "nb", "Open", "Åpen");
     translate(project, "nb", "Order {id}", "Ordre");
     project.write("messages/nb.po", `${project.read("messages/nb.po")}\nmsgid "Old"\nmsgstr ""\n`);
 
-    // `basis` is sha256 of `["Ordre",[]]`, base64url, first 8 characters: computed apart from the code under test.
+    // Each `basis` is sha256 of `[context, msgid, msgstr, flags]` as JSON, base64url, first 8 characters, computed apart
+    // from the code under test (`node -e` over node:crypto): `[null,"Hello {name}, read the <x0>terms</x0>.","",[]]`
+    // and `[null,"Order {id}","Ordre",[]]`.
     expect(await cli(project, "todo", "--locale", "nb", "--json")).toStrictEqual({
       code: 0,
       stdout: `{
@@ -182,6 +186,7 @@ describe("todo", () => {
       "source": "Hello {name}, read the <x0>terms</x0>.",
       "context": null,
       "translation": "",
+      "basis": "X8yClQtr",
       "problems": [],
       "tags": [
         "<x0> = <a href>"
@@ -204,7 +209,7 @@ describe("todo", () => {
       "source": "Order {id}",
       "context": null,
       "translation": "Ordre",
-      "basis": "GewTlT7U",
+      "basis": "Nv6Nt5Ig",
       "problems": [
         {
           "code": "PlaceholderMismatch",
@@ -238,6 +243,30 @@ describe("todo", () => {
     });
   });
 
+  // Wire keys are 7-character hashes: `Order 577786` and `Order 634976` share `pp1p7wo` (the runtime's
+  // `hashKey(keyOf(source))`, run on the built package). A fill's `basis` tells them apart, so a value prepared for the
+  // old source cannot pass for the new one after `extract`. Bases computed apart from the code under test (`node -e`):
+  // sha256 of `[null,"Order 577786","",[]]` and `[null,"Order 634976","",[]]`, base64url, first 8 characters.
+  it("gives a fill a basis that tells apart two sources sharing a wire key", async ({ project }) => {
+    const order = (source: string) => `import { useT } from "@elmeragroup/intl/react";
+export function Order() {
+  const t = useT();
+  return t(${JSON.stringify(source)});
+}
+`;
+    // The item under the shared wire key, as the document's bytes hold it (the field order the other tests pin).
+    const item = (source: string, basis: string) =>
+      `"wire": "pp1p7wo",\n      "source": ${JSON.stringify(source)},\n      "context": null,\n      "translation": "",\n      "basis": "${basis}",\n`;
+    const listed = async () => (await cli(project, "todo", "--locale", "nb", "--json")).stdout;
+    project.write("src/order.tsx", order("Order 577786"));
+    expect((await cli(project, "extract")).code).toBe(0);
+    expect(await listed()).toContain(item("Order 577786", "CBbxvX9S"));
+
+    project.write("src/order.tsx", order("Order 634976"));
+    expect((await cli(project, "extract")).code).toBe(0);
+    expect(await listed()).toContain(item("Order 634976", "Ar0WaXIT"));
+  });
+
   // `--limit` cuts the list, never the count; a stood-down locale's categories are null.
   it("lists at most --limit items and still counts them all; plural is null where the guard stands down", async ({
     project,
@@ -258,6 +287,8 @@ describe("todo", () => {
             source: "Open",
             context: "status",
             translation: "",
+            // sha256 of `["status","Open","",[]]`, base64url, first 8 characters (`node -e`).
+            basis: "xhUORqjB",
             problems: [],
             tags: [],
             sites: OPEN_SITES,
@@ -483,12 +514,24 @@ describe("check with en configured", () => {
 
 // Unit under test: `entryBasis`. Oracle: its contract, by hand: one value per msgstr and canonical flag set.
 describe("entryBasis", () => {
-  test("ignores the flags' order and repeats, and changes with the msgstr or the flag set", () => {
-    const basis = entryBasis({ translation: "Ordre", flags: ["ignore-same", "fuzzy"] });
-    expect(entryBasis({ translation: "Ordre", flags: ["fuzzy", "ignore-same", "fuzzy"] })).toBe(basis);
-    expect(entryBasis({ translation: "Ordre ", flags: ["ignore-same", "fuzzy"] })).not.toBe(basis);
-    expect(entryBasis({ translation: "Ordre", flags: ["ignore-same"] })).not.toBe(basis);
-    // sha256 of `["Ordre",["fuzzy"]]`, base64url, first 8 characters: computed apart from the code under test.
-    expect(entryBasis({ translation: "Ordre", flags: ["fuzzy"] })).toBe("kKVGsGIF");
+  test("ignores the flags' order and repeats, and changes with the source, context, msgstr or flag set", () => {
+    const entry = {
+      context: undefined,
+      source: "Order {id}",
+      translation: "Ordre",
+      flags: ["ignore-same", "fuzzy"],
+    };
+    const basis = entryBasis(entry);
+    expect(entryBasis({ ...entry, flags: ["fuzzy", "ignore-same", "fuzzy"] })).toBe(basis);
+    expect(entryBasis({ ...entry, translation: "Ordre " })).not.toBe(basis);
+    expect(entryBasis({ ...entry, flags: ["ignore-same"] })).not.toBe(basis);
+    expect(entryBasis({ ...entry, source: "Order {ref}" })).not.toBe(basis);
+    expect(entryBasis({ ...entry, context: "" })).not.toBe(basis);
+    // sha256 of `[null,"Order {id}","Ordre",["fuzzy"]]` and `["status","Open","Ordre",["fuzzy"]]`, base64url, first 8
+    // characters: computed apart from the code under test.
+    expect(entryBasis({ ...entry, flags: ["fuzzy"] })).toBe("y4Cbf9I0");
+    expect(entryBasis({ context: "status", source: "Open", translation: "Ordre", flags: ["fuzzy"] })).toBe(
+      "fupj8Zu-"
+    );
   });
 });

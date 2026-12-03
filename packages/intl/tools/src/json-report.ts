@@ -43,8 +43,7 @@ function jsonProblem({
 }
 
 // A to-do item in the plan's order, its problems as every other problem (`wire` included, so `wire` has one source).
-// An empty entry's `basis` is undefined, so it drops out. A field added to `TodoItem` fails the type-check here until
-// it is listed.
+// A field added to `TodoItem` fails the type-check here until it is listed.
 function jsonItem({
   wire,
   source,
