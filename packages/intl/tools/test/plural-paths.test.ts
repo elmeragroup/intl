@@ -269,6 +269,14 @@ describe("PluralCountDropped", () => {
       "{n, plural, one {{n, plural, =0 {Nenhuma meta} other {Uma meta}}} other {# metas}}",
       [],
     ],
+    // 0 and 1 render one text through two arms of one plural, sharing none: the problem names the smaller count's arm.
+    [
+      "one text for 0 and 1 through =0 and one",
+      "{n, plural, =0 {# goals} one {One goal} other {# goals}}",
+      "pt",
+      "{n, plural, =0 {Uma meta} one {Uma meta} other {# metas}}",
+      [dropped("{n, plural}", "=0", 0, 1)],
+    ],
     // Another argument printed beside the plural is held fixed: the source tells 1 apart ("One goal"), no other count.
     [
       "a plain argument beside a plural that hides the count",
