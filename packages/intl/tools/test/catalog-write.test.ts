@@ -33,6 +33,11 @@ import { component, deliveredEvents, it, startWatch } from "./watch-project";
 // The catalog as it stood, and the text a write puts there.
 const OLD = 'msgid ""\nmsgstr ""\n"Language: nb\\n"\n\nmsgid "Hello"\nmsgstr "Hei"\n';
 const NEW = `${OLD}\nmsgid "Ready"\nmsgstr ""\n`;
+// A save another writer makes while a write runs.
+const SAVED = OLD.replace('msgstr "Hei"', 'msgstr "Hei, du"');
+
+// The last check of a write that replaces whatever is there.
+const ALWAYS = () => true;
 
 // A project of its own on Node's files: what a rename leaves, only the kernel can say.
 const withProject = test.extend("project", ({ task }, { onCleanup }) => {
@@ -123,11 +128,41 @@ describe("writeCatalogFile on a failure up to its rename", () => {
   ])("keeps the old catalog and no temporary file when $step fails", ({ step, ops }, { project }) => {
     project.write("messages/nb.po", OLD);
 
-    expect(() => writeCatalogFile(ops, project.path("messages/nb.po"), NEW)).toThrow(`${step} failed`);
+    expect(() => writeCatalogFile(ops, project.path("messages/nb.po"), NEW, ALWAYS)).toThrow(
+      `${step} failed`
+    );
     expect({
       catalog: project.read("messages/nb.po"),
       files: readdirSync(project.path("messages")),
     }).toEqual({ catalog: OLD, files: ["nb.po"] });
+  });
+});
+
+// Unit under test: `writeCatalogFile` with Node's operations in a real directory, a save landing after the temporary
+// file's fsync, before the rename. Oracle: the contract by hand: the last check, asked after the flush, reads the save
+// (the catalog no longer holds `OLD`), so the write ends `Changed`, the catalog holds the save byte for byte, and no
+// temporary file is left.
+describe("writeCatalogFile on a save made while it flushed", () => {
+  withProject("keeps the save and no temporary file", ({ project }) => {
+    const catalog = project.path("messages/nb.po");
+    project.write("messages/nb.po", OLD);
+    const ops: CatalogWriteOps = {
+      ...NODE_CATALOG_WRITE_OPS,
+      fsync: (fd) => {
+        NODE_CATALOG_WRITE_OPS.fsync(fd);
+        writeFileSync(catalog, SAVED);
+      },
+    };
+
+    expect(writeCatalogFile(ops, catalog, NEW, () => readFileSync(catalog, "utf8") === OLD)).toEqual({
+      _tag: "Changed",
+    });
+    expect({ catalog: project.read("messages/nb.po"), files: readdirSync(project.path("messages")) }).toEqual(
+      {
+        catalog: SAVED,
+        files: ["nb.po"],
+      }
+    );
   });
 });
 
@@ -143,7 +178,7 @@ describe("writeCatalogFile on Node's files", () => {
     writeFileSync(project.path("messages/default"), "");
     const { ops, temps } = recordingTemps();
 
-    writeCatalogFile(ops, project.path("messages/nb.po"), NEW);
+    writeCatalogFile(ops, project.path("messages/nb.po"), NEW, ALWAYS);
 
     expect({
       catalog: project.read("messages/nb.po"),
@@ -166,7 +201,7 @@ describe("writeCatalogFile on Node's files", () => {
     symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
     const { ops, temps } = recordingTemps();
 
-    writeCatalogFile(ops, project.path("messages/nb.po"), NEW);
+    writeCatalogFile(ops, project.path("messages/nb.po"), NEW, ALWAYS);
 
     expect({
       link: lstatSync(project.path("messages/nb.po")).isSymbolicLink(),
@@ -188,7 +223,7 @@ describe("writeCatalogFile on Node's files", () => {
     mkdirSync(project.path("shared"));
     symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
 
-    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW);
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW, ALWAYS);
 
     expect({
       link: lstatSync(project.path("messages/nb.po")).isSymbolicLink(),
@@ -202,7 +237,7 @@ describe("writeCatalogFile on Node's files", () => {
     project.write("messages/nb.po", OLD);
     chmodSync(project.path("messages/nb.po"), 0o640);
 
-    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW);
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW, ALWAYS);
 
     expect({
       catalog: project.read("messages/nb.po"),
@@ -238,7 +273,7 @@ describe("writeCatalogFile on Node's files", () => {
         opened.push(statSync(path).mode & 0o777);
         return fd;
       };
-      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text);
+      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text, () => true);
       process.stdout.write(JSON.stringify(opened));
     `;
     const ran = spawnSync(
@@ -269,7 +304,7 @@ describe("writeCatalogFile on Node's files", () => {
     const name = `messages/${"n".repeat(241)}.po`;
     mkdirSync(project.path("messages"));
 
-    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path(name), NEW);
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path(name), NEW, ALWAYS);
 
     expect({ catalog: project.read(name), files: readdirSync(project.path("messages")).length }).toEqual({
       catalog: NEW,
@@ -281,9 +316,9 @@ describe("writeCatalogFile on Node's files", () => {
     project.write("messages/nb.po", OLD);
     chmodSync(project.path("messages/nb.po"), 0o444);
 
-    expect(() => writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW)).toThrow(
-      expect.objectContaining({ code: "EACCES" })
-    );
+    expect(() =>
+      writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW, ALWAYS)
+    ).toThrow(expect.objectContaining({ code: "EACCES" }));
     expect({
       catalog: readFileSync(project.path("messages/nb.po"), "utf8"),
       files: readdirSync(project.path("messages")),
@@ -402,7 +437,9 @@ describe("writeCatalogFile on a path with no target", () => {
         },
       };
 
-      expect(() => writeCatalogFile(ops, project.path(path), NEW)).toThrow(expect.objectContaining({ code }));
+      expect(() => writeCatalogFile(ops, project.path(path), NEW, ALWAYS)).toThrow(
+        expect.objectContaining({ code })
+      );
       expect({ opens, entries: entries(project) }).toEqual({ opens: 0, entries: after });
     }
   );
@@ -438,9 +475,7 @@ describe("extract --watch on a catalog under an include root", () => {
       const { ops, temps } = recordingTemps();
       const files = CatalogFiles.layer({
         ...NODE_CATALOG_FILES,
-        write: (path, text) => {
-          writeCatalogFile(ops, path, text);
-        },
+        write: (path, text, holds) => writeCatalogFile(ops, path, text, holds),
       });
       const events = deliveredEvents();
       const { reports } = yield* startWatch(project, { files, mode: NATIVE, events: events.layer });

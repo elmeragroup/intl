@@ -4,11 +4,18 @@
 // over a translator's save, and never takes its own write for a save. What each decides from what it read is pure, in
 // `catalog-plan.ts`; its file-system edges are `catalog-files.ts`'s.
 import * as Effect from "effect/Effect";
+import { Buffer } from "node:buffer";
 import { relative } from "node:path";
 
 import type { WriteOutcome } from "./catalog-files";
-import { CatalogFiles, readCatalog, readRegularText, sharedCatalogProblems } from "./catalog-files";
-import type { CatalogPlan, CatalogText, WrittenCatalog } from "./catalog-plan";
+import {
+  CatalogFiles,
+  readCatalog,
+  readRegularText,
+  sameBytes,
+  sharedCatalogProblems,
+} from "./catalog-files";
+import type { CatalogContent, CatalogPlan, CatalogText, WrittenCatalog } from "./catalog-plan";
 import { catalogShared, mergeCatalogs } from "./catalog-plan";
 import type { UnusedEntries } from "./po";
 import type { Problem } from "./problem";
@@ -118,8 +125,8 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
 
   // Before the first write, every distinct path against its own snapshot: a save to any of them since the plan read it
   // supersedes the sync with nothing written, whichever file it names now.
-  for (const [path, text] of plan.read) {
-    if ((yield* files.read(path)) !== text) {
+  for (const [path, snapshot] of plan.read) {
+    if (!sameBytes((yield* files.read(path))?.bytes, snapshot?.bytes)) {
       return { _tag: "Synced", written: [], superseded: true, left: NO_RECORD } satisfies CatalogSyncResult;
     }
   }
@@ -138,7 +145,9 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
       text: output.text,
       guard: {
         _tag: "IfHolds",
-        holds: (current) => current === snapshot || isOwnWrite(own, snapshot, current),
+        holds: (current) =>
+          sameBytes(current, snapshot?.bytes) ||
+          isOwnWrite(own, snapshot?.text, (text) => sameBytes(current, Buffer.from(text, "utf8"))),
       },
       others: otherCatalogs(config, output),
     });
@@ -161,7 +170,7 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
 
     if (outcome._tag === "Written") {
       written.set(output.path, output.text);
-      own.set(snapshot, (own.get(snapshot) ?? new Set<string>()).add(output.text));
+      own.set(snapshot?.text, (own.get(snapshot?.text) ?? new Set<string>()).add(output.text));
     }
   }
 
@@ -266,13 +275,13 @@ type OwnWrites = ReadonlyMap<string | undefined, ReadonlySet<string>>;
  *
  * @param own - What the sync wrote, by snapshot.
  * @param snapshot - The path's text as the sync read it (undefined: absent).
- * @param text - What the path holds now (undefined: absent).
- * @returns Whether that is a text of the sync's own for the path.
+ * @param holds - Whether the path holds a given text now: its bytes are that text's for the write guard, its text is
+ *   that text for the record.
+ * @returns Whether the path holds a text of the sync's own.
  */
-function isOwnWrite(own: OwnWrites, snapshot: string | undefined, text: string | undefined): boolean {
-  return (
-    text !== undefined &&
-    ((own.get(snapshot)?.has(text) ?? false) || (own.get(undefined)?.has(text) ?? false))
+function isOwnWrite(own: OwnWrites, snapshot: string | undefined, holds: (text: string) => boolean): boolean {
+  return [own.get(snapshot), own.get(undefined)].some(
+    (texts) => texts !== undefined && [...texts].some((text) => holds(text))
   );
 }
 
@@ -293,7 +302,7 @@ type Ending = "completed" | "superseded";
  * @returns The record.
  */
 function captureRecord(sync: {
-  readonly read: ReadonlyMap<string, string | undefined>;
+  readonly read: ReadonlyMap<string, CatalogContent | undefined>;
   readonly written: ReadonlyMap<string, string>;
   readonly own: OwnWrites;
   readonly ended: Ending;
@@ -303,9 +312,9 @@ function captureRecord(sync: {
   for (const path of ended === "superseded" ? written.keys() : read.keys()) {
     const back = written.size > 0 ? readRegularText(path) : undefined;
     const text =
-      back !== undefined && isOwnWrite(own, read.get(path), back)
+      back !== undefined && isOwnWrite(own, read.get(path)?.text, (ours) => ours === back)
         ? back
-        : (written.get(path) ?? (ended === "completed" ? read.get(path) : undefined));
+        : (written.get(path) ?? (ended === "completed" ? read.get(path)?.text : undefined));
 
     if (text !== undefined) {
       texts.set(path, text);

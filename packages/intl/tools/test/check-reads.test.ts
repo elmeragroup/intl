@@ -4,7 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Layer from "effect/Layer";
-import { rmSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import { CatalogFiles } from "../src/catalog-files";
 import type { OneShotCommand } from "../src/command-run";
@@ -154,6 +155,31 @@ describe("extract writes over a catalog saved while it runs", () => {
       expect(saved).toContain(`msgid "Hello"\nmsgstr "Hei"`);
       expect(exit).toEqual(Exit.succeed("ok"));
       expect(nb).toMatch(/msgid "Hello"\nmsgstr ""\n[\s\S]*msgid "Ready"\nmsgstr ""/u);
+    })
+  );
+});
+
+// A catalog in sync whose bytes are not all UTF-8 (a translator's Latin-1 `å`, the lone byte 0xE5) reads, decoded
+// leniently, as the text `extract` would write. Unit under test: `oneShot("extract")` on the project's services on
+// Node. Oracle: the contract by hand (a catalog that already holds its text is not written): nothing is written, and
+// the catalog keeps its bytes, the 0xE5 included, never U+FFFD in its place.
+describe("extract on a catalog in sync that is not all UTF-8", () => {
+  it.effect("leaves its bytes as they are", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      const nb = project.path("messages/nb.po");
+      const latin1 = Buffer.from(
+        readFileSync(nb, "latin1").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "P\u00E5"`),
+        "latin1"
+      );
+      writeFileSync(nb, latin1);
+      const { exit, output } = yield* run(project, "extract", CatalogFiles.layer());
+
+      expect({ exit, output, bytes: readFileSync(nb) }).toEqual({
+        exit: Exit.succeed("ok"),
+        output: "1 messages; wrote 0 file(s)\n",
+        bytes: latin1,
+      });
     })
   );
 });

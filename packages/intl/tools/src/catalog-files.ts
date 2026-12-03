@@ -15,8 +15,9 @@ import { Buffer } from "node:buffer";
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, relative, sep } from "node:path";
 
-import type { CatalogText } from "./catalog-plan";
+import type { CatalogContent, CatalogText } from "./catalog-plan";
 import { catalogShared } from "./catalog-plan";
+import type { CatalogFileWrite } from "./catalog-write";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "./catalog-write";
 import type { Problem } from "./problem";
 import type { CatalogIdentity } from "./project-catalogs";
@@ -114,8 +115,26 @@ export function platformFailed(
 }
 
 /**
- * A file's text as `readFileSync(path, "utf8")` decodes it, a byte order mark kept: the guarded write compares against
- * that decoding, and `withIntl` parses the config with it. (`FileSystem.readFileString`'s TextDecoder drops the mark.)
+ * A file's bytes, and its text as `readFileSync(path, "utf8")` decodes them, a byte order mark kept: `withIntl` parses
+ * the config with that decoding. (`FileSystem.readFileString`'s TextDecoder drops the mark.)
+ *
+ * @param files - The file system.
+ * @param path - The file.
+ * @returns Its content; fails with the file system's error, which `nodeSyncError` words as Node's synchronous read.
+ */
+const readContent = (
+  files: FileSystem.FileSystem,
+  path: string
+): Effect.Effect<CatalogContent, PlatformError.PlatformError> =>
+  files.readFile(path).pipe(
+    Effect.map((bytes) => ({
+      bytes,
+      text: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"),
+    }))
+  );
+
+/**
+ * A file's text as `readFileSync(path, "utf8")` decodes it, a byte order mark kept (`readContent`).
  *
  * @param files - The file system.
  * @param path - The file.
@@ -125,28 +144,36 @@ export const readText = (
   files: FileSystem.FileSystem,
   path: string
 ): Effect.Effect<string, PlatformError.PlatformError> =>
-  files
-    .readFile(path)
-    .pipe(
-      Effect.map((bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"))
-    );
+  readContent(files, path).pipe(Effect.map(({ text }) => text));
 
 /**
- * A file's text, or undefined when the file system says it does not exist. On Node that is `existsSync`
+ * Whether two files' bytes are the same (undefined: absent), the comparison a guarded write makes: the decoded texts
+ * can be equal where the bytes differ (a Windows-1252 `é` and a literal U+FFFD both decode to U+FFFD).
+ *
+ * @param left - One file's bytes.
+ * @param right - The other's.
+ * @returns Whether both are absent, or both hold the same bytes.
+ */
+export function sameBytes(left: Uint8Array | undefined, right: Uint8Array | undefined): boolean {
+  return left === undefined || right === undefined ? left === right : Buffer.from(left).equals(right);
+}
+
+/**
+ * A file's content, or undefined when the file system says it does not exist. On Node that is `existsSync`
  * (project-services.ts): any failure to reach the file (a self-looping link, a file where a directory goes) reads as
  * absent, so it surfaces where the file is next used, while a denied read fails here, as it always did.
  *
  * @param files - The file system.
  * @param path - The file.
- * @returns Its text; undefined when it is unreachable.
+ * @returns Its content; undefined when it is unreachable.
  */
-const readTextIfExists = /* @__PURE__ */ Effect.fnUntraced(function* (
+const readContentIfExists = /* @__PURE__ */ Effect.fnUntraced(function* (
   files: FileSystem.FileSystem,
   path: string
 ) {
   const exists = yield* files.exists(path);
 
-  return exists ? yield* readText(files, path) : undefined;
+  return exists ? yield* readContent(files, path) : undefined;
 });
 
 /**
@@ -212,11 +239,12 @@ export type WriteGuard =
   /** Write over whatever the catalog holds (`extract`). */
   | { readonly _tag: "Overwrite" }
   /**
-   * Write only while what the catalog holds (undefined: absent) `holds`: its own snapshot, or a text this sync wrote
-   * (to it or to another path naming the same file), so a save since is never written over. Asked synchronously, in
-   * the same call as the read and the write.
+   * Write only while the bytes the catalog holds (undefined: absent) `holds`: its own snapshot, or a text this sync
+   * wrote (to it or to another path naming the same file), so a save since is never written over. Bytes, not text:
+   * the lenient decoding the commands read with gives one text for different bytes. Asked synchronously, in the same
+   * call as the read and the write.
    */
-  | { readonly _tag: "IfHolds"; readonly holds: (current: string | undefined) => boolean };
+  | { readonly _tag: "IfHolds"; readonly holds: (current: Uint8Array | undefined) => boolean };
 
 /** One catalog write: the text for a path, how it treats what the path holds, and the catalogs it must not reach. */
 export type CatalogWrite = {
@@ -238,7 +266,7 @@ export type WriteOutcome =
   | { readonly _tag: "Written" }
   /** The catalog already held the text, so it was not written: its mtime stays. */
   | { readonly _tag: "Unchanged" }
-  /** The catalog no longer holds what the guard expected, so nothing was written. */
+  /** The catalog no longer holds what the guard expected (or is no file it can read), so nothing was written. */
   | { readonly _tag: "Changed" }
   /**
    * The file the write lands on is another configured catalog's, so no catalog was written. Directories the write
@@ -254,26 +282,27 @@ export type WriteOutcome =
  * yield in between.
  */
 export type CatalogFileSystem = {
-  /** A file's text; undefined when it does not exist. */
-  readonly read: (path: string) => string | undefined;
+  /** A file's bytes; undefined when it does not exist. */
+  readonly read: (path: string) => Uint8Array | undefined;
   /** Which file a catalog path names (`catalogIdentity`); undefined when it names none. */
   readonly identity: (path: string) => CatalogIdentity | undefined;
   /** Makes the directories a file's path needs. */
   readonly makeDirectory: (path: string) => void;
-  /** Writes a file's whole text, its directory already made: on Node, atomically (`writeCatalogFile`). */
-  readonly write: (path: string, text: string) => void;
+  /**
+   * Writes a file's whole text, its directory already made, unless `holds`, asked last, says the file changed: on
+   * Node, atomically (`writeCatalogFile`), `holds` asked between the flush and the rename.
+   */
+  readonly write: (path: string, text: string, holds: () => boolean) => CatalogFileWrite;
 };
 
 /** Node's synchronous file system, as `CatalogFiles.layer()` writes with it. */
 export const NODE_CATALOG_FILES: CatalogFileSystem = {
-  read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
+  read: (path) => (existsSync(path) ? readFileSync(path) : undefined),
   identity: catalogIdentity,
   makeDirectory: (path) => {
     mkdirSync(dirname(path), { recursive: true });
   },
-  write: (path, text) => {
-    writeCatalogFile(NODE_CATALOG_WRITE_OPS, path, text);
-  },
+  write: (path, text, holds) => writeCatalogFile(NODE_CATALOG_WRITE_OPS, path, text, holds),
 };
 
 // The first of `others` whose file the write to `path` lands on, as the kernel resolves both now.
@@ -283,12 +312,52 @@ function sharedWith(fs: CatalogFileSystem, path: string, others: ReadonlyArray<s
   return own === undefined ? undefined : others.find((other) => sameCatalog(own, fs.identity(other)));
 }
 
+// What a guarded read can fail with that is no snapshot's bytes: a directory at the path, or a file the user cannot
+// read. The guard takes either for a change, so the caller's retry reads the path again and refuses it itself
+// (`CatalogUnreadable`) with what it had judged, rather than crashing on the write's read.
+const UNREADABLE = new Set<unknown>(["EISDIR", "EACCES"]);
+
+/** What a write's read of the path found: what it holds, or, under `IfHolds`, a change since the snapshot. */
+type GuardedRead =
+  | { readonly _tag: "Holds"; readonly current: Uint8Array | undefined }
+  | { readonly _tag: "Changed" };
+
+/**
+ * Read what a path holds for a write: under `Overwrite`, whatever it is; under `IfHolds`, only while the guard holds
+ * it, a path that cannot be read as a file (`UNREADABLE`) being a change.
+ *
+ * @param fs - The operations.
+ * @param path - The catalog's path.
+ * @param guard - How the write treats what the path holds.
+ * @returns What it holds, or `Changed`.
+ * @throws What the read threw, unless the guard takes it for a change.
+ */
+function guardedRead(fs: CatalogFileSystem, path: string, guard: WriteGuard): GuardedRead {
+  if (guard._tag === "Overwrite") {
+    return { _tag: "Holds", current: fs.read(path) };
+  }
+
+  let current: Uint8Array | undefined;
+  try {
+    current = fs.read(path);
+  } catch (error) {
+    if (Predicate.hasProperty(error, "code") && UNREADABLE.has(error.code)) {
+      return { _tag: "Changed" };
+    }
+
+    throw error;
+  }
+
+  return guard.holds(current) ? { _tag: "Holds", current } : { _tag: "Changed" };
+}
+
 /**
  * One catalog write, as one synchronous call. Its order: the identity check (no directory made), the read and the
  * guard, `Unchanged` when the text is already there, the missing directories, the identity check again (a directory
- * just made can let a link reach another catalog, `sv/catalog.po -> ../da/../da/catalog.po`), then the bytes. So a
- * write that ends `Changed` or `Unchanged` makes no directory, and one refused after the directories leaves them and
- * writes no catalog.
+ * just made can let a link reach another catalog, `sv/catalog.po -> ../da/../da/catalog.po`), then the bytes, with
+ * the guard asked once more between their flush and their rename (`writeCatalogFile`), so a save made while they were
+ * written is seen too. So a write the first read finds `Changed` or `Unchanged` makes no directory; one refused after
+ * the directories, or found `Changed` before the rename, leaves them and writes no catalog.
  *
  * @param fs - The operations.
  * @param write - The write.
@@ -302,13 +371,15 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
     return { _tag: "Shared", other: before };
   }
 
-  const current = fs.read(path);
+  const read = guardedRead(fs, path, guard);
 
-  if (guard._tag === "IfHolds" && !guard.holds(current)) {
-    return { _tag: "Changed" };
+  if (read._tag === "Changed") {
+    return read;
   }
 
-  if (current === text) {
+  // On the text as the plan read it: a catalog in sync whose bytes are not all UTF-8 is left as it is, where writing
+  // its text back would turn each such byte into U+FFFD.
+  if (read.current !== undefined && Buffer.from(read.current).toString("utf8") === text) {
     return { _tag: "Unchanged" };
   }
 
@@ -319,9 +390,12 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
     return { _tag: "Shared", other: after };
   }
 
-  fs.write(path, text);
-
-  return { _tag: "Written" };
+  // `Overwrite` replaces whatever is there, so its last check reads nothing.
+  return fs.write(
+    path,
+    text,
+    () => guard._tag === "Overwrite" || guardedRead(fs, path, guard)._tag === "Holds"
+  );
 }
 
 /** Where catalogs are read and written. */
@@ -329,8 +403,8 @@ export class CatalogFiles
   extends /* @__PURE__ */ Context.Service<
     CatalogFiles,
     {
-      /** A catalog's text; undefined when it does not exist. */
-      readonly read: (path: string) => Effect.Effect<string | undefined, ProjectIoFailed>;
+      /** A catalog's content; undefined when it does not exist. */
+      readonly read: (path: string) => Effect.Effect<CatalogContent | undefined, ProjectIoFailed>;
       /** The first prefix of a catalog's path that does not resolve, when a `..` follows it (`missingBeforeClimb`). */
       readonly climbsOutOf: (path: string) => Effect.Effect<string | undefined, ProjectIoFailed>;
       /** A catalog's text; a catalog that does not exist fails as its read did. */
@@ -369,7 +443,7 @@ export class CatalogFiles
       CatalogFiles,
       FileSystem.FileSystem.useSync((files) => ({
         read: Effect.fn("CatalogFiles.read")(function* (path: string) {
-          return yield* readTextIfExists(files, path).pipe(Effect.mapError(platformFailed("read")));
+          return yield* readContentIfExists(files, path).pipe(Effect.mapError(platformFailed("read")));
         }),
         climbsOutOf: Effect.fn("CatalogFiles.climbsOutOf")(function* (path: string) {
           return yield* missingBeforeClimb(files, path).pipe(Effect.mapError(platformFailed("read")));
@@ -403,14 +477,14 @@ export const readCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (
 ) {
   const files = yield* CatalogFiles;
   const path = catalogPath(config, locale);
-  const text = yield* files.read(path);
-  const climbs = text === undefined ? yield* files.climbsOutOf(path) : undefined;
+  const content = yield* files.read(path);
+  const climbs = content === undefined ? yield* files.climbsOutOf(path) : undefined;
 
   return {
     locale,
     path,
     shown: relative(config.root, path),
-    text,
+    content,
     // As written: `jump/../fresh` through a link is not `fresh`.
     climbsOutOf:
       climbs?.startsWith(`${config.root}${sep}`) === true ? climbs.slice(config.root.length + 1) : climbs,

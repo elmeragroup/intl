@@ -91,14 +91,20 @@ export function isCatalogTemp(path: string): boolean {
   return TEMP_NAME.test(basename(path));
 }
 
+/** What a catalog write did: renamed its bytes onto the target, or found the target changed before the rename. */
+export type CatalogFileWrite = { readonly _tag: "Written" } | { readonly _tag: "Changed" };
+
 /**
  * Write a catalog's whole text, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
  * the target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), so the
  * target's directory must be writable. For an existing target it is created 0600, so no other user can open it while
  * it holds the bytes, then given the target's mode once they are written (its set-ID bits too, which a write clears);
  * a new catalog gets the default mode (`0o666` less the umask). ACLs, extended attributes and ownership are not
- * carried over. It is flushed, then renamed onto the target:
- * the rename is the commit point, so the target holds the old bytes or the new ones. A path with no target (the kernel
+ * carried over. It is flushed and closed, `holds` is asked last, and only
+ * then is it renamed onto the target: the rename is the commit point, so the target holds the old bytes or the new
+ * ones. When `holds` says the target changed (a save landed while the bytes were written and flushed), the temporary
+ * file is removed and nothing is renamed (`Changed`). A save between that last check and the rename is still lost: no
+ * lock excludes another process, so one writer per catalog stays the rule. A path with no target (the kernel
  * refuses it: a loop, a link through a file; or a `..` after a missing directory) fails with the kernel's error,
  * opening and creating nothing. An existing target the user cannot write fails with `EACCES` before any file is made,
  * as `writeFileSync` did: a 0444 catalog is never silently replaced. A failure up to and at the rename removes the
@@ -113,9 +119,17 @@ export function isCatalogTemp(path: string): boolean {
  * @param ops - The operations; Node's unless a test fails one.
  * @param path - The catalog's path, as configured.
  * @param text - The catalog's whole text.
+ * @param holds - Whether the target still holds what the write may replace, asked right before the rename; a write
+ *   that replaces whatever is there answers yes without reading.
+ * @returns `Written`, or `Changed` when `holds` said no.
  * @throws What the failed operation threw, as Node's synchronous call throws it: the write is a `ProjectIoFailed`.
  */
-export function writeCatalogFile(ops: CatalogWriteOps, path: string, text: string): void {
+export function writeCatalogFile(
+  ops: CatalogWriteOps,
+  path: string,
+  text: string,
+  holds: () => boolean
+): CatalogFileWrite {
   const resolved = ops.target(path);
 
   if (resolved._tag === "NoTarget") {
@@ -149,11 +163,21 @@ export function writeCatalogFile(ops: CatalogWriteOps, path: string, text: strin
     ops.fsync(fd);
     open = false;
     ops.close(fd);
+
+    // Last, so a save made while the bytes were written and flushed is seen.
+    if (!holds()) {
+      discard(ops, temp, undefined);
+
+      return { _tag: "Changed" };
+    }
+
     ops.rename(temp, target);
   } catch (error) {
     discard(ops, temp, open ? fd : undefined);
     throw error;
   }
+
+  return { _tag: "Written" };
 }
 
 // A failed write's temporary file, closed when still open and removed. Its own failures are dropped: the write's is

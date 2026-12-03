@@ -23,6 +23,18 @@ export function isSourceLocale(locale: string): boolean {
   return locale === SOURCE_LOCALE;
 }
 
+/**
+ * A file's content as read: its bytes, and its text as `readFileSync(path, "utf8")` decodes them. A guarded write
+ * compares the bytes, since the decoding is lossy: every byte that is not UTF-8 becomes U+FFFD, as a literal U+FFFD
+ * does.
+ */
+export type CatalogContent = {
+  /** The file's bytes, exactly as read. */
+  readonly bytes: Uint8Array;
+  /** Its text, decoded leniently, a byte order mark kept. */
+  readonly text: string;
+};
+
 /** One locale's PO as read. */
 export type CatalogText = {
   readonly locale: string;
@@ -30,8 +42,8 @@ export type CatalogText = {
   readonly path: string;
   /** The path as problems show it: relative to the project root. */
   readonly shown: string;
-  /** The PO's text; undefined when it does not exist. */
-  readonly text: string | undefined;
+  /** The PO's content; undefined when it does not exist. */
+  readonly content: CatalogContent | undefined;
   /** When the PO does not exist, the directory that does not either that its path climbs out of (`..`), as shown. */
   readonly climbsOutOf: string | undefined;
 };
@@ -44,11 +56,11 @@ export type CatalogPlan = {
   readonly problems: ReadonlyArray<Problem>;
   readonly messages: number;
   /**
-   * Each distinct catalog path's text as read once (undefined: absent), by the exact path read and written (never
+   * Each distinct catalog path's content as read once (undefined: absent), by the exact path read and written (never
    * resolved: `<link>/..` leads where the kernel says, not where the string does): the snapshot the outputs to that
    * path were merged from.
    */
-  readonly read: ReadonlyMap<string, string | undefined>;
+  readonly read: ReadonlyMap<string, CatalogContent | undefined>;
   /**
    * In the config's order of locales, each at its configured path. A plan with problems has none, so it writes
    * nothing.
@@ -68,13 +80,13 @@ export type ParsedCatalog =
  * @returns Its entries, or a `CatalogUnreadable` or `CatalogClimbsMissing` problem naming the PO.
  */
 export function parseCatalog(catalog: CatalogText): ParsedCatalog {
-  if (catalog.text === undefined) {
+  if (catalog.content === undefined) {
     return catalog.climbsOutOf === undefined
       ? { _tag: "Read", file: undefined }
       : { _tag: "Problem", problem: climbsMissing(catalog.climbsOutOf, catalog) };
   }
 
-  const parsed = parsePo(catalog.text);
+  const parsed = parsePo(catalog.content.text);
 
   if (parsed._tag === "PoParseError") {
     return {
@@ -197,7 +209,7 @@ export function mergeCatalogs(
   messages: ReadonlyArray<ProjectMessage>,
   unused: UnusedEntries
 ): CatalogPlan {
-  const read = new Map<string, string | undefined>();
+  const read = new Map<string, CatalogContent | undefined>();
   const outputs: Array<WrittenCatalog> = [];
   const problems: Array<Problem> = [];
   for (const catalog of catalogs) {
@@ -208,7 +220,7 @@ export function mergeCatalogs(
       continue;
     }
 
-    read.set(catalog.path, catalog.text);
+    read.set(catalog.path, catalog.content);
     const version = existing.file?.meta[SERIALIZER_HEADER];
 
     if (version !== undefined && version !== SERIALIZER_VERSION) {
