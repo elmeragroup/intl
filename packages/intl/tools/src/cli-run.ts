@@ -1,6 +1,6 @@
-// The `elmera-intl` executable's program: the arguments parse into a command line, read once left to right
-// (`parseArgs`), a one-shot command runs through command-run.ts (which the hosts call directly), and a watch runs until
-// a signal stops it.
+// The `elmera-intl` executable's program: the arguments parse into a command line, read once left to right by the
+// command's own parser (`COMMANDS`), a one-shot command runs through command-run.ts (which the hosts call directly), a
+// watch runs until a signal stops it, and `explain` prints a problem's page.
 
 import * as NodeStdio from "@effect/platform-node-shared/NodeStdio";
 import * as Cause from "effect/Cause";
@@ -17,6 +17,9 @@ import process from "node:process";
 
 import type { OneShotCommand } from "./command-run";
 import { printProblems, ProblemsFound, reportCrash, runOnce } from "./command-run";
+import { parseProblemCode, problemPage } from "./explain";
+import type { ProblemCode } from "./problem";
+import { PROBLEM_CODES } from "./problem";
 import { CONFIG_FILE } from "./project-config";
 import { readConfigSnapshot } from "./project-config-read";
 import type { ReporterIo } from "./reporter";
@@ -35,7 +38,8 @@ export type CliOptions = {
 export type CliIo = ReporterIo & CliOptions;
 
 const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to ${CONFIG_FILE}>]
-       elmera-intl extract --watch [--poll <ms>] [--config <path to ${CONFIG_FILE}>]`;
+       elmera-intl extract --watch [--poll <ms>] [--config <path to ${CONFIG_FILE}>]
+       elmera-intl explain <problem code>`;
 
 /** Arguments the CLI refuses, with the reason it prints above the usage text. Exit code 2. */
 export class UsageError
@@ -56,7 +60,8 @@ type CommandLine =
       readonly json: boolean;
       readonly config: string;
     }
-  | { readonly _tag: "Watch"; readonly config: string; readonly mode: WatchMode };
+  | { readonly _tag: "Watch"; readonly config: string; readonly mode: WatchMode }
+  | { readonly _tag: "Explain"; readonly code: ProblemCode };
 
 const WATCH_WITHOUT_EXTRACT = "--watch goes with extract only, without --json";
 const POLL_WITHOUT_WATCH = "--poll goes with extract --watch only";
@@ -77,18 +82,12 @@ function parsePoll(value: string): WatchMode | UsageError {
 }
 
 /**
- * The contract's syntax: the command, then each flag once, a flag's value as the next argument, and every argument one
+ * `extract` and `check`'s syntax: the command, then each flag once, a flag's value as the next argument, and every argument one
  * whole token (no `--flag=value`, no `--` terminator, no `-abc` cluster). The line is read left to right and the first
  * syntax error wins. An invalid `--poll` value is judged where it is read, so it wins over an error in a later
  * argument. The rules between flags apply after the whole line is read.
  */
-function parseArgs(args: ReadonlyArray<string>): CommandLine | UsageError {
-  const [command, ...rest] = args;
-
-  if (command !== "extract" && command !== "check") {
-    return refuse(`unknown command: ${command ?? "(none)"}`);
-  }
-
+function parseRun(command: OneShotCommand, rest: ReadonlyArray<string>): CommandLine | UsageError {
   let json = false;
   let watch = false;
   let config = CONFIG_FILE;
@@ -158,8 +157,59 @@ function parseArgs(args: ReadonlyArray<string>): CommandLine | UsageError {
     : { _tag: "Once", command, json, config };
 }
 
+// Every code, for an argument that names none and is near none.
+const everyCode = () => `the codes are ${PROBLEM_CODES.join(", ")}`;
+
+// `explain`'s syntax: one argument, a problem code exactly as problems carry it. A flag is no code: it is refused as
+// the other commands refuse an argument they do not know.
+function parseExplain(rest: ReadonlyArray<string>): CommandLine | UsageError {
+  const [given, ...extra] = rest;
+
+  if (given === undefined) {
+    return refuse(`explain needs a problem code; ${everyCode()}`);
+  }
+
+  const unexpected = [given, ...extra].find((arg) => arg.startsWith("--")) ?? extra[0];
+
+  if (unexpected !== undefined) {
+    return refuse(`unexpected argument: ${unexpected}`);
+  }
+
+  const parsed = parseProblemCode(given);
+
+  if (parsed._tag === "KnownProblemCode") {
+    return { _tag: "Explain", code: parsed.code };
+  }
+
+  return refuse(
+    parsed.nearest.length > 0
+      ? `unknown problem code: ${given}; did you mean ${parsed.nearest.join(", ")}?`
+      : `unknown problem code: ${given}; ${everyCode()}`
+  );
+}
+
+// The commands, each with the parser of the arguments after its name. A new command is a row here and a line of USAGE.
+const COMMANDS = {
+  extract: (rest) => parseRun("extract", rest),
+  check: (rest) => parseRun("check", rest),
+  explain: parseExplain,
+} as const satisfies Record<string, (rest: ReadonlyArray<string>) => CommandLine | UsageError>;
+
+// The table's own keys only: `toString` is no command.
+function isCommand(name: string | undefined): name is keyof typeof COMMANDS {
+  return name !== undefined && Object.hasOwn(COMMANDS, name);
+}
+
+// The command line: the command's name, then its own syntax.
+function parseArgs(args: ReadonlyArray<string>): CommandLine | UsageError {
+  const [command, ...rest] = args;
+
+  return isCommand(command) ? COMMANDS[command](rest) : refuse(`unknown command: ${command ?? "(none)"}`);
+}
+
 /**
- * The `elmera-intl` program for `args`: parse them, apply the rules between flags, and run the command. A defect (an
+ * The `elmera-intl` program for `args`: parse them, apply the rules between flags, and run the command (`explain`
+ * prints the problem's page). A defect (an
  * exception the commands do not classify) stays a defect. A watch syncs through the `CatalogSync`, and listens through
  * the `FileEvents`, that the host provides for the whole program (`hostServices()` in the executable), so both outlive
  * the watch.
@@ -175,6 +225,12 @@ export const cliProgram = /* @__PURE__ */ Effect.fn("elmera-intl")(
 
     if (line._tag === "UsageError") {
       return yield* line;
+    }
+
+    if (line._tag === "Explain") {
+      const page = yield* problemPage(line.code);
+
+      return yield* Reporter.use((reporter) => reporter.stdout(page));
     }
 
     const configPath = resolve(options.cwd, line.config);

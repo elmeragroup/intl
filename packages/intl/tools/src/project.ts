@@ -231,7 +231,7 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
   }
   const unmatched = matches
     .filter((match) => match.files.length === 0)
-    .map(({ pattern }) => ({
+    .map(({ pattern }): Problem => ({
       code: "IncludeUnmatched",
       message: `include pattern ${JSON.stringify(pattern)} matches no file`,
       fix: `fix or remove the pattern in ${CONFIG_FILE}`,
@@ -256,7 +256,7 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
 
     if (result._tag === "Failed") {
       problems.push(
-        ...result.failures.map((failure) => ({
+        ...result.failures.map((failure): Problem => ({
           code: "ExtractFailed",
           message: failure.message,
           fix: "rewrite the call in an allowed form (see the extraction contract in @elmeragroup/intl's README)",

@@ -109,8 +109,8 @@ export function loadSnapshot(
 // An evaluation of the config's formats module, judged: the formats, or the `FormatsInvalid` problem with them.
 function judgeFormats(root: string, module: string, loaded: Evaluated): FormatsLoaded {
   const file = relative(root, module);
-  const invalid = (message: string) => ({
-    _tag: "ConfigInvalid" as const,
+  const invalid = (message: string): FormatsLoaded => ({
+    _tag: "ConfigInvalid",
     problem: {
       code: "FormatsInvalid",
       message,

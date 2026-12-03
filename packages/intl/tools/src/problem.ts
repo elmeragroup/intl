@@ -1,10 +1,48 @@
 // A problem the tools report, and its one printed form. A leaf: the loaders print problems too, and importing this
 // from the CLI would load the CLI, its commands and the watcher into every loader worker.
 
+/**
+ * Every problem code the tools report, in one closed list. Each has its page, `docs/problems/<code>.md`, which
+ * `elmera-intl explain <code>` prints; a code joins this list with its page (tools/test/problem-pages.test.ts).
+ */
+export const PROBLEM_CODES = [
+  "ArgumentKindConflict",
+  "ArgumentKindMismatch",
+  "ArmProbeMismatch",
+  "CatalogClimbsMissing",
+  "CatalogCodecMismatch",
+  "CatalogInvalid",
+  "CatalogMissing",
+  "CatalogOutOfSync",
+  "CatalogUnreadable",
+  "ConfigInvalid",
+  "EmptyMessage",
+  "ExtractFailed",
+  "FormatsInvalid",
+  "IgnoreSameUnused",
+  "IncludeUnmatched",
+  "KeyCollision",
+  "OutsideTurbopackRoots",
+  "PlaceholderMismatch",
+  "SerializerMismatch",
+  "SourceInvalid",
+  "SourceUnformattable",
+  "SyncFailed",
+  "TagMismatch",
+  "TranslationIdenticalToSource",
+  "TranslationInvalid",
+  "TranslationMissing",
+  "TranslationUnformattable",
+  "WatchFailed",
+] as const;
+
+/** A problem code: stable, and explained by `elmera-intl explain <code>`. */
+export type ProblemCode = (typeof PROBLEM_CODES)[number];
+
 /** A problem the CLI reports, with the fix it names. */
 export type Problem = {
-  /** Stable identifier for tooling. */
-  readonly code: string;
+  /** Stable identifier for tooling, explained by `elmera-intl explain <code>`. */
+  readonly code: ProblemCode;
   readonly message: string;
   /** What to do about it. */
   readonly fix: string;
