@@ -390,6 +390,30 @@ describe("todo", () => {
   );
 
   // A source problem refuses before any catalog is read: no work handed out against a broken or colliding wire key.
+  // A directory where the catalog goes is the project's state, not a crash: the envelope names the path.
+  it("refuses a catalog path that holds a directory as CatalogUnreadable", async ({ project }) => {
+    expect((await cli(project, "extract")).code).toBe(0);
+    rmSync(project.path("messages/nb.po"));
+    project.write("messages/nb.po/.keep", "");
+
+    expect(await todo(project, "--locale", "nb")).toStrictEqual({
+      code: 1,
+      document: {
+        schemaVersion: 1,
+        ok: false,
+        problems: [
+          {
+            code: "CatalogUnreadable",
+            message: "messages/nb.po cannot be read: EISDIR: illegal operation on a directory, read",
+            fix: "put the locale's PO file at messages/nb.po, readable by you (run `elmera-intl extract` once nothing else is there)",
+            file: "messages/nb.po",
+            locale: "nb",
+          },
+        ],
+      },
+    });
+  });
+
   it("refuses a source that does not compile", async ({ project }) => {
     expect((await cli(project, "extract")).code).toBe(0);
     project.write(

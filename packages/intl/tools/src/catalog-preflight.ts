@@ -3,12 +3,15 @@
 // source, so nothing here reads one; the to-do list's own precondition on the sources is its own. (The rule against
 // to-do markers in comments reads the command's name as one, so comments spell it "to-do".)
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import { relative } from "node:path";
 
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
-import { CatalogFiles, readCatalog } from "./catalog-files";
+import type { ProjectIoFailed } from "./catalog-files";
+import { CatalogFiles, ioFailureReason, readCatalog } from "./catalog-files";
 import type { CatalogText } from "./catalog-plan";
 import {
   catalogShared,
@@ -150,9 +153,49 @@ const sharedWith = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectC
         .map((other) => catalogShared(own, other));
 });
 
+// The read failures of a configured catalog the preflight classifies, as Node codes them: a directory at the catalog's
+// path, a file the user cannot read. Each is the project's state, not a crash: the agent is told to fix the path.
+const UNREADABLE_CODES: ReadonlySet<unknown> = new Set(["EISDIR", "EACCES"]);
+
+// Why the catalog could not be read, when its read failed in a way the preflight classifies; undefined otherwise.
+function unreadableReason(failure: ProjectIoFailed): string | undefined {
+  const { cause } = failure;
+
+  return Predicate.hasProperty(cause, "code") && UNREADABLE_CODES.has(cause.code)
+    ? ioFailureReason(failure)
+    : undefined;
+}
+
+// The locale's catalog as read, or the problem when its read failed in a way the preflight classifies.
+const readPreflighted = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig, locale: string) {
+  const read = yield* Effect.result(readCatalog(config, locale));
+
+  if (Result.isSuccess(read)) {
+    return { _tag: "Read", catalog: read.success } as const;
+  }
+
+  const reason = unreadableReason(read.failure);
+
+  if (reason === undefined) {
+    return yield* read.failure;
+  }
+
+  const shown = relative(config.root, catalogPath(config, locale));
+  const problem: Problem = {
+    code: "CatalogUnreadable",
+    message: `${shown} cannot be read: ${reason}`,
+    fix: `put the locale's PO file at ${shown}, readable by you (run \`elmera-intl extract\` once nothing else is there)`,
+    file: shown,
+    locale,
+  };
+
+  return { _tag: "Unreadable", problem } as const;
+});
+
 /**
  * The catalog preflight `todo` and `apply` share, for one locale: it is exactly a configured locale and not `en`, its
- * PO is a file no other configured locale's path reaches (`CatalogShared`), and it exists, parses, carries this
+ * PO is a file no other configured locale's path reaches (`CatalogShared`), and it exists, can be read (a directory at
+ * its path, or a file the user cannot read, is `CatalogUnreadable`), parses, carries this
  * package's serializer header, and holds each entry once, under a wire key of its own. Reads the one catalog; writes
  * nothing.
  *
@@ -177,7 +220,13 @@ export const preflightCatalog = /* @__PURE__ */ Effect.fn("elmera-intl.preflight
     return refused(shared);
   }
 
-  const catalog = yield* readCatalog(config, locale);
+  const preflighted = yield* readPreflighted(config, locale);
+
+  if (preflighted._tag === "Unreadable") {
+    return refused([preflighted.problem]);
+  }
+
+  const { catalog } = preflighted;
   const read = parseCatalog(catalog);
 
   if (read._tag === "Problem") {
