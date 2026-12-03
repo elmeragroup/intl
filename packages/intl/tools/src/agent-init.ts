@@ -50,23 +50,29 @@ type BlockPlan =
 
 // A line break, in any of the three conventions: CRLF first, so it is one break, not a CR and an LF.
 const LINE_BREAK = /\r\n|\r|\n/gu;
-// The first of them, which the block takes.
-const FIRST_BREAK = /\r\n|\r|\n/u;
 
-// How many line breaks end the text, up to `most`, counted as the marker scan counts them: a CRLF is one break, a lone
-// CR or LF one each, so a file whose first break is a CR and whose last is a CRLF is not taken to lack one.
-function trailingBreaks(text: string, most: number): number {
-  let end = text.length;
+/** One line of the file: where it starts, its text, and the break that ends it (none on the last line). */
+type Line = { readonly start: number; readonly content: string; readonly lineBreak: string };
+
+// The file's lines, split once at each line break (LF, CRLF or a lone CR): the block's line break, the marker lines
+// and the breaks the file ends with are all read from these, so they agree on what a break is.
+function linesOf(text: string): ReadonlyArray<Line> {
+  const lines: Array<Line> = [];
+  let start = 0;
+  for (const lineBreak of text.matchAll(LINE_BREAK)) {
+    lines.push({ start, content: text.slice(start, lineBreak.index), lineBreak: lineBreak[0] });
+    start = lineBreak.index + lineBreak[0].length;
+  }
+
+  lines.push({ start, content: text.slice(start), lineBreak: "" });
+
+  return lines;
+}
+
+// How many line breaks end the text, up to `most`: the empty lines it ends with, after its first line.
+function trailingBreaks(lines: ReadonlyArray<Line>, most: number): number {
   let count = 0;
-  while (count < most) {
-    if (text.endsWith("\r\n", end)) {
-      end -= 2;
-    } else if (text.endsWith("\r", end) || text.endsWith("\n", end)) {
-      end -= 1;
-    } else {
-      break;
-    }
-
+  for (let index = lines.length - 1; index > 0 && count < most && lines[index]?.content === ""; index -= 1) {
     count += 1;
   }
 
@@ -74,26 +80,12 @@ function trailingBreaks(text: string, most: number): number {
 }
 
 // Where each line that is a marker standing alone sits: the marker's own index in the text. A marker counts only as a
-// whole line, ignoring the whitespace around it and the line break (LF, CRLF or a lone CR); one mentioned inside other
-// text (a backticked `<!-- elmera-intl:start -->` in prose) is ordinary text.
-function standaloneMarkers(text: string, marker: string): ReadonlyArray<number> {
-  const found: Array<number> = [];
-  let lineStart = 0;
-  const line = (end: number) => {
-    const content = text.slice(lineStart, end);
-
-    if (content.trim() === marker) {
-      found.push(lineStart + content.indexOf(marker));
-    }
-  };
-  for (const lineBreak of text.matchAll(LINE_BREAK)) {
-    line(lineBreak.index);
-    lineStart = lineBreak.index + lineBreak[0].length;
-  }
-
-  line(text.length);
-
-  return found;
+// whole line, ignoring the whitespace around it; one mentioned inside other text (a backticked
+// `<!-- elmera-intl:start -->` in prose) is ordinary text.
+function standaloneMarkers(lines: ReadonlyArray<Line>, marker: string): ReadonlyArray<number> {
+  return lines.flatMap(({ start, content }) =>
+    content.trim() === marker ? [start + content.indexOf(marker)] : []
+  );
 }
 
 // What is wrong with a marker layout that is neither none nor one start line before one end line.
@@ -125,17 +117,18 @@ function planBlock(existing: string | undefined): BlockPlan {
 
   // A byte order mark needs no case of its own: an append keeps it as the file's first character, and `trim` reads it
   // as whitespace before a marker on the first line, which the replacement keeps as it keeps an indent.
-  const eol = FIRST_BREAK.exec(existing)?.[0] ?? "\n";
+  const lines = linesOf(existing);
+  const eol = lines.find(({ lineBreak }) => lineBreak !== "")?.lineBreak ?? "\n";
   const block = BLOCK.replaceAll("\n", eol);
-  const starts = standaloneMarkers(existing, START);
-  const ends = standaloneMarkers(existing, END);
+  const starts = standaloneMarkers(lines, START);
+  const ends = standaloneMarkers(lines, END);
   const [start] = starts;
   const [end] = ends;
   let text: string;
 
   if (start === undefined && end === undefined) {
     // After a blank line: as many line breaks as the file's end lacks for one, its own counted whatever their kind.
-    const separator = existing === "" ? "" : eol.repeat(2 - trailingBreaks(existing, 2));
+    const separator = existing === "" ? "" : eol.repeat(2 - trailingBreaks(lines, 2));
     text = `${existing}${separator}${block}${eol}`;
   } else if (starts.length === 1 && ends.length === 1 && start !== undefined && end !== undefined) {
     if (end < start) {
