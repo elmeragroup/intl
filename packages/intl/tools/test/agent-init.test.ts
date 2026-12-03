@@ -182,6 +182,17 @@ describe("init --agent", () => {
     expect(project.read("AGENTS.md")).toBe(after);
   });
 
+  // A file whose first line ends in a lone CR and whose last ends in a CRLF: the block takes the first break, CR, and
+  // the file's last line already ends in a break, so one CR makes the blank line before the block. Oracle: the bytes
+  // written out by hand: the file, one CR, the CR block, a CR.
+  it("appends after one blank line to a file ending in a break of another kind", async ({ project }) => {
+    project.write("AGENTS.md", "# Project\rworking notes\r\n");
+    const run = await cli(project, "init", "--agent", "--json");
+
+    expect(run).toEqual({ code: 0, stdout: doneDocument(agentsPath(project), "updated"), stderr: "" });
+    expect(project.read("AGENTS.md")).toBe(`# Project\rworking notes\r\n\r${BLOCK.join("\r")}\r`);
+  });
+
   it("replaces a block in a CRLF file with a CRLF block", async ({ project }) => {
     project.write(
       "AGENTS.md",

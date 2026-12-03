@@ -53,6 +53,26 @@ const LINE_BREAK = /\r\n|\r|\n/gu;
 // The first of them, which the block takes.
 const FIRST_BREAK = /\r\n|\r|\n/u;
 
+// How many line breaks end the text, up to `most`, counted as the marker scan counts them: a CRLF is one break, a lone
+// CR or LF one each, so a file whose first break is a CR and whose last is a CRLF is not taken to lack one.
+function trailingBreaks(text: string, most: number): number {
+  let end = text.length;
+  let count = 0;
+  while (count < most) {
+    if (text.endsWith("\r\n", end)) {
+      end -= 2;
+    } else if (text.endsWith("\r", end) || text.endsWith("\n", end)) {
+      end -= 1;
+    } else {
+      break;
+    }
+
+    count += 1;
+  }
+
+  return count;
+}
+
 // Where each line that is a marker standing alone sits: the marker's own index in the text. A marker counts only as a
 // whole line, ignoring the whitespace around it and the line break (LF, CRLF or a lone CR); one mentioned inside other
 // text (a backticked `<!-- elmera-intl:start -->` in prose) is ordinary text.
@@ -114,13 +134,8 @@ function planBlock(existing: string | undefined): BlockPlan {
   let text: string;
 
   if (start === undefined && end === undefined) {
-    // After a blank line: as many line breaks as the file's end lacks for one.
-    const separator =
-      existing === "" || existing.endsWith(`${eol}${eol}`)
-        ? ""
-        : existing.endsWith(eol)
-          ? eol
-          : `${eol}${eol}`;
+    // After a blank line: as many line breaks as the file's end lacks for one, its own counted whatever their kind.
+    const separator = existing === "" ? "" : eol.repeat(2 - trailingBreaks(existing, 2));
     text = `${existing}${separator}${block}${eol}`;
   } else if (starts.length === 1 && ends.length === 1 && start !== undefined && end !== undefined) {
     if (end < start) {
