@@ -1,6 +1,6 @@
 // The shared fixture of the `apply` tests (`apply.test.ts`, `apply-input.test.ts`): a project declaring four
-// messages, the in-process CLI with its standard input and catalog writes held by the test, and the patches and
-// catalogs written out by hand.
+// messages, the in-process CLI with its standard input and catalog writes held by the test (which the other commands'
+// tests run too), and the patches and catalogs written out by hand.
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
