@@ -20,6 +20,7 @@ import { pluralCategories } from "./plural-categories";
 type Element = MessageFormatElement;
 type Selector = Extract<Element, { type: 5 | 6 }>;
 type Plural = Extract<Element, { type: 6 }>;
+type Styled = Extract<Element, { type: 2 | 3 | 4 }>;
 
 /** Above this many paths in one entry, both rules stand down: nesting multiplies them. */
 export const MAX_PATHS = 256;
@@ -97,13 +98,15 @@ export type PluralPaths =
     }
   | { readonly _tag: "StoodDown" };
 
-// One side of the comparison: a message, the locale whose rules its plurals select by, and the categories asked of those
+// One side of the comparison: a message, the locale whose rules its plurals select by, the categories asked of those
 // rules in this judgement for values outside the base sample (`sampleCategories` holds the sample's), keyed by type and
-// value. Scoped to one judgement: a memo kept across entries grew with every distinct offset in a catalog.
+// value, and each styled argument's token form (`styleForm`), which every path renders alike. Scoped to one judgement:
+// a memo kept across entries grew with every distinct offset in a catalog.
 type Side = {
   readonly ast: ReadonlyArray<Element>;
   readonly locale: string;
   readonly categories: Map<string, string>;
+  readonly styles: WeakMap<Styled, string>;
 };
 
 // A dispatch class: its position among its argument's classes, the value the paths render it with, how many sampled
@@ -147,8 +150,8 @@ export function judgePluralPaths(
     translation: selectorsOf(translation),
   };
   const sides = {
-    source: { ast: source, locale: SOURCE_LOCALE, categories: new Map() },
-    translation: { ast: translation, locale, categories: new Map() },
+    source: { ast: source, locale: SOURCE_LOCALE, categories: new Map(), styles: new WeakMap() },
+    translation: { ast: translation, locale, categories: new Map(), styles: new WeakMap() },
   } as const satisfies Record<string, Side>;
   const all = [
     ...selectors.source.map((s) => ({ s, side: sides.source })),
@@ -398,19 +401,11 @@ function render(side: Side, path: Path): Rendered {
           break;
         case 2:
           shown.add(element.value);
-          text += numberToken(element.value, 0, element.style ?? null);
+          text += numberToken(element.value, 0, styleForm(side, element));
           break;
         case 3:
         case 4:
-          // Keyed as the compiler dedupes the style (`styleKey`): a skeleton by the options it parses to, whatever the
-          // order or spelling of its fields (`::yMMMd` and `::MMMdy` format alike).
-          text += token(
-            element.type,
-            element.value,
-            element.style === null || element.style === undefined
-              ? "null"
-              : styleKey(dateTimeStyle(element.style))
-          );
+          text += token(element.type, element.value, styleForm(side, element));
           break;
         case 5:
         case 6: {
@@ -426,7 +421,7 @@ function render(side: Side, path: Path): Rendered {
             text += "#";
           } else {
             shown.add(plural.value);
-            text += numberToken(plural.value, plural.offset, null);
+            text += numberToken(plural.value, plural.offset, "null");
           }
           break;
         case 8:
@@ -444,15 +439,29 @@ function render(side: Side, path: Path): Rendered {
   return { entered, text, shown };
 }
 
-// An argument displayed as a number: the argument, the offset subtracted from it, and the style it is formatted with
-// (`null` for the default format), keyed as the compiler dedupes it (`styleKey`): a skeleton by the options it parses
-// to, so `::sign-always group-off` and `::group-off sign-always` (or `::+!` and `::sign-always`) render alike.
-function numberToken(name: string, offset: number, style: Extract<Element, { type: 2 }>["style"]): string {
-  return token(
-    2,
-    name,
-    `${offset}\u0002${style === null || style === undefined ? "null" : styleKey(numberStyle(style))}`
-  );
+// A styled argument's form in its token: `null` for the default format; otherwise its style keyed as the compiler
+// dedupes it (`styleKey`), a skeleton by the options it parses to, so `::sign-always group-off` and
+// `::group-off sign-always` (or `::+!` and `::sign-always`, or `::yMMMd` and `::MMMdy`) render alike. Computed once per
+// node and side: every path renders the node alike.
+function styleForm(side: Side, element: Styled): string {
+  const known = side.styles.get(element);
+
+  if (known !== undefined) {
+    return known;
+  }
+
+  const form =
+    element.style === null || element.style === undefined
+      ? "null"
+      : styleKey(element.type === 2 ? numberStyle(element.style) : dateTimeStyle(element.style));
+  side.styles.set(element, form);
+
+  return form;
+}
+
+// An argument displayed as a number: the argument, the offset subtracted from it, and its style's form (`styleForm`).
+function numberToken(name: string, offset: number, form: string): string {
+  return token(2, name, `${offset}\u0002${form}`);
 }
 
 // An argument displayed, or a tag's edge, in a rendered text: control characters no literal text of a message holds.
