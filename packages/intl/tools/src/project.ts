@@ -279,7 +279,8 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
     // The catalogs' reference, spelled as it always was: `/` for every backslash, on any host.
     const absolute = paths.join(config.root, file);
     read.push(absolute);
-    const path = paths.relative(config.root, absolute).split("\\").join("/");
+    const relativePath = paths.relative(config.root, absolute);
+    const path = relativePath.split("\\").join("/");
     scannedPaths.add(path);
     const text = yield* readText(files, absolute).pipe(Effect.mapError(platformFailed("scan")));
     const result = cachedExtract(cache, path, text, options);
@@ -319,7 +320,9 @@ export const scanProject = /* @__PURE__ */ Effect.fn("elmera-intl.scan")(functio
       entry.references.add(path);
 
       if (message.site !== undefined && entry.sites !== undefined && entry.sites.length < MAX_SITES) {
-        entry.sites.push({ file: path, ...message.site });
+        // The file as the host names it, `/`-separated as the membership check spells it: a POSIX name may hold a
+        // backslash, which the PO reference turns into a separator.
+        entry.sites.push({ file: relativePath.split(paths.sep).join("/"), ...message.site });
       }
 
       message.tags.forEach((tag) => entry.comments.add(tag));

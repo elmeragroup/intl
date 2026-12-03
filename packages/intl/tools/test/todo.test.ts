@@ -542,6 +542,31 @@ export function Order() {
       stderr: "",
     });
   });
+
+  // On POSIX a backslash is a character of a file name, not a separator: the site names the file as it is, where the
+  // PO reference spells every backslash as `/`. Oracle: the file's name as the test wrote it, and its call counted by
+  // hand (line 2, column 20).
+  it.skipIf(process.platform === "win32")(
+    "names a site's file with a backslash in its name as it is",
+    async ({ project }) => {
+      // The one source, so the list holds its item alone.
+      for (const source of ["page", "list", "menu"]) {
+        rmSync(project.path(`src/${source}.tsx`));
+      }
+      project.write(
+        "src/with\\backslash.tsx",
+        `import { msg } from "@elmeragroup/intl/react";\nexport const BACK = msg("Back");\n`
+      );
+      expect((await cli(project, "extract")).code).toBe(0);
+
+      expect(await todo(project, "--locale", "nb")).toMatchObject({
+        code: 0,
+        document: {
+          items: [{ source: "Back", sites: [{ file: "src/with\\backslash.tsx", line: 2, column: 20 }] }],
+        },
+      });
+    }
+  );
 });
 
 // Unit under test: `check` on a project that configures `en`, the source locale, beside the locales translated into.
