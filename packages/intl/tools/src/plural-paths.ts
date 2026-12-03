@@ -11,6 +11,7 @@
 // text as written, and a token for every argument it displays, so every count of one class renders the same text.
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 
+import { pluralRules } from "./compile-message";
 import type { MessageFormatElement } from "./icu-parse";
 import type { PluralType } from "./plural-categories";
 import { pluralCategories } from "./plural-categories";
@@ -315,9 +316,6 @@ function armOf(selector: Selector, value: Value, side: Side): string {
   return Object.hasOwn(selector.options, category) ? category : "other";
 }
 
-// One `Intl.PluralRules` per locale and type, a handful in a process.
-const RULES = new Map<string, Intl.PluralRules>();
-
 // The base sample's categories per locale and type, which every plural entry of a catalog asks for: bounded by the
 // sample (1003 values for each locale and type), where a memo of every value asked grows with each offset. A value
 // outside it (shifted by an offset, an `=N` key) goes through the judgement's own memo.
@@ -331,8 +329,7 @@ function sampleCategories(locale: string, type: PluralType): ReadonlyMap<number,
     return known;
   }
 
-  const rules = RULES.get(id) ?? new Intl.PluralRules(locale, { type });
-  RULES.set(id, rules);
+  const rules = pluralRules(locale, type);
   const table = new Map(BASE_SAMPLE.map((value) => [value, rules.select(value)] as const));
   SAMPLE_CATEGORIES.set(id, table);
 
@@ -353,10 +350,7 @@ function categoryOf(side: Side, type: PluralType, value: number): string {
     return known;
   }
 
-  const rulesId = `${side.locale}\u0000${type}`;
-  const rules = RULES.get(rulesId) ?? new Intl.PluralRules(side.locale, { type });
-  RULES.set(rulesId, rules);
-  const category = rules.select(value);
+  const category = pluralRules(side.locale, type).select(value);
   side.categories.set(id, category);
 
   return category;
