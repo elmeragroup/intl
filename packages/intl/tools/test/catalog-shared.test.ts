@@ -723,3 +723,70 @@ describe("a guarded write whose path is retargeted onto a file another catalog's
     }).toEqual({ outcome: { _tag: "Changed" }, one: HAND_WRITTEN_NB, files: ["nb.po"] });
   });
 });
+
+// Unit under test: `CatalogFiles.write` on Node's files in a real directory, under `IfHolds`, with catalogs at
+// `versions/current/{locale}.po` and `current` relinked from `one` to `two` during the final check's peer lookup, once
+// that lookup has resolved ja's path: `two/nb.po` holds the same bytes as `one/nb.po`, and `two/ja.po` links to
+// `../one/nb.po`, so the file nb's bytes were staged for is now ja's. Then the write the caller's guarded retry
+// re-plans, with the same guard. Oracle: the contract by hand: the path no longer lands on the staged target when the
+// rename would run, so the first write ends `Changed` and `one/nb.po`, ja's file now, keeps the bytes it held; the
+// retry lands on `two/nb.po`, which holds what the guard may replace, and writes it.
+describe("a guarded write whose path is retargeted during its final peer lookup", () => {
+  withProject("ends Changed, and its retry writes the file the path now lands on", async ({ project }) => {
+    project.write("versions/one/nb.po", HAND_WRITTEN_NB);
+    project.write("versions/two/nb.po", HAND_WRITTEN_NB);
+    symlinkSync("../one/nb.po", project.path("versions/two/ja.po"));
+    symlinkSync("one", project.path("versions/current"));
+    let switched = false;
+    const fs: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      write: (path, text, check) =>
+        NODE_CATALOG_FILES.write(path, text, {
+          ...check,
+          sharedWith: (target) => {
+            const other = check.sharedWith(target);
+
+            if (!switched) {
+              switched = true;
+              symlinkSync("two", project.path("versions/current.next"));
+              renameSync(project.path("versions/current.next"), project.path("versions/current"));
+            }
+
+            return other;
+          },
+        }),
+    };
+    const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
+    const NEW = `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`;
+    const write = () =>
+      Effect.runPromise(
+        CatalogFiles.use((files) =>
+          files.write({
+            path: project.path("versions/current/nb.po"),
+            text: NEW,
+            guard: { _tag: "IfHolds", holds: (current) => sameBytes(current, OLD) },
+            others: [project.path("versions/current/ja.po")],
+          })
+        ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
+      );
+    const first = await write();
+    const one = project.read("versions/one/nb.po");
+    const retry = await write();
+
+    expect({
+      first,
+      one,
+      retry,
+      two: project.read("versions/two/nb.po"),
+      ja: project.read("versions/current/ja.po"),
+      files: readdirSync(project.path("versions/one")),
+    }).toEqual({
+      first: { _tag: "Changed" },
+      one: HAND_WRITTEN_NB,
+      retry: { _tag: "Written" },
+      two: NEW,
+      ja: HAND_WRITTEN_NB,
+      files: ["nb.po"],
+    });
+  });
+});
