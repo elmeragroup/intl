@@ -18,12 +18,13 @@ extract  →  todo --locale nb --json  →  translate  →  apply --json  →  (
 
 ## What `todo` hands out
 
-Each item is `{ wire, source, context, translation, basis?, problems, tags, sites }`:
+Each item is `{ wire, source, context, translation, basis, problems, tags, sites }`:
 
 - `wire` names the entry in a patch.
 - `source` is the English ICU message. Keep its placeholders (`{name}`), its tags (`<x0>…</x0>`, which `tags` explains, such as `<x0> = <a href>`) and its plural and select arguments.
 - `context` (or null) tells two uses of the same English apart.
-- `translation` is empty for an entry to fill. Otherwise it holds the current msgstr that fails `problems`. Repair it, and echo its `basis`.
+- `translation` is empty for an entry to fill. Otherwise it holds the current msgstr that fails `problems`: repair it.
+- `basis` pins the entry as `todo` saw it: its source, its msgstr and its flags. Always echo it, as `{ "text": "…", "basis": "…" }`, for a fill too. Wire keys are short hashes, and two sources can share one: a basis is what stops a value written for one source from landing on another that `extract` put under the same wire key since.
 - `sites` (at most two `{ file, line, column }`) is where code declares the message. Open it when the English is ambiguous.
 
 The document's `plural` lists the locale's `cardinal` and `ordinal` categories. A plural arm keyed by a category outside them is an error (`PluralCategoryUnreachable`), so key such a case `=N` for an exact number instead. `plural` is null for a locale Node has no plural rules of its own for, and the category rule stands down there.
@@ -35,20 +36,22 @@ The document's `plural` lists the locale's `cardinal` and `ordinal` categories. 
   "schemaVersion": 1,
   "locale": "nb",
   "translations": {
-    "0q7mzzr": "{n, plural, one {# måler} other {# målere}}",
+    "0q7mzzr": { "text": "{n, plural, one {# måler} other {# målere}}", "basis": "Hk2p0QaZ" },
     "k3x9a2p": { "text": "Kontomeny for {name}", "basis": "4fk2qAbc" },
-    "z81kd0a": { "same": true }
+    "z81kd0a": { "same": true, "basis": "c9Lw7TxE" }
   }
 }
 ```
 
 A patch covers one locale, which must be configured and not `en`. Each value takes one of three forms, and the form decides the state the entry must be in:
 
-| Value                                  | Means                                                               | The entry must be                        |
-| -------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------- |
-| `"text"`                               | fill                                                                | empty                                    |
-| `{ "text": "…", "basis": "…" }`        | repair, with the `basis` `todo` listed                              | translated, and still what `basis` names |
-| `{ "same": true }`, optional `"basis"` | the English is correct here (a name, a loanword, placeholders only) | empty without `basis`; as named with it  |
+| Value                            | Means                                                               | The entry must be                                      |
+| -------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------ |
+| `{ "text": "…", "basis": "…" }`  | fill or repair, with the `basis` `todo` listed                      | still what `basis` names: the same source, text, flags |
+| `{ "same": true, "basis": "…" }` | the English is correct here (a name, a loanword, placeholders only) | still what `basis` names                               |
+| `"text"`, or `{ "same": true }`  | as above, without a basis                                           | empty; the wire key alone names it                     |
+
+Send the `basis` every time. A value without one is still accepted for an empty entry, but then only the wire key names the entry: a 7-character hash, which another source can share (about one chance in 2^36 per edited message).
 
 `{ "same": true }` writes the msgid as the msgstr and flags the entry `ignore-same`. Any text value clears that flag. Other flags, such as `fuzzy`, are kept. A `same` entry is still judged in its locale: an English plural arm the locale never selects is rejected there too.
 
@@ -71,8 +74,8 @@ Each entry gets exactly one result, from the first of these rules that decides i
 2. The catalog's msgid is not valid ICU: rejected, `SourceInvalid`. Fix the source in code and run `extract`.
 3. The requested text is not well-formed Unicode (a lone surrogate) or fails any rule `check` applies to a translation: rejected, with those problems. Fix the text.
 4. The entry already holds exactly the requested text and flags: `unchanged`.
-5. The entry is not in the state the value's form requires: rejected, `EntryChanged`. Someone changed it since `todo`, so rerun `todo`.
-6. The `basis` matches, but the translation now passes (the rules changed since `todo`): rejected, `EntryAlreadyTranslated`. A passing translation is never overwritten.
+5. The entry is not the one the value's `basis` names (its source, msgstr or flags changed), or, for a value without a basis, it is no longer empty: rejected, `EntryChanged`. Someone changed it since `todo`, or `extract` put another source under its wire key, so rerun `todo`.
+6. The entry is as `todo` listed it, but its translation now passes (the rules changed since `todo`): rejected, `EntryAlreadyTranslated`. A passing translation is never overwritten.
 7. Otherwise the entry is written.
 
 `ok` is true when the run's `problems` and `rejected` are both empty. Exit codes: 0 when `ok`, 1 otherwise, and 2 on a usage error (a bad flag) or a crash.

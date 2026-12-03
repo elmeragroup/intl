@@ -36,10 +36,12 @@ const HELLO = "iyu33mo";
 const ORDER = "0yj642b";
 const OK = "ual5uhc";
 const COUNT = "935497j";
-// Bases, each sha256 of `[msgstr, [flags]]`, base64url, first 8 characters, computed apart from the code under test
-// (`node -e` over node:crypto); `GewTlT7U` is the one the to-do list's tests pin for `Ordre`.
-const BASIS_ORDRE = "GewTlT7U";
-const BASIS_ORDRE_ID = "xatEx8Yn";
+// Bases, each sha256 of `[context, msgid, msgstr, [flags]]` as JSON, base64url, first 8 characters, computed apart from
+// the code under test (`node -e` over node:crypto): `[null,"Order {id}","Ordre",[]]` (the one the to-do list's tests
+// pin), `[null,"Order {id}","Ordre {id}",[]]` and `[null,"Hello {name}","",[]]`.
+const BASIS_ORDRE = "Nv6Nt5Ig";
+const BASIS_ORDRE_ID = "pcw3ot2N";
+const BASIS_HELLO_EMPTY = "kSf7InA7";
 
 const HEADER = (locale: string) => `msgid ""
 msgstr ""
@@ -385,8 +387,9 @@ describe("apply", () => {
     expect(project.read("messages/nb.po")).toBe(before);
   });
 
-  // The form's precondition: a repair whose basis no longer matches, a basis sent for an empty entry, and a fill for
-  // an entry a translator filled after the to-do list showed it empty, are each EntryChanged; nothing is written.
+  // The value's precondition: a repair whose basis no longer matches, a basis that names another entry's state (here an
+  // empty entry's), and a plain fill for an entry a translator filled after the to-do list showed it empty, are each
+  // EntryChanged; nothing is written.
   it("rejects entries changed since todo as EntryChanged", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
     translate(project, "nb", "Order {id}", "Ordre");
@@ -427,14 +430,14 @@ describe("apply", () => {
         unchanged: [],
         rejected: [
           changed(
-            `the entry's translation or flags changed since basis ${BASIS_ORDRE} was handed out`,
-            "rerun `elmera-intl todo --locale nb --json`, and repair the entry as it stands now",
+            `the entry's source, translation or flags changed since basis ${BASIS_ORDRE} was handed out`,
+            "rerun `elmera-intl todo --locale nb --json`, and write the entry as it stands now, with the basis it lists",
             "Order {id}",
             ORDER
           ),
           changed(
-            "the entry is empty, and a value with a basis repairs only the translation the basis names",
-            "rerun `elmera-intl todo --locale nb --json`, and fill the entry with a plain string",
+            `the entry's source, translation or flags changed since basis ${BASIS_ORDRE} was handed out`,
+            "rerun `elmera-intl todo --locale nb --json`, and write the entry as it stands now, with the basis it lists",
             "OK",
             OK
           ),
@@ -451,9 +454,9 @@ describe("apply", () => {
   });
 
   // The value defines the entry's flags: any text clears `ignore-same` and keeps the rest (`fuzzy`); `same` sets
-  // `ignore-same` and writes the msgid, with a basis when it repairs. Bases computed apart, as above: `kKVGsGIF` is
-  // `["Ordre",["fuzzy"]]` (the to-do list's tests pin it), `x0FrrJKh` `["Greit",["ignore-same"]]` and `E6WWakgS`
-  // `["Hello {name}",[]]`.
+  // `ignore-same` and writes the msgid, with a basis when it repairs. Bases computed apart, as above: `y4Cbf9I0` is
+  // `[null,"Order {id}","Ordre",["fuzzy"]]` (the to-do list's tests pin it), `_Ccq12WQ`
+  // `[null,"OK","Greit",["ignore-same"]]` and `7AT4ePn5` `[null,"Hello {name}","Hello {name}",[]]`.
   it("clears ignore-same on text, keeps other flags, and sets ignore-same on same", async ({ project }) => {
     expect((await cli(project, ["extract"])).code).toBe(0);
     const po = project.read("messages/nb.po");
@@ -469,9 +472,9 @@ describe("apply", () => {
       await apply(
         project,
         patchText("nb", {
-          [ORDER]: { text: "Ordre {id}", basis: "kKVGsGIF" },
-          [OK]: { text: "Greit", basis: "x0FrrJKh" },
-          [HELLO]: { same: true, basis: "E6WWakgS" },
+          [ORDER]: { text: "Ordre {id}", basis: "y4Cbf9I0" },
+          [OK]: { text: "Greit", basis: "_Ccq12WQ" },
+          [HELLO]: { same: true, basis: "7AT4ePn5" },
         })
       )
     ).toStrictEqual({
@@ -521,6 +524,76 @@ msgstr ""
       },
     });
     expect(project.read("messages/nb.po")).toContain('msgid "Order {id}"\nmsgstr "Ordre {id}"');
+  });
+
+  // A fill that echoes the basis the to-do list gave the empty entry is written, as a plain string is.
+  it("fills an empty entry whose basis the value echoes", async ({ project }) => {
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    expect((await cli(project, ["todo", "--locale", "nb", "--json"])).stdout).toContain(
+      `"wire": "${HELLO}",\n      "source": "Hello {name}",\n      "context": null,\n      "translation": "",\n      "basis": "${BASIS_HELLO_EMPTY}",`
+    );
+
+    expect(
+      await apply(project, patchText("nb", { [HELLO]: { text: "Hei {name}", basis: BASIS_HELLO_EMPTY } }))
+    ).toStrictEqual({
+      code: 0,
+      document: { schemaVersion: 1, ok: true, problems: [], applied: [HELLO], unchanged: [], rejected: [] },
+    });
+    expect(project.read("messages/nb.po")).toContain('msgid "Hello {name}"\nmsgstr "Hei {name}"');
+  });
+
+  // Wire keys are 7-character hashes: `Order 577786` and `Order 634976` share `pp1p7wo` (the runtime's
+  // `hashKey(keyOf(source))`, run on the built package). A fill prepared for the old source, with its basis, is refused
+  // once `extract` put the new source under the same wire key; without its basis it is not, as the wire key alone
+  // names the entry then. Basis `CBbxvX9S` is sha256 of `[null,"Order 577786","",[]]`, computed apart (`node -e`).
+  it("refuses a fill whose basis names the source another one replaced under the same wire key", async ({
+    project,
+  }) => {
+    const order = (source: string) => `import { useT } from "@elmeragroup/intl/react";
+export function Order() {
+  const t = useT();
+  return t(${JSON.stringify(source)});
+}
+`;
+    project.write("src/order.tsx", order("Order 577786"));
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    expect((await cli(project, ["todo", "--locale", "nb", "--json"])).stdout).toContain(
+      '"wire": "pp1p7wo",\n      "source": "Order 577786",\n      "context": null,\n      "translation": "",\n      "basis": "CBbxvX9S",'
+    );
+    project.write("src/order.tsx", order("Order 634976"));
+    expect((await cli(project, ["extract"])).code).toBe(0);
+    const before = project.read("messages/nb.po");
+
+    expect(
+      await apply(project, patchText("nb", { pp1p7wo: { text: "Ordre 577786", basis: "CBbxvX9S" } }))
+    ).toStrictEqual({
+      code: 1,
+      document: {
+        schemaVersion: 1,
+        ok: false,
+        problems: [],
+        applied: [],
+        unchanged: [],
+        rejected: [
+          {
+            wire: "pp1p7wo",
+            problems: [
+              {
+                code: "EntryChanged",
+                message:
+                  "the entry's source, translation or flags changed since basis CBbxvX9S was handed out",
+                fix: "rerun `elmera-intl todo --locale nb --json`, and write the entry as it stands now, with the basis it lists",
+                file: "messages/nb.po",
+                locale: "nb",
+                key: "Order 634976",
+                wire: "pp1p7wo",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(project.read("messages/nb.po")).toBe(before);
   });
 
   // A wire key the to-do list showed, which a reworded source and the next extract retired.

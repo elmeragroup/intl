@@ -1,6 +1,6 @@
 // `elmera-intl apply`: writes a coding agent's translations into one locale's catalog, through the gate the to-do list
-// hands work out under. The patch names each entry by its wire key; each value fills an empty entry, repairs a failing
-// one whose `basis` it echoes, or marks the English as correct (`{ "same": true }`). Each entry is judged against the
+// hands work out under. The patch names each entry by its wire key; each value fills an empty entry or repairs a failing
+// one, echoing the `basis` the to-do list gave it, or marks the English as correct (`{ "same": true }`). Each entry is judged against the
 // msgid the catalog holds (no project scan) and gets one result; what passes is written in one guarded write. The CLI
 // (cli-run.ts) is its only caller: the hosts never run it, so neither their graphs nor `check` load it. (The rule
 // against to-do markers in comments reads that command's name as one, so comments spell it "to-do".)
@@ -35,13 +35,14 @@ const IGNORE_SAME = "ignore-same";
 /** The version of the patch's shape, as the `--json` documents' `schemaVersion`. */
 const PATCH_VERSION = 1;
 
-/** One patch value: what the agent asks an entry to become, and so which state the entry must be in. */
+/**
+ * One patch value: what the agent asks an entry to become, and the `basis` it saw the entry at, if it echoes one. With
+ * a basis the entry must still be the one the basis names (its source, msgstr and flags); without one, it must be empty.
+ */
 export type PatchValue =
-  /** A plain string: the entry must be empty. */
-  | { readonly _tag: "Fill"; readonly text: string }
-  /** `{ text, basis }`: the entry must hold the translation `basis` names, and fail. */
-  | { readonly _tag: "Repair"; readonly text: string; readonly basis: string }
-  /** `{ same: true }`: the msgstr is the msgid on purpose; empty without `basis`, the named translation with one. */
+  /** A plain string, or `{ text, basis }`: the msgstr to write, filling an empty entry or repairing a failing one. */
+  | { readonly _tag: "Text"; readonly text: string; readonly basis: string | undefined }
+  /** `{ same: true }`, with an optional `basis`: the msgstr is the msgid on purpose. */
   | { readonly _tag: "Same"; readonly basis: string | undefined };
 
 /** A parsed patch: one locale, and each entry's value in the patch's order. */
@@ -125,12 +126,12 @@ const decodePatchDocument = /* @__PURE__ */ Schema.decodeUnknownResult(PatchDocu
 // A decoded value as its form.
 function patchValue(value: (typeof PatchDocument.Type)["translations"][string]): PatchValue {
   if (Predicate.isString(value)) {
-    return { _tag: "Fill", text: value };
+    return { _tag: "Text", text: value, basis: undefined };
   }
 
   return "same" in value
     ? { _tag: "Same", basis: value.basis }
-    : { _tag: "Repair", text: value.text, basis: value.basis };
+    : { _tag: "Text", text: value.text, basis: value.basis };
 }
 
 /**
@@ -196,10 +197,11 @@ function sameState(left: PoEntry, right: PoEntry): boolean {
   );
 }
 
-// The precondition the value's form sets, as the problem when the entry fails it: without a basis the entry must be
-// empty; with one it must hold the translation the basis names.
+// The precondition the value sets, as the problem when the entry fails it: with a basis the entry must be the one the
+// basis names, its source as well as its msgstr and flags (two sources can share a wire key); without one it must be
+// empty, and the wire key alone names the entry.
 function changedSince(entry: PoEntry, value: PatchValue, at: JudgeAt, key: string): Problem | undefined {
-  const basis = value._tag === "Fill" ? undefined : value.basis;
+  const { basis } = value;
   const where = { file: at.file, locale: at.locale, key };
 
   if (basis === undefined) {
@@ -213,21 +215,12 @@ function changedSince(entry: PoEntry, value: PatchValue, at: JudgeAt, key: strin
         };
   }
 
-  if (entry.translation === "") {
-    return {
-      code: "EntryChanged",
-      message: "the entry is empty, and a value with a basis repairs only the translation the basis names",
-      fix: `${rerunTodo(at.locale)}, and fill the entry with a plain string`,
-      ...where,
-    };
-  }
-
   return entryBasis(entry) === basis
     ? undefined
     : {
         code: "EntryChanged",
-        message: `the entry's translation or flags changed since basis ${basis} was handed out`,
-        fix: `${rerunTodo(at.locale)}, and repair the entry as it stands now`,
+        message: `the entry's source, translation or flags changed since basis ${basis} was handed out`,
+        fix: `${rerunTodo(at.locale)}, and write the entry as it stands now, with the basis it lists`,
         ...where,
       };
 }
@@ -252,8 +245,8 @@ function loneSurrogate(text: string): number | undefined {
 /**
  * One patch entry's result, by the first rule it fails, in the plan's order: an unknown wire key; a msgid that is not
  * an English source; a requested text that is not well-formed Unicode or fails `judgeTranslation`; the entry already
- * holding exactly that state (unchanged); the form's precondition (`EntryChanged`); a matching basis on a translation
- * that now passes (`EntryAlreadyTranslated`). An entry that fails none is written.
+ * holding exactly that state (unchanged); the value's precondition (`EntryChanged`); an entry as the agent saw it whose
+ * translation now passes (`EntryAlreadyTranslated`). An entry that fails none is written.
  */
 function judgeEntry(
   byWire: ReadonlyMap<string, { readonly key: string; readonly entry: PoEntry }>,
@@ -322,8 +315,8 @@ function judgeEntry(
     return reject([changed]);
   }
 
-  // A basis matched, so the entry is translated: a translation that passes is never overwritten.
-  if (judgeTranslation(entry, key, slots, at).problems.length === 0) {
+  // The entry is as the agent saw it; a translation in it that passes is never overwritten.
+  if (entry.translation !== "" && judgeTranslation(entry, key, slots, at).problems.length === 0) {
     return reject([
       {
         code: "EntryAlreadyTranslated",
