@@ -57,8 +57,8 @@ work: the locale is exactly a configured one and not `en`, and its PO is its own
 serializer header and holds each message once under a wire key of its own.
 
 **Basis**:
-A short hash of an entry's msgstr and flag set that the to-do list hands out with a translated entry, so a repair
-overwrites only the text the agent saw.
+A short hash of an entry's source (its context and msgid), msgstr and flag set that the to-do list hands out with every
+item, so `apply` writes a fill or a repair only into the entry the agent saw, even where two sources share a wire key.
 
 **Site**:
 Where code declares a message: a file, a 1-based line and a 0-based column, as the to-do list points an agent at it.
