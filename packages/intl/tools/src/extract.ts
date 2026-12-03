@@ -23,7 +23,7 @@ import { extractMsg, extractT, literalValue, propertyKey, stringValue } from "./
 import type { Scope, ScopeTree } from "./scopes.ts";
 import { analyzeScopes, resolveName } from "./scopes.ts";
 import type { SourcePosition } from "./source-position.ts";
-import { createSourceMapper, positionAt, positionsIn } from "./source-position.ts";
+import { createSourceMapper, positionsIn } from "./source-position.ts";
 
 /** A message found in a source file. */
 export type ExtractedMessage = {
@@ -128,7 +128,7 @@ export function extractMessages(
         {
           _tag: "ExtractFailure",
           message: `cannot parse: ${syntaxError.message}`,
-          position: positionAt(code, offset),
+          position: positionsIn(code)(offset),
         },
       ],
     };

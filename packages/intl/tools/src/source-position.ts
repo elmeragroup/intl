@@ -6,25 +6,11 @@ import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 export type SourcePosition = { readonly line: number; readonly column: number };
 
 /**
- * The position of an offset in a text.
- *
- * @param text - The text.
- * @param offset - A UTF-16 offset into it.
- * @returns Its line (1-based) and column (0-based).
- */
-export function positionAt(text: string, offset: number): SourcePosition {
-  const before = text.slice(0, offset);
-  const lineStart = before.lastIndexOf("\n") + 1;
-
-  return { line: before.split("\n").length, column: offset - lineStart };
-}
-
-/**
  * The positions of offsets in one text, by an index of its line starts built once: each lookup is a binary search, so
  * mapping every message of a file costs the file's length once, not once per message.
  *
  * @param text - The text.
- * @returns A function from a UTF-16 offset into the text to its line (1-based) and column (0-based), as `positionAt`.
+ * @returns A function from a UTF-16 offset into the text to its line (1-based) and column (0-based).
  */
 export function positionsIn(text: string): (offset: number) => SourcePosition {
   const starts = [0];
