@@ -88,8 +88,19 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   const messages = scanned.messages.length;
   // The sources are analysed once; each locale's PO is read and checked against them in turn, holding one at a time.
   const sources = checkSources(scanned);
-  // Two locales whose catalogs are one file (a link, a hard link) are refused, as `extract` refuses them (#120).
-  const problems: Array<Problem> = [...sources.problems, ...(yield* sharedCatalogProblems(config))];
+  // Two locales whose catalogs are one file (a link, a hard link) are refused, as `extract` refuses them (#120), and
+  // end the catalog phase there: reading a catalog of a refused config only adds noise, and a shared file the user
+  // cannot read would fail the whole command where `extract` reports the refusal.
+  const shared = yield* sharedCatalogProblems(config);
+
+  if (shared.length > 0) {
+    return {
+      report: { problems: [...sources.problems, ...shared], messages, written: [], unreachable: [] },
+      sources: read,
+    } satisfies CheckRun;
+  }
+
+  const problems: Array<Problem> = [...sources.problems];
   for (const locale of config.locales) {
     problems.push(...checkLocale(yield* readCatalog(config, locale), sources.compiled));
   }

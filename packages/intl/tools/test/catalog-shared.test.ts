@@ -1,7 +1,16 @@
 import { describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { existsSync, linkSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+} from "node:fs";
 import { test } from "vitest";
 
 import { CatalogFiles } from "../src/catalog-files";
@@ -38,20 +47,21 @@ const withProject = test.extend("project", ({ task }, { onCleanup }) => {
 
 // Unit under test: `catalogTarget`, the file a write to a catalog's path lands on, on Node's files in a real directory.
 // Oracle: by hand, from the links each case makes and the kernel's resolution of each component in order: the real path
-// of the file the path's final links lead to, a missing one included, or none for a loop or a `..` after a missing
-// directory. Paths are shown relative to the project's real root.
+// of the file the path's final links lead to, a missing one included, or none with the error Node's write throws there:
+// a loop, a `..` after a missing directory, a link through a file (`nb.po/`), a dangling one naming a directory.
+// Paths are shown relative to the project's real root.
+const landing = (project: Project, path: string) => {
+  const resolved = catalogTarget(project.path(path));
+  const root = realpathSync(project.root);
+
+  return resolved._tag === "NoTarget"
+    ? `none: ${"code" in resolved.error ? String(resolved.error.code) : resolved.error.message}`
+    : resolved.path.startsWith(`${root}/`)
+      ? resolved.path.slice(root.length + 1)
+      : resolved.path;
+};
+
 describe("catalogTarget", () => {
-  const target = (project: Project, path: string) => {
-    const resolved = catalogTarget(project.path(path));
-    const root = realpathSync(project.root);
-
-    return resolved === undefined
-      ? "none"
-      : resolved.startsWith(`${root}/`)
-        ? resolved.slice(root.length + 1)
-        : resolved;
-  };
-
   withProject.for<{
     readonly path: string;
     readonly setup: (project: Project) => void;
@@ -116,7 +126,7 @@ describe("catalogTarget", () => {
         mkdirSync(project.path("messages/sv"));
         symlinkSync("../da/../nb/catalog.po", project.path("messages/sv/catalog.po"));
       },
-      expected: "none",
+      expected: "none: ENOENT",
     },
     // Once that directory exists, the link reaches nb's catalog.
     {
@@ -135,7 +145,7 @@ describe("catalogTarget", () => {
         mkdirSync(project.path("messages"));
         symlinkSync("sv.po", project.path("messages/sv.po"));
       },
-      expected: "none",
+      expected: "none: ELOOP",
     },
     {
       path: "messages/sv.po",
@@ -144,23 +154,65 @@ describe("catalogTarget", () => {
         symlinkSync("da.po", project.path("messages/sv.po"));
         symlinkSync("sv.po", project.path("messages/da.po"));
       },
-      expected: "none",
+      expected: "none: ELOOP",
+    },
+    // A link through a file: `nb.po/` names a directory, which `nb.po` is not (macOS's `realpath` resolves it anyway).
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        project.write("messages/nb.po", "");
+        symlinkSync("nb.po/", project.path("messages/sv.po"));
+      },
+      expected: "none: ENOTDIR",
+    },
+    // A dangling link naming a directory: no write creates it as a file.
+    {
+      path: "messages/sv.po",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("nb.po/", project.path("messages/sv.po"));
+      },
+      expected: "none: ENOENT",
     },
   ])("$path after its setup lands on $expected", ({ path, setup, expected }, { project }) => {
     setup(project);
 
-    expect(target(project, path)).toBe(expected);
+    expect(landing(project, path)).toBe(expected);
   });
+
+  // A chain of links to a file, around the kernel's limit (32 on macOS, 40 on Linux), where macOS's `realpath` follows
+  // one more link than its `open`. Oracle: Node's `open` on the chain: what a write through it reaches, or its error.
+  withProject.for([31, 32, 33, 36, 40, 41])(
+    "a chain of %i links lands where open lands",
+    (length, { project }) => {
+      project.write("messages/c0.po", "");
+      for (let link = 1; link <= length; link += 1) {
+        symlinkSync(`c${link - 1}.po`, project.path(`messages/c${link}.po`));
+      }
+
+      let opened: string;
+      try {
+        closeSync(openSync(project.path(`messages/c${length}.po`), "r"));
+        opened = "messages/c0.po";
+      } catch (error) {
+        opened = `none: ${error instanceof Error && "code" in error ? String(error.code) : String(error)}`;
+      }
+
+      expect(landing(project, `messages/c${length}.po`)).toBe(opened);
+    }
+  );
 });
 
 // Unit under test: `sharedCatalogs`, pure, over identities written by hand. Oracle: the rule by hand: two catalogs
 // share when their targets are one path, or both have one non-zero `(dev, ino)`; a catalog with no identity shares
 // nothing; each later catalog names the first it shares with.
 describe("sharedCatalogs", () => {
-  const at = (target: string, file?: { readonly dev: bigint; readonly ino: bigint }): CatalogIdentity => ({
-    target,
-    file,
-  });
+  // An existing file is its own nearest existing ancestor; a missing one's is given, or its directory.
+  const at = (
+    target: string,
+    file?: { readonly dev: bigint; readonly ino: bigint },
+    existing = file === undefined ? target.slice(0, target.lastIndexOf("/")) : target
+  ): CatalogIdentity => ({ target, existing, file });
 
   test.for<{
     readonly case: string;
@@ -189,6 +241,32 @@ describe("sharedCatalogs", () => {
       expected: [{ index: 1, first: 0 }],
     },
     { case: "two catalogs with no identity", identities: [undefined, undefined], expected: [] },
+    // A volume that folds case makes these one file; one that does not cannot be told apart before either exists.
+    {
+      case: "two missing names in one directory that differ by case",
+      identities: [at("/m/nb.po"), at("/m/NB.po")],
+      expected: [{ index: 1, first: 0 }],
+    },
+    {
+      case: "two missing names that differ by Unicode normalization",
+      identities: [at("/m/n\u00E5.po"), at("/m/na\u030A.po")],
+      expected: [{ index: 1, first: 0 }],
+    },
+    {
+      case: "two missing directories that differ by case below one existing one",
+      identities: [at("/m/nb/catalog.po", undefined, "/m"), at("/m/NB/catalog.po", undefined, "/m")],
+      expected: [{ index: 1, first: 0 }],
+    },
+    {
+      case: "missing names that differ by case in two directories",
+      identities: [at("/m/nb.po"), at("/n/NB.po")],
+      expected: [],
+    },
+    {
+      case: "a missing name beside an existing one that differs by case",
+      identities: [at("/m/nb.po", { dev: 1n, ino: 7n }), at("/m/NB.po")],
+      expected: [],
+    },
     { case: "no identity beside a file", identities: [undefined, at("/m/nb.po")], expected: [] },
     {
       case: "a group of three and a file of its own",
@@ -272,6 +350,17 @@ describe("locales whose catalogs are one file", () => {
       summary: "1 messages; wrote 0 file(s)\n",
       nb: "absent",
     },
+    // `NB.po` and `nb.po` are one file on a volume that folds case, and cannot be told apart before either exists.
+    {
+      link: "a dangling symbolic link to nb's name in another case",
+      command: "extract",
+      setup: (project) => {
+        mkdirSync(project.path("messages"));
+        symlinkSync("NB.po", project.path("messages/sv.po"));
+      },
+      summary: "1 messages; wrote 0 file(s)\n",
+      nb: "absent",
+    },
     {
       link: "a symbolic link",
       command: "check",
@@ -279,9 +368,8 @@ describe("locales whose catalogs are one file", () => {
         project.write("messages/nb.po", "");
         symlinkSync("nb.po", project.path("messages/sv.po"));
       },
-      // Besides sv's `CatalogShared`, each locale's read of the one empty file has no serializer header and misses the
-      // message: 1 + 2 × 2.
-      summary: "1 messages; 5 problem(s)\n",
+      // The refusal ends the catalog phase: no catalog is read.
+      summary: "1 messages; 1 problem(s)\n",
       nb: "",
     },
     {
@@ -291,7 +379,7 @@ describe("locales whose catalogs are one file", () => {
         project.write("messages/nb.po", "");
         linkSync(project.path("messages/nb.po"), project.path("messages/sv.po"));
       },
-      summary: "1 messages; 5 problem(s)\n",
+      summary: "1 messages; 1 problem(s)\n",
       nb: "",
     },
   ])(

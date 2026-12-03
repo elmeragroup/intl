@@ -10,7 +10,9 @@ import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -344,6 +346,31 @@ describe("check", () => {
       ["CatalogOutOfSync", "Order {id}"],
     ]);
   });
+
+  // A `CatalogShared` refusal ends the catalog phase before any catalog is read, as `extract`'s does: a shared file the
+  // user cannot read is refused, never a crash. Oracle: the contract by hand: exit 1, the JSON envelope with sv's one
+  // `CatalogShared` and the page's three messages; the code before read nb's catalog and crashed (exit 2, no stdout).
+  it.for([
+    { access: "unreadable", mode: 0o000 },
+    { access: "write-only", mode: 0o200 },
+  ])(
+    "refuses hard-linked catalogs that are $access with the JSON envelope",
+    async ({ mode }, { project }) => {
+      project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb", "sv"] }));
+      project.write("messages/nb.po", "");
+      linkSync(project.path("messages/nb.po"), project.path("messages/sv.po"));
+      chmodSync(project.path("messages/nb.po"), mode);
+      const { code, stdout } = await cli(project, "check", "--json");
+      const report = readReport(stdout);
+
+      expect({
+        code,
+        schemaVersion: report.schemaVersion,
+        problems: report.problems.map(({ code: problem, file }) => [problem, file]),
+        messages: report.messages,
+      }).toEqual({ code: 1, schemaVersion: 1, problems: [["CatalogShared", "messages/sv.po"]], messages: 3 });
+    }
+  );
 
   // Oracle: a pair found by search (the 36^7 hash space makes one rare, so it is pinned here, not searched for).
   it("reports two messages that share a wire key", async ({ project }) => {

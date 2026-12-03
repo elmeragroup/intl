@@ -44,31 +44,79 @@ export function catalogLocales(config: ProjectConfig, file: string): ReadonlyArr
   return config.locales.filter((locale) => catalogRealPath(catalogPath(config, locale)) === real);
 }
 
-// A catalog's real path, as the kernel resolves it (`identityPathSync`), or none when a `..` follows its nearest
-// existing ancestor: the kernel climbs out of no missing directory, so joining that `..` onto the ancestor would name a
-// file the path never reaches.
-function catalogRealPath(path: string): string | undefined {
+// The file a write lands on, on its nearest existing ancestor's real path as the kernel resolves it, or none when a
+// `..` follows that ancestor: the kernel climbs out of no missing directory, so joining that `..` onto the ancestor
+// would name a file the path never reaches.
+function missingTarget(path: string): { readonly path: string; readonly existing: string } | undefined {
   const { base, rest } = nearestReal(path, identityPathSync);
 
-  return rest.includes("..") ? undefined : join(base, ...rest);
+  return rest.includes("..") ? undefined : { path: join(base, ...rest), existing: base };
 }
 
-// The kernel's own limit on the links one lookup follows (Linux's MAXSYMLINKS; macOS allows 32): past it a chain is a
-// loop, and names no file.
+// A catalog's real path, as `missingTarget` resolves it.
+function catalogRealPath(path: string): string | undefined {
+  return missingTarget(path)?.path;
+}
+
+// A guard on the dangling-link walk below, which runs only on a chain the kernel already followed to a missing file
+// (so within its own limit: 32 links on macOS, 40 on Linux); past it the links changed under the walk.
 const MAX_LINK_HOPS = 40;
 
+/** What a write to a catalog's path lands on (`catalogTarget`). */
+export type CatalogTarget =
+  | {
+      readonly _tag: "Target";
+      /** The real path of the file a write lands on, which may not exist yet. */
+      readonly path: string;
+      /** Its nearest existing ancestor's real path: the path itself when it exists. */
+      readonly existing: string;
+    }
+  | {
+      readonly _tag: "NoTarget";
+      /** The kernel's error resolving the path (ENOTDIR, ELOOP, EACCES, ENOENT, …): what Node's write throws. */
+      readonly error: Error;
+    };
+
 /**
- * The file a write to a catalog's path lands on: its final component's symbolic links followed (a dangling one too, to
- * the file the write would create), then resolved through the nearest existing ancestor as the kernel resolves it.
- * Each relative link target is joined onto its link's directory as written, never collapsed, so `jump/../nb.po`
- * resolves `jump` first. What the catalog identity check and the writer agree on: a link is written through, never
- * replaced.
+ * The file a write to a catalog's path lands on. The kernel answers first (`stat`, which follows every link as the
+ * write's `open` does): a path it resolves is that file's real path; one it refuses with anything but ENOENT (a
+ * dangling link to `nb.po/` where `nb.po` is a file, a chain past its link limit, a denied directory) is no target,
+ * carrying the kernel's error. `realpath(3)` is not asked first because on macOS it accepts both of those first two
+ * where `open` fails (ENOTDIR, ELOOP). On ENOENT the final component's links are followed by hand to the file the
+ * write would create, then resolved through the nearest existing ancestor. Each relative link target is joined onto
+ * its link's directory as written, never collapsed, so `jump/../nb.po` resolves `jump` first. What the catalog
+ * identity check and the writer agree on: a link is written through, never replaced.
  *
  * @param path - The catalog's path, absolute.
- * @returns The target's real path; undefined when there is none: a link loop (more than 40 hops), or a `..` after a
- *   directory that does not exist, which a write fails on as Node's does (ENOENT, ELOOP), creating nothing.
+ * @returns The target; `NoTarget` with the kernel's error when there is none: the kernel refuses the path, a `..`
+ *   follows a directory that does not exist, or the missing file is named with a trailing separator, all of which a
+ *   write fails on as Node's does, creating nothing.
  */
-export function catalogTarget(path: string): string | undefined {
+export function catalogTarget(path: string): CatalogTarget {
+  try {
+    statSync(path);
+  } catch (error) {
+    // Node's errors are `Error`s; anything else thrown is wrapped, so a `NoTarget` always carries one.
+    const failure = error instanceof Error ? error : new Error(String(error));
+
+    return "code" in failure && failure.code === "ENOENT"
+      ? danglingTarget(path, failure)
+      : { _tag: "NoTarget", error: failure };
+  }
+
+  try {
+    const real = identityPathSync(path);
+
+    return { _tag: "Target", path: real, existing: real };
+  } catch (error) {
+    return { _tag: "NoTarget", error: error instanceof Error ? error : new Error(String(error)) };
+  }
+}
+
+// The file a path the kernel found missing (`missing`, its ENOENT) would be created as: its final component's links
+// followed by hand, the last of them dangling.
+function danglingTarget(path: string, missing: Error): CatalogTarget {
+  const none = { _tag: "NoTarget", error: missing } as const;
   let at = path;
   for (let hops = 0; ; hops += 1) {
     let link: string;
@@ -85,14 +133,22 @@ export function catalogTarget(path: string): string | undefined {
     }
 
     if (hops === MAX_LINK_HOPS) {
-      return undefined;
+      return none;
     }
 
     // `join` would collapse `jump/..` before the kernel resolves `jump`.
     at = isAbsolute(link) ? link : `${dirname(at)}${sep}${link}`;
   }
 
-  return catalogRealPath(at);
+  // `missing.po/` names a directory, so no write creates it as a file (ENOENT), while `dirname` and `basename` drop
+  // the separator.
+  if (at.endsWith(sep) || at.endsWith("/")) {
+    return none;
+  }
+
+  const target = missingTarget(at);
+
+  return target === undefined ? none : { _tag: "Target", ...target };
 }
 
 /** A file's identity on its device, which every hard link to it shares. */
@@ -102,6 +158,8 @@ export type FileId = { readonly dev: bigint; readonly ino: bigint };
 export type CatalogIdentity = {
   /** The real path a write lands on (`catalogTarget`). */
   readonly target: string;
+  /** The target's nearest existing ancestor's real path: the target itself when it exists. */
+  readonly existing: string;
   /** The target's device and inode; undefined when it does not exist or cannot be stated. */
   readonly file: FileId | undefined;
 };
@@ -116,26 +174,35 @@ export type CatalogIdentity = {
 export function catalogIdentity(path: string): CatalogIdentity | undefined {
   const target = catalogTarget(path);
 
-  if (target === undefined) {
+  if (target._tag === "NoTarget") {
     return undefined;
   }
 
   let file: FileId | undefined;
   try {
-    const stats = statSync(target, { bigint: true, throwIfNoEntry: false });
+    const stats = statSync(target.path, { bigint: true, throwIfNoEntry: false });
     file = stats === undefined ? undefined : { dev: stats.dev, ino: stats.ino };
   } catch {
     // A target that cannot be stated (a file where its directory goes, a denied directory) is compared by path alone.
     file = undefined;
   }
 
-  return { target, file };
+  return { target: target.path, existing: target.existing, file };
 }
+
+// A missing target's part below its nearest existing ancestor, folded as a volume that ignores case and Unicode
+// normalization (APFS, NTFS, HFS+ by default) compares names.
+const folded = (identity: CatalogIdentity) =>
+  identity.target.slice(identity.existing.length).normalize("NFC").toLowerCase();
 
 /**
  * Whether two catalog paths name one file: their targets are one real path, or both exist with one `(dev, ino)` (hard
- * links). An inode of 0 (a file system with no stable inodes) is no id: two such files would match by their number
- * alone, so they match by path only. A path with no identity names no file another could share.
+ * links), or neither exists yet and both lie below one existing directory under names that differ only by case or
+ * Unicode normalization. On a volume that folds case (macOS, Windows by default) such names are one file the first
+ * write creates and the second replaces; the kernel cannot say so before either exists, so they are taken as one
+ * everywhere. The rare cost is a config whose catalog paths differ by case alone, on a case-sensitive volume, refused
+ * until its catalogs exist. An inode of 0 (a file system with no stable inodes) is no id: two such files would match
+ * by their number alone, so they match by path only. A path with no identity names no file another could share.
  *
  * @param left - One identity.
  * @param right - The other.
@@ -146,14 +213,22 @@ export function sameCatalog(left: CatalogIdentity | undefined, right: CatalogIde
     return false;
   }
 
-  return (
-    left.target === right.target ||
-    (left.file !== undefined &&
-      right.file !== undefined &&
-      left.file.ino !== 0n &&
-      left.file.dev === right.file.dev &&
-      left.file.ino === right.file.ino)
-  );
+  if (left.target === right.target) {
+    return true;
+  }
+
+  if (left.file === undefined || right.file === undefined) {
+    return (
+      left.file === undefined &&
+      right.file === undefined &&
+      left.existing !== left.target &&
+      right.existing !== right.target &&
+      left.existing === right.existing &&
+      folded(left) === folded(right)
+    );
+  }
+
+  return left.file.ino !== 0n && left.file.dev === right.file.dev && left.file.ino === right.file.ino;
 }
 
 /** A catalog that shares its file with an earlier one, by their indexes in the identities given. */
