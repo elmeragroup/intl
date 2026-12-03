@@ -454,7 +454,15 @@ function selects({ select, key }: Step, value: string | number, locale: string):
 // The search asks thousands of times per message; one Intl.PluralRules per locale and type serves them all.
 const PLURAL_RULES = new Map<string, Intl.PluralRules>();
 
-function pluralRules(locale: string, type: Intl.PluralRulesOptions["type"]): Intl.PluralRules {
+/**
+ * The `Intl.PluralRules` of a locale and type, one per process: the dry-format's search and the judge's plural rules
+ * (plural-paths.ts) ask it thousands of times per message.
+ *
+ * @param locale - The locale.
+ * @param type - Cardinal (`plural`) or ordinal (`selectordinal`); cardinal when undefined.
+ * @returns The rules.
+ */
+export function pluralRules(locale: string, type: Intl.PluralRulesOptions["type"]): Intl.PluralRules {
   const id = `${locale}\u0000${type ?? "cardinal"}`;
   const existing = PLURAL_RULES.get(id);
 
