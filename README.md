@@ -6,16 +6,17 @@ parser formats the compiled catalogs per locale.
 
 ## Packages
 
-| Package                                      | Purpose                                                                                                                                                                                                                                          |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`@elmeragroup/intl`](packages/intl)         | The runtime: `<T>`, `useT`, `msg()`, `useFormat()`, one adapter per host (Next.js, TanStack Start), and `CurrentIntl` for Effect. Its build-time tools: the extractor, the `elmera-intl` CLI, PO catalogs, the compiler, build plugins and lint. |
-| [`packages/intl-e2e`](packages/intl-e2e)     | Private. Fixture apps per host and their Playwright gates, on the linked and on the packed package.                                                                                                                                              |
-| [`apps/next-example`](apps/next-example)     | Private. Example: the package in a Next.js App Router app on Fuse, in four languages, with Playwright specs and Vitest tests.                                                                                                                    |
-| [`apps/start-example`](apps/start-example)   | Private. Example: the package in a TanStack Start app on Fuse, in four languages, with Playwright specs and Vitest tests.                                                                                                                        |
-| [`apps/effect-example`](apps/effect-example) | Private. Example: `@elmeragroup/intl/effect` in an Effect 4 HTTP API on Node, in four languages, with HTTP and Vitest tests.                                                                                                                     |
-| [`apps/docs`](apps/docs)                     | Private. The documentation site: a Next.js App Router app on Fuse, its pages in MDX, previewed per PR on Azure Container Apps.                                                                                                                   |
-| `tooling/typescript`                         | Private. Shared TypeScript configuration.                                                                                                                                                                                                        |
-| `tooling/lint`                               | Private. The workspace's own contracts as lint: the `elmera-workspace` oxlint plugin and manifest checks.                                                                                                                                        |
+| Package                                            | Purpose                                                                                                                                                                                                                                          |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`@elmeragroup/intl`](packages/intl)               | The runtime: `<T>`, `useT`, `msg()`, `useFormat()`, one adapter per host (Next.js, TanStack Start), and `CurrentIntl` for Effect. Its build-time tools: the extractor, the `elmera-intl` CLI, PO catalogs, the compiler, build plugins and lint. |
+| [`packages/intl-e2e`](packages/intl-e2e)           | Private. Fixture apps per host and their Playwright gates, on the linked and on the packed package.                                                                                                                                              |
+| [`apps/next-example`](apps/next-example)           | Private. Example: the package in a Next.js App Router app on Fuse, in four languages, with Playwright specs and Vitest tests.                                                                                                                    |
+| [`apps/start-example`](apps/start-example)         | Private. Example: the package in a TanStack Start app on Fuse, in four languages, with Playwright specs and Vitest tests.                                                                                                                        |
+| [`apps/effect-example`](apps/effect-example)       | Private. Example: `@elmeragroup/intl/effect` in an Effect 4 HTTP API on Node, in four languages, with HTTP and Vitest tests.                                                                                                                     |
+| [`apps/effect-ui-example`](apps/effect-ui-example) | Private. Example: `@elmeragroup/intl/ui` on `effect/ui`, a server-rendered page hydrated in the browser, in four languages, with Playwright specs and Vitest tests.                                                                              |
+| [`apps/docs`](apps/docs)                           | Private. The documentation site: a Next.js App Router app on Fuse, its pages in MDX, previewed per PR on Azure Container Apps.                                                                                                                   |
+| `tooling/typescript`                               | Private. Shared TypeScript configuration.                                                                                                                                                                                                        |
+| `tooling/lint`                                     | Private. The workspace's own contracts as lint: the `elmera-workspace` oxlint plugin and manifest checks.                                                                                                                                        |
 
 Apps depend on `@elmeragroup/intl`, one package with the runtime and its build-time tools: a bundled
 app, as on Next.js or TanStack Start, uses the tools' build plugin to compile the catalogs, and a
@@ -45,7 +46,7 @@ Requires macOS or glibc-based Linux (the Effect lint pass does not run on musl).
 
 ```sh
 pnpm install
-pnpm dev           # rebuild packages on change; serve the example apps (ports 3030, 3031, 3032) and the docs (3033)
+pnpm dev           # rebuild packages on change; serve the example apps (ports 3030, 3031, 3032, 3034) and the docs (3033)
 pnpm ci:checks     # format, lint, type-check and tests
 pnpm test:e2e      # fixture apps on the linked, then the packed, package, the example apps and the docs site
 ```

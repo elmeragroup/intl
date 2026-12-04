@@ -209,6 +209,7 @@ describe("apps", () => {
     expect(APPS.map(({ path }) => path).toSorted()).toEqual([
       "apps/docs",
       "apps/effect-example",
+      "apps/effect-ui-example",
       "apps/next-example",
       "apps/start-example",
     ]);

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    // `vite build` writes the client bundle to dist; Node runs the server from source.
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    // Type-checks as a consumer does: `--customConditions null` drops the workspace's `elmera-source` condition, so it
+    // reads the packages' built declarations. Lint still reads them through source.
+    "type-check": {
+      "dependsOn": ["^build"]
+    },
+    // The watch-mode type-check reads the same built declarations, so it builds them first too.
+    "tcw": {
+      "cache": false,
+      "persistent": true,
+      "dependsOn": ["^build"]
+    },
+    // The server listens on PORT when it is set (server.ts), so turbo passes it through. `node --watch-path` reruns
+    // src/dev.ts, which builds the client into dist-dev and then starts the server, on a change to src (a PO among them)
+    // or to the linked package's dist, which the package's own `dev` rebuilds; dev.ts itself rebuilds on a change to
+    // vite.config.ts or elmera-intl.json.
+    "dev": {
+      "cache": false,
+      "persistent": true,
+      "dependsOn": ["^build"],
+      "passThroughEnv": ["PORT", "CHOKIDAR_USEPOLLING", "CHOKIDAR_INTERVAL"]
+    }
+  }
+}
