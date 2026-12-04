@@ -2,7 +2,7 @@
 // plugin resolves.
 import { cache } from "react";
 
-// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+// Public types through `/core` (tsdown.config.ts, SELF).
 import type { Format, IntlInstance, Translate } from "@elmeragroup/intl/core";
 // The package's own specifier, not `./request-config`: it stays an import in the build, so the host's bundler resolves
 // it by export condition. Under `react-server` it reaches the app's request module through the alias the host's build

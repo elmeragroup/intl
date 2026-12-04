@@ -2,12 +2,13 @@
 import type { ReactNode } from "react";
 import { use } from "react";
 
-// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+// Public types through `/core` (tsdown.config.ts, SELF).
 import type { Format, IntlInstance, Translate } from "@elmeragroup/intl/core";
 // The provider through the client module's own specifier: it stays external in the build, so a server layout
 // rendering <IntlProvider> gets a client reference instead of server code calling createContext.
 import { IntlProvider as ClientIntlProvider } from "@elmeragroup/intl/internal/react-client";
 
+import type { IntlHooks } from "./intl";
 import type { IntlProviderProps, TProps } from "./react-props";
 import { renderT } from "./resolve";
 import { getIntl } from "./server";
@@ -35,7 +36,8 @@ export function IntlProvider(props: IntlProviderProps): ReactNode {
  * @returns The translated content.
  */
 export function T({ children, context }: TProps): ReactNode {
-  return renderT(use(getIntl()), children, context, T);
+  // SAFETY: getIntl's instance is the one `createIntl` makes from the request config, which carries the hooks.
+  return renderT(use(getIntl()) as IntlHooks, children, context, T);
 }
 
 /**

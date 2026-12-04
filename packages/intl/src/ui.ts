@@ -9,9 +9,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as Component from "effect/ui/Component";
 
-// The public types this entry's declarations name come through `/core`, never a relative path. tsdown emits a type
-// imported relatively into a hashed declaration chunk that no export reaches, and a consumer whose declarations infer
-// one, such as an exported app root whose props hold the config schema, then cannot name it: TS2883.
+// Public types through `/core` (tsdown.config.ts, SELF).
 import type {
   Catalog,
   Format,

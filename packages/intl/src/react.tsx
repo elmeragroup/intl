@@ -5,9 +5,10 @@
 import type { ReactNode } from "react";
 import { createContext, use, useMemo } from "react";
 
-// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+// Public types through `/core` (tsdown.config.ts, SELF).
 import type { Format, IntlInstance, Translate } from "@elmeragroup/intl/core";
 
+import type { IntlHooks } from "./intl";
 import { createIntl, reportToConsole } from "./intl";
 import { useLatestRef } from "./latest-ref";
 import type { IntlProviderProps, TProps } from "./react-props";
@@ -82,7 +83,8 @@ export function useIntl(): IntlInstance {
  * @returns The translated content.
  */
 export function T({ children, context }: TProps): ReactNode {
-  return renderT(useIntl(), children, context, T);
+  // SAFETY: IntlContext holds only what IntlProvider puts there, an instance `createIntl` made, which carries the hooks.
+  return renderT(useIntl() as IntlHooks, children, context, T);
 }
 
 /**

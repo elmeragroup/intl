@@ -150,10 +150,10 @@ export type RichFormat = <R, E = never>(
   renderTag?: PositionalTagRenderer<E, R>
 ) => FormatOutcome<R>;
 
-/** Key of the rich formatter on an `IntlInstance`; only the package's `<T>` reads it. */
+/** Key of the rich formatter on an instance `createIntl` made (`IntlHooks`); only the package's `<T>` reads it. */
 export const FORMAT: unique symbol = Symbol("elmera.intl.format");
 
-/** Key of the error reporter on an `IntlInstance` (`onError`, or the default); only the package's `<T>` reads it. */
+/** Key of the error reporter (`onError`, or the default) on an instance `createIntl` made (`IntlHooks`). */
 export const REPORT: unique symbol = Symbol("elmera.intl.report");
 
 /** One locale's translator. */
@@ -162,8 +162,17 @@ export type IntlInstance = IntlConfig & {
   readonly t: Translate;
   /** Formats dates, numbers, relative times and lists in `locale` and `timeZone`, as next-intl's formatter. */
   readonly format: Format;
+};
+
+/**
+ * An instance as `createIntl` makes it: with the rich formatter and the reporter only the package's `<T>` reads
+ * (src/resolve.tsx). Kept off `IntlInstance` and out of every public declaration: their keys are unique symbols only a
+ * private chunk declares, so a consumer's declarations that infer a spread of an instance could not name them
+ * (TS4023, test/public-surface.test.ts).
+ */
+export type IntlHooks = IntlInstance & {
   readonly [FORMAT]: RichFormat;
-  readonly [REPORT]: (error: Error, key: string) => void;
+  readonly [REPORT]: Report;
 };
 
 /** Options of `createIntl`. */
@@ -432,7 +441,7 @@ function makeTranslate(bound: LocaleBound, report: Report): Translate {
 // without per-instance `Object.defineProperty`), and private fields keep execution state invisible to reflection.
 // Each instance owns its own lazy `t` and `format` bound to the shared immutable `LocaleBound` cache, so mutating
 // methods on one instance can never affect another.
-class IntlRuntime implements IntlInstance {
+class IntlRuntime implements IntlHooks {
   readonly locale: string;
   readonly catalog: Catalog;
   readonly timeZone: string;

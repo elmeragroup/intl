@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from "react";
 import { cloneElement, Fragment, isValidElement } from "react";
 
 import { EMPTY_VALUES } from "./icu";
-import type { IntlInstance, RichValues } from "./intl";
+import type { IntlHooks, RichValues } from "./intl";
 import { FORMAT, REPORT, sourceMessage } from "./intl";
 import type { ArgProblem, MessageNode, SelectProp } from "./message";
 import {
@@ -138,7 +138,7 @@ function cloneTagElement(
 /**
  * Render `<T>` children as the translated message.
  *
- * @param intl - The translator for the current locale.
+ * @param intl - The translator for the current locale, as `createIntl` made it: with the hooks only `<T>` reads.
  * @param children - The `<T>` children: text, elements, fragments, `<Val>`, `<Plural>` and `<Select>`.
  * @param context - The `<T context>` prop.
  * @param self - The calling `<T>`, which its message may not contain.
@@ -151,7 +151,7 @@ function cloneTagElement(
  * @throws When a child is not text or an element (a promise, an object), which `<T>` cannot put in a message.
  */
 export function renderT(
-  intl: IntlInstance,
+  intl: IntlHooks,
   children: ReactNode,
   context: string | undefined,
   self: ReactElement["type"]
