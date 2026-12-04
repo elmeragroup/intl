@@ -1,5 +1,4 @@
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Tracer from "effect/Tracer";
@@ -11,7 +10,6 @@ import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
 import { projectServices } from "../src/project-services";
 import { CatalogSync } from "../src/watch";
-import type { Project } from "./project-fixture";
 import { CONFIG, it, projectConfig } from "./watch-project";
 
 // Unit under test: `CatalogSync.layer()` (watch.ts's sync step), built inside a span, as a host builds its runtime.
@@ -57,27 +55,6 @@ const READS = [
   ["nb absent, sv holding its own catalog", undefined, 'msgid ""\nmsgstr ""\n"Language: sv\\n"\n'],
 ] as const;
 
-// The project with nb and sv configured, each catalog holding its row's bytes (none when undefined).
-const twoCatalogs = (project: Project, nb: string | undefined, sv: string | undefined) => {
-  project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb", "sv"] }));
-  if (nb !== undefined) {
-    project.write("messages/nb.po", nb);
-  }
-  if (sv !== undefined) {
-    project.write("messages/sv.po", sv);
-  }
-
-  return { nb: project.path("messages/nb.po"), sv: project.path("messages/sv.po") };
-};
-
-// One sync of the project through `CatalogSync.layer()`, its catalogs written through `files`.
-const syncOnce = (project: Project, files: Layer.Layer<CatalogFiles, never, FileSystem.FileSystem>) =>
-  Effect.runPromise(
-    CatalogSync.use((sync) => sync.extract(projectConfig(project))).pipe(
-      Effect.provide(CatalogSync.layer().pipe(Layer.provide(projectServices(files))))
-    )
-  );
-
 // Unit under test: `CatalogSync.layer()`'s sync of two catalogs read as each row of `READS` on Node's files, the real
 // write operations wrapped at sv's `fsync`, where a translator copies nb.po, just written by this sync, over sv.po:
 // between sv's flush and its rename (#145). Oracle: the contract by hand: a write is the sync's own only for the catalog
@@ -86,11 +63,19 @@ const syncOnce = (project: Project, files: Layer.Layer<CatalogFiles, never, File
 it.for(READS)(
   "supersedes a sync when another catalog's new bytes are copied over the catalog it flushes, %s",
   async ([, nbRead, svRead], { project }) => {
-    const { nb, sv } = twoCatalogs(project, nbRead, svRead);
+    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb", "sv"] }));
+    if (nbRead !== undefined) {
+      project.write("messages/nb.po", nbRead);
+    }
+    if (svRead !== undefined) {
+      project.write("messages/sv.po", svRead);
+    }
+    const nb = project.path("messages/nb.po");
+    const sv = project.path("messages/sv.po");
     let copy: Buffer | undefined;
     const files = CatalogFiles.layer({
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) =>
+      write: (path, bytes, check) =>
         writeCatalogFile(
           path === sv
             ? {
@@ -103,12 +88,16 @@ it.for(READS)(
               }
             : NODE_CATALOG_WRITE_OPS,
           path,
-          text,
+          bytes,
           check
         ),
     });
 
-    const result = await syncOnce(project, files);
+    const result = await Effect.runPromise(
+      CatalogSync.use((sync) => sync.extract(projectConfig(project))).pipe(
+        Effect.provide(CatalogSync.layer().pipe(Layer.provide(projectServices(files))))
+      )
+    );
 
     expect({
       result: result._tag === "Synced" ? { written: result.written, superseded: result.superseded } : result,

@@ -445,12 +445,11 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
   }
 
   const files = yield* CatalogFiles;
-  // The bytes the preflight read: a save since, even of bytes that decode to the same text, is never written over.
-  const read = catalog.bytes;
   const outcome = yield* files.write({
     path: catalog.path,
     text: judged.text,
-    guard: { _tag: "IfHolds", bytes: read },
+    // The bytes the preflight read: a save since, even of bytes that decode to the same text, is never written over.
+    guard: { _tag: "IfHolds", bytes: catalog.bytes },
     others: otherCatalogs(config, catalog),
   });
 

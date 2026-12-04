@@ -397,7 +397,7 @@ describe("init --agent", () => {
     };
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
     const run = await cliWith(project, files, ["init", "--agent", "--json"]);
 
@@ -430,7 +430,7 @@ describe("init --agent", () => {
     };
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
     const run = await cliWith(project, files, ["init", "--agent", "--json"]);
 
