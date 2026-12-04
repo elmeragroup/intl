@@ -1,7 +1,10 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
+  closeSync,
+  fstatSync,
   mkdtempSync,
+  openSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -9,6 +12,7 @@ import {
   symlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -431,23 +435,55 @@ const MTIME_STEP_S = 2;
  * Writes `text` to `file`, its modification time set a whole `MTIME_STEP_S` past `than`'s (the file itself by
  * default; the file a temporary one is renamed over, for an atomic save), so the watcher sees the save as newer
  * whatever the filesystem's timestamp granularity. When `than` does not exist, there is no time to pass, and the write
- * keeps its own. The save moves the file's time twice, to the clock's time as it writes, then to `than`'s plus the
- * step, so a poll scan between the two can see two advances, two reports of one save. It is certain to be one advance
- * when `than`'s time is ahead of the clock (a file dated ahead before the watch takes it): the written time is then
- * older than the watcher's baseline, and only the final date is newer.
+ * keeps its own. A missing `file` is created. An existing one is overwritten in place, never truncated: one write of
+ * the whole text at its start, which stamps the clock's time once (a truncate is a stamp of its own), so `text` must
+ * be at least as long as the file it overwrites, in bytes, or the save throws. Created or overwritten, the save moves
+ * the file's time twice, to the clock's time as it writes, then to `than`'s plus the step, so a poll scan between the
+ * two can see two advances, two reports of one save. It is certain to be one advance when `than`'s time is ahead of
+ * the clock (a file dated ahead before the watch takes it): the written time is then older than the watcher's
+ * baseline, and only the final date is newer.
  *
  * @param project - The project.
  * @param file - The file to write, relative to the root.
- * @param text - Its text.
+ * @param text - Its text, at least as long as `file`'s when it exists.
  * @param than - The file whose modification time the write must pass, relative to the root.
+ * @throws When `text` is shorter than the file it overwrites, or the write is short: a test's setup defect.
  */
 export function writeNewer(project: Project, file: string, text: string, than: string = file): void {
   const before = statSync(project.path(than), { throwIfNoEntry: false });
-  project.write(file, text);
+
+  if (statSync(project.path(file), { throwIfNoEntry: false }) === undefined) {
+    project.write(file, text);
+  } else {
+    overwrite(project.path(file), text);
+  }
 
   if (before !== undefined) {
     const time = Math.floor(before.mtimeMs / 1000) + MTIME_STEP_S;
     utimesSync(project.path(file), time, time);
+  }
+}
+
+// Writes `text` over the existing file at `path` in one write from its start, with no truncate (`r+`), so the save
+// stamps the file's time once.
+function overwrite(path: string, text: string): void {
+  const bytes = Buffer.from(text);
+  const fd = openSync(path, "r+");
+  try {
+    const { size } = fstatSync(fd);
+
+    if (bytes.byteLength < size) {
+      throw new Error(
+        `writeNewer: ${path} holds ${size} bytes and its new text ${bytes.byteLength}; a shorter text needs a truncate, a second stamp of the file's time`
+      );
+    }
+    const written = writeSync(fd, bytes, 0, bytes.byteLength, 0);
+
+    if (written !== bytes.byteLength) {
+      throw new Error(`writeNewer: wrote ${written} of ${bytes.byteLength} bytes to ${path}`);
+    }
+  } finally {
+    closeSync(fd);
   }
 }
 
