@@ -43,6 +43,12 @@ export type IntlConfig = {
 declare const DESCRIPTOR: unique symbol;
 
 /**
+ * The brand that marks a `Descriptor` as `msg()`'s. Its key is a symbol only this package declares, so no value outside
+ * `msg()` has it: a hand-made object is not a descriptor. A type and never a value: no descriptor holds it at runtime.
+ */
+export type DescriptorBrand = { readonly [DESCRIPTOR]: true };
+
+/**
  * A message declared away from where it is translated. Only `msg()` makes one, so its text was extracted.
  *
  * @template M - The English ICU source as a literal type, which types `t.from`'s values; `string` when widened.
@@ -52,7 +58,13 @@ export type Descriptor<M extends string = string> = {
   readonly message: M;
   /** The disambiguating context, when the source alone is ambiguous. */
   readonly context: string | undefined;
-  readonly [DESCRIPTOR]: true;
+  /**
+   * Type-only: `msg()`'s brand (`DescriptorBrand`), which no descriptor holds at runtime. A string key holds it, not the
+   * brand's symbol: a consumer's declarations that infer a spread of a descriptor (`{ ...msg("Hi"), id: 1 }`) name it
+   * through `/core`, where a symbol only a private chunk declares could not be named (TS4023). `~` first, as Standard
+   * Schema's `~standard`: it sorts last and no app field takes the name.
+   */
+  readonly "~descriptor": DescriptorBrand;
 };
 
 /** Options of `msg()`. */
@@ -168,12 +180,11 @@ export type IntlInstance = IntlConfig & {
  * An instance as `createIntl` makes it: with the rich formatter and the reporter only the package's `<T>` reads
  * (src/resolve.tsx). Kept off `IntlInstance` and out of every public declaration: their keys are unique symbols only a
  * private chunk declares, so a consumer's declarations that infer a spread of an instance could not name them
- * (TS4023, test/public-surface.test.ts).
+ * (TS4023, test/public-surface.test.ts). The class's own type, nominal by its private fields: a copy of an instance (a
+ * spread, a rest), which at runtime holds only the config, never `t`, `format` or the hooks on the prototype, is not
+ * one, so a host that hands `<T>` a copy fails its type-check instead of `<T>` failing at render.
  */
-export type IntlHooks = IntlInstance & {
-  readonly [FORMAT]: RichFormat;
-  readonly [REPORT]: Report;
-};
+export type IntlHooks = IntlRuntime;
 
 /** Options of `createIntl`. */
 export type CreateIntlOptions = IntlConfig & {
@@ -235,10 +246,10 @@ export function msg<const M extends string>(
   options?: MessageOptions
 ): Descriptor<M> {
   // A plain object of two strings: React Flight passes it from a Server to a Client Component only without symbol keys.
-  const descriptor: Omit<Descriptor<M>, typeof DESCRIPTOR> = { message, context: options?.context };
+  const descriptor: Omit<Descriptor<M>, "~descriptor"> = { message, context: options?.context };
 
-  // SAFETY: Descriptor's brand is a declared-only symbol, so no runtime value carries it. msg() is the only
-  // constructor, which is what the brand promises: every descriptor's text sits in a literal the extractor read.
+  // SAFETY: Descriptor's brand is type-only, keyed by a declared-only symbol, so no runtime value carries it. msg() is
+  // the only constructor, which is what the brand promises: every descriptor's text sits in a literal the extractor read.
   return descriptor as Descriptor<M>;
 }
 
@@ -441,7 +452,7 @@ function makeTranslate(bound: LocaleBound, report: Report): Translate {
 // without per-instance `Object.defineProperty`), and private fields keep execution state invisible to reflection.
 // Each instance owns its own lazy `t` and `format` bound to the shared immutable `LocaleBound` cache, so mutating
 // methods on one instance can never affect another.
-class IntlRuntime implements IntlHooks {
+class IntlRuntime implements IntlInstance {
   readonly locale: string;
   readonly catalog: Catalog;
   readonly timeZone: string;
@@ -507,6 +518,23 @@ function reporterOf(onError: Report | undefined): Report {
 }
 
 /**
+ * `createIntl` as the package's `<T>` hosts call it: the same function, typed with the hooks only `<T>` reads
+ * (`IntlHooks`), so a host that renders `<T>` keeps them in its types end to end and never asserts them back.
+ *
+ * @param options - Locale, catalog, time zone, named styles and an optional error callback (with none, each distinct
+ *   problem is written once to `console.error`).
+ * @returns The translator, with the hooks.
+ * @throws When the catalog comes from another catalog version (mismatched packages: a defect).
+ */
+export function createIntlHooks(options: CreateIntlOptions): IntlHooks {
+  const { locale, catalog, timeZone, formats, onError } = options;
+  const bound = bindCatalog(catalog, locale, timeZone, formats);
+
+  return new IntlRuntime(locale, catalog, timeZone, formats, bound, reporterOf(onError));
+}
+
+// `createIntlHooks` itself, widened by its declared type to the public `IntlInstance`: no wrapper at runtime.
+/**
  * Create a translator for one locale and compiled catalog. It never parses ICU: each message formats from its catalog
  * entry, in `locale`, or in `en` for an entry compiled from the source for want of a translation. A key the catalog
  * lacks renders its plain source as is; dates and times format in `timeZone`, named styles resolve through `formats`.
@@ -516,9 +544,4 @@ function reporterOf(onError: Report | undefined): Report {
  * @returns The translator.
  * @throws When the catalog comes from another catalog version (mismatched packages: a defect).
  */
-export function createIntl(options: CreateIntlOptions): IntlInstance {
-  const { locale, catalog, timeZone, formats, onError } = options;
-  const bound = bindCatalog(catalog, locale, timeZone, formats);
-
-  return new IntlRuntime(locale, catalog, timeZone, formats, bound, reporterOf(onError));
-}
+export const createIntl: (options: CreateIntlOptions) => IntlInstance = createIntlHooks;

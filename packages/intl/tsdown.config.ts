@@ -12,10 +12,11 @@ const shared: UserConfig = {
 };
 
 // The package's own subpaths stay imports: react-server reaches the "use client" provider through one, and the tools
-// reach the runtime's code through `/internal/*`. Every public type a declaration names comes through a public subpath
-// too (`/core`), never a relative path or `/internal/*`: tsdown emits a type imported relatively into a hashed chunk
-// no export reaches, which a consumer's declarations that infer it cannot name (TS2883), and `/internal/*` carries no
-// semver promise. test/public-surface.test.ts emits such a consumer's declarations for each public subpath.
+// reach the runtime's code through `/internal/*`. An entry names a public type another entry owns through that entry's
+// public specifier (usually `/core`), never a relative path or `/internal/*`, and exports its own types by name (`/react`
+// its `TProps`): tsdown emits a type imported relatively and not exported into a hashed chunk no export reaches, which
+// a consumer's declarations that infer it cannot name (TS2883), and `/internal/*` carries no semver promise.
+// test/public-surface.test.ts emits such a consumer's declarations for each public subpath.
 const SELF = /^@elmeragroup\/intl\//u;
 
 export default defineConfig([

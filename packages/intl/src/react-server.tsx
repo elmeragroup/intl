@@ -8,10 +8,9 @@ import type { Format, IntlInstance, Translate } from "@elmeragroup/intl/core";
 // rendering <IntlProvider> gets a client reference instead of server code calling createContext.
 import { IntlProvider as ClientIntlProvider } from "@elmeragroup/intl/internal/react-client";
 
-import type { IntlHooks } from "./intl";
 import type { IntlProviderProps, TProps } from "./react-props";
+import { getRequestIntl } from "./request-intl-server";
 import { renderT } from "./resolve";
-import { getIntl } from "./server";
 
 export { Plural, Select, Val, type PluralProps, type SelectProps, type ValProps } from "./resolve";
 // Declared once for both builds (src/react-props.ts), never re-exported from `/internal/react-client`, which carries no
@@ -36,8 +35,7 @@ export function IntlProvider(props: IntlProviderProps): ReactNode {
  * @returns The translated content.
  */
 export function T({ children, context }: TProps): ReactNode {
-  // SAFETY: getIntl's instance is the one `createIntl` makes from the request config, which carries the hooks.
-  return renderT(use(getIntl()) as IntlHooks, children, context, T);
+  return renderT(use(getRequestIntl()), children, context, T);
 }
 
 /**
@@ -46,7 +44,7 @@ export function T({ children, context }: TProps): ReactNode {
  * @returns The request's `IntlInstance`.
  */
 export function useIntl(): IntlInstance {
-  return use(getIntl());
+  return use(getRequestIntl());
 }
 
 /**
