@@ -10,9 +10,8 @@ import { fileURLToPath } from "node:url";
 import { catalogPath, realPath } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE, loadConfig } from "./project-config";
-import { canonical } from "./real-path";
 import type { TurbopackRoot, TurbopackRoots } from "./turbopack-roots";
-import { isBelow } from "./turbopack-roots";
+import { canonical, isBelow } from "./turbopack-roots";
 
 /** Options for `withIntl`. */
 export type WithIntlOptions = {

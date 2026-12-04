@@ -132,7 +132,7 @@ it("refuses a file an absolute catalog pattern reaches only by collapsing a `..`
 // compiles a configured `en` from its own PO and validates that file, so `?source` on another locale's PO would ship
 // msgids `check` never compiled as `en`; on `en.po` it compiles the plain import's input, so a configured `en` keeps
 // one import form. Either `?source` import is refused with the text stated here (the PO imported, why, and `en`'s
-// catalog relative to the root, to import instead), depending on the config alone, not on the formats module it
+// catalog as the config writes it, to import instead), depending on the config alone, not on the formats module it
 // names: dropping `en` from the config repairs it. The plain import of `en.po` in the same project still compiles.
 it("refuses ?source on any PO when en is configured, naming en's catalog, and compiles en.po itself", ({
   project,
@@ -166,15 +166,13 @@ it("refuses ?source on any PO when en is configured, naming en's catalog, and co
   expect(load("intl/en.po", false).outcome._tag).toBe("Module");
 });
 
-// Unit under test: the same refusal's catalog path, for catalogs reached through links. Oracle: the path named is one
-// the app can import as `en`'s catalog, relative to the root:
-// - a link before a `..` (`current -> releases/v1`, `<root>/current/../{locale}.po`): the kernel takes `current/..` to
-//   `releases`, so the catalog is `releases/en.po`; collapsing the pattern lexically would name `en.po` at the root, no
-//   catalog;
-// - a missing `en.po` under a linked directory (`catalogs -> intl`): no file exists to resolve, so the configured path
-//   is named, `catalogs/en.po`, not the file a future write through the link would create;
-// - `intl/en.po -> english.txt`: the link's target is no PO (a host bundles it as an asset, not a catalog), so the
-//   configured `intl/en.po` is named.
+// Unit under test: the same refusal's catalog path, for catalogs reached through links. Oracle: the config's own path,
+// as written, with `en` for `{locale}`: the file `check` reads; never a path reached by resolving links, which may be no
+// file the app can import:
+// - a link before a `..` (`current -> releases/v1`, `<root>/current/../{locale}.po`): resolving it names
+//   `releases/en.po`, and collapsing the pattern lexically names `en.po` at the root; the config's path is neither;
+// - `intl/en.po` linked to a directory named `intl/english.po`: resolving it names that directory, which no host
+//   imports and `check` reports missing as `intl/en.po`.
 it.for([
   {
     name: "a link before a `..` in the pattern",
@@ -184,25 +182,16 @@ it.for([
       symlinkSync(project.path("releases/v1"), project.path("current"), "dir");
       project.write("releases/en.po", PO);
     },
-    shown: "releases/en.po",
+    shown: (real: string) => `${real}/current/../en.po`,
   },
   {
-    name: "a missing en.po under a linked directory",
-    catalogs: (real: string) => `${real}/catalogs/{locale}.po`,
-    lay: (project: Project) => {
-      mkdirSync(project.path("intl"), { recursive: true });
-      symlinkSync(project.path("intl"), project.path("catalogs"), "dir");
-    },
-    shown: "catalogs/en.po",
-  },
-  {
-    name: "en.po linked to a file that is no PO",
+    name: "en.po linked to a directory named like a PO",
     catalogs: () => "intl/{locale}.po",
     lay: (project: Project) => {
-      project.write("intl/english.txt", PO);
-      symlinkSync("english.txt", project.path("intl/en.po"), "file");
+      mkdirSync(project.path("intl/english.po"), { recursive: true });
+      symlinkSync("english.po", project.path("intl/en.po"), "dir");
     },
-    shown: "intl/en.po",
+    shown: () => "intl/en.po",
   },
 ])("names en's catalog for $name", ({ catalogs, lay, shown }, { project }) => {
   const real = realpathSync(project.path("."));
@@ -220,6 +209,6 @@ it.for([
   });
 
   expect(outcome._tag === "Failed" ? outcome.error.message : outcome._tag).toBe(
-    `elmera-intl: nb.po?source compiles the msgids as en only when en is not configured; import en's catalog, ${shown}, instead`
+    `elmera-intl: nb.po?source compiles the msgids as en only when en is not configured; import en's catalog, ${shown(real)}, instead`
   );
 });

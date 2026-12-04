@@ -1,18 +1,16 @@
 // What one `*.po` import compiles to, what it depends on and what it fails with, for every host: Next's po-loader and
 // Vite's `load` each only map it onto their loader context. A synchronous compile with no project-services runtime, for
 // loader workers: the extractor, the commands and the watcher stay outside its import graph.
-import { isAbsolute, relative } from "node:path";
+import { relative } from "node:path";
 
 import type { Catalog } from "@elmeragroup/intl/internal/catalog";
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 
 import { compileCatalog } from "./compile";
 import { describeProblem } from "./problem";
-import { catalogLocales, catalogPath, isSourceLocale } from "./project-catalogs";
-import type { ProjectConfig } from "./project-config";
+import { catalogLocales, isSourceLocale } from "./project-catalogs";
 import { loadConfig } from "./project-config";
 import { loadFormats } from "./project-formats";
-import { canonical } from "./real-path";
 
 /** One `*.po` import, as a host hands it over. */
 export type CatalogImportRequest = {
@@ -59,12 +57,14 @@ export function compileCatalogImport(request: CatalogImportRequest): CatalogImpo
   // `?source` stands in for `en` only when `en` has no catalog of its own (#148). `check` compiles a configured `en` from
   // its own PO, so `?source` on another locale's PO would ship msgids `check` never compiled as `en`; on `en`'s own PO
   // it compiles the same input as the plain import, and is refused too, so a configured `en` has one import form.
-  // Refused before the PO's locale is resolved; the config alone controls this refusal, so it is the one dependency.
+  // Refused before the PO's locale is resolved; the config alone controls this refusal, so it is the one dependency. It
+  // names `en`'s catalog as the config writes it, the file `check` reads, as the refusal of a PO of no configured locale
+  // prints the pattern: never a path reached through links, which may be no file the app can import.
   if (request.source && config.locales.some(isSourceLocale)) {
     return failed(
       [request.config],
       new Error(
-        `elmera-intl: ${file}?source compiles the msgids as ${SOURCE_LOCALE} only when ${SOURCE_LOCALE} is not configured; import ${SOURCE_LOCALE}'s catalog, ${shownCatalog(config, SOURCE_LOCALE)}, instead`
+        `elmera-intl: ${file}?source compiles the msgids as ${SOURCE_LOCALE} only when ${SOURCE_LOCALE} is not configured; import ${SOURCE_LOCALE}'s catalog, ${config.catalogs.replaceAll("{locale}", SOURCE_LOCALE)}, instead`
       )
     );
   }
@@ -109,24 +109,6 @@ export function compileCatalogImport(request: CatalogImportRequest): CatalogImpo
   }
 
   return { dependencies, outcome: { _tag: "Module", code: catalogModule(compiled.catalog) } };
-}
-
-// A locale's catalog as the import's diagnostics show it, relative to the root (`config.root`, which the config loader
-// resolved): where the file exists and its real path is still a `.po`, that real path (a link before a `..` in the
-// pattern is taken where the kernel takes it); otherwise the configured path as written, since a missing file's
-// future target, or a link's non-PO target (`en.po -> english.txt`, which a host would bundle as an asset), is no path
-// to import. An absolute pattern holding a `..` is shown as written, never collapsed lexically onto another file.
-function shownCatalog(config: ProjectConfig, locale: string): string {
-  const written = config.catalogs.replaceAll("{locale}", locale);
-  const real = canonical(catalogPath(config, locale));
-
-  if (real?.endsWith(".po") === true) {
-    return relative(config.root, real);
-  }
-
-  return isAbsolute(written) && !written.split(/[\\/]/u).includes("..")
-    ? relative(config.root, written)
-    : written;
 }
 
 function failed(dependencies: ReadonlyArray<string>, error: Error): CatalogImport {
