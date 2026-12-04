@@ -53,7 +53,7 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     # Every step has a bound, and the job's is their sum with margin: checkout, pnpm and Node (3 each, 9), the frozen
-    # install (10), Chromium (10), the drift script (47: its children's bounds add up to 44, TIMEOUTS in
+    # install (10), Chromium (10), the drift script (47: its children's bounds add up to 43, TIMEOUTS in
     # scripts/effect-drift.ts, so a hang there fails the step it hung in, by name) and the upload (5), 81 in all, under
     # 90. The script writes the step it is in to the outputs as each starts, so a bound that cancels it still names it.
     timeout-minutes: 90
@@ -93,15 +93,16 @@ jobs:
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile --no-runtime
 
-      # tests/ui.spec.ts runs in Desktop Chrome only. Installed here, uncached, rather than by
-      # .github/actions/setup-playwright: that action's browser cache saves at the end of the job on a miss, after the
-      # probe has run dependency code at versions no lockfile holds, and the merge workflow's e2e job restores it. This
-      # is the action's own pair of steps (`playwright install`, then `install-deps` from the Ubuntu mirror) in one
-      # command, on the Playwright the frozen install resolved. The step's bound stands in for the action's
+      # tests/ui.spec.ts runs in Desktop Chrome only, headless, which Playwright runs on Chromium's headless shell, so
+      # only the shell is installed (`--only-shell`), not the full browser as well. Installed here, uncached, rather
+      # than by .github/actions/setup-playwright: that action's browser cache saves at the end of the job on a miss,
+      # after the probe has run dependency code at versions no lockfile holds, and the merge workflow's e2e job restores
+      # it. This is the action's own pair of steps (`playwright install`, then `install-deps` from the Ubuntu mirror) in
+      # one command, on the Playwright the frozen install resolved. The step's bound stands in for the action's
       # bounded download: the mirror has stalled runs for 40 minutes.
       - name: Install Playwright's Chromium
         timeout-minutes: 10
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Probe the newest effect
         id: drift
@@ -137,7 +138,9 @@ jobs:
       # gh run list, to find whether a newer run exists.
       actions: read
     steps:
-      # Every value reaches the script through the environment, never interpolated into it.
+      # Every value reaches the script through the environment, never interpolated into it. The probe's outputs are
+      # written by a job that runs dependency code at versions no lockfile holds, so none reaches an issue as written:
+      # the target and the pin only as exact versions, the step only as the name the list below gives its id.
       - name: Open, update or close the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,13 +157,49 @@ jobs:
           set -euo pipefail
           label="effect-drift"
 
-          # Only the newest run on the default branch reports: an older run, or a rerun of one, finishing later must not
-          # close or overwrite what a newer run reported.
-          newest="$(gh run list --workflow effect-drift.yml --branch "$DEFAULT_BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-          if [[ -n "$newest" && "$newest" != "$RUN_ID" ]]; then
+          # Only the newest reporting run on the default branch reports: an older run, or a rerun of one, finishing later
+          # must not close or overwrite what a newer run reported. Only the events that report count, each asked for on
+          # its own: a pull request's run, whose head branch (a fork's) can be named like the default branch, never
+          # reports, so it never holds a report back.
+          newest="$RUN_ID"
+          for event in schedule workflow_dispatch; do
+            latest="$(gh run list --workflow effect-drift.yml --branch "$DEFAULT_BRANCH" --event "$event" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [[ "$latest" =~ ^[0-9]+$ ]] && (( latest > newest )); then
+              newest="$latest"
+            fi
+          done
+          if [[ "$newest" != "$RUN_ID" ]]; then
             echo "Run $newest is newer than this run ($RUN_ID); it reports, so this run leaves the issue as it is."
             exit 0
           fi
+
+          # An exact version, as the drift script writes it, or a fixed word.
+          version() {
+            if [[ -z "$1" ]]; then
+              printf '%s' "$2"
+            elif [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              printf '%s' "$1"
+            else
+              printf 'unknown'
+            fi
+          }
+          # The name of a step id the drift script writes, from STEPS in scripts/effect-drift.ts; an id the list does not
+          # hold reads as unknown, so a step added there and not here is reported, without its name.
+          step_name() {
+            case "$1" in
+              target) printf 'Select the target' ;;
+              pack) printf 'Build and pack on the frozen catalog' ;;
+              install) printf 'Swap the effect entries and install' ;;
+              source) printf 'Source tests: effect.test.ts, ui.test.ts' ;;
+              emit) printf 'Consumer declaration emit (public-surface.test.ts)' ;;
+              effectConsumer) printf 'Effect consumer of the packed package' ;;
+              ui) printf 'effect/ui fixture copy on the packed package' ;;
+              frozen) printf 'The frozen build is unchanged' ;;
+              *) printf 'unknown step' ;;
+            esac
+          }
+          target="$(version "$TARGET" "not selected")"
+          pin="$(version "$PIN" "unknown")"
 
           gh label create "$label" --color B60205 \
             --description "The daily effect drift job is red: /effect or /ui fails on the newest effect the peer range allows" \
@@ -169,23 +208,23 @@ jobs:
 
           if [[ "$RESULT" == "success" ]]; then
             if [[ -n "$issue" ]]; then
-              gh issue close "$issue" --comment "Green again on effect ${TARGET:-?} (pin ${PIN:-?}): $RUN_URL"
+              gh issue close "$issue" --comment "Green again on effect $target (pin $pin): $RUN_URL"
             fi
             exit 0
           fi
 
           if [[ -n "$FAILING_STEP" ]]; then
-            step="$FAILING_STEP"
+            step="$(step_name "$FAILING_STEP")"
           elif [[ -n "$ACTIVE_STEP" ]]; then
-            step="$ACTIVE_STEP (the probe job ended $RESULT while it ran)"
+            step="$(step_name "$ACTIVE_STEP") (the probe job ended $RESULT while it ran)"
           else
             step="none reported: the probe job ended $RESULT before the drift script started (setup, the frozen install or Chromium)"
           fi
           body="$(printf '%s\n' \
             "The daily effect drift job is red (#170)." \
             "" \
-            "- Target: effect ${TARGET:-not selected}" \
-            "- Pin: effect ${PIN:-unknown}" \
+            "- Target: effect $target" \
+            "- Pin: effect $pin" \
             "- Failing step: $step" \
             "- Run: $RUN_URL" \
             "" \
@@ -193,7 +232,7 @@ jobs:
 
           if [[ -n "$issue" ]]; then
             gh issue edit "$issue" --body "$body"
-            gh issue comment "$issue" --body "Still red on effect ${TARGET:-not selected}, at: $step. $RUN_URL"
+            gh issue comment "$issue" --body "Still red on effect $target, at: $step. $RUN_URL"
           else
             gh issue create --title "Effect drift: /effect or /ui fails on the newest effect" --label "$label" --body "$body"
           fi

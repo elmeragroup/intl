@@ -32,7 +32,7 @@
  */
 import process from "node:process";
 
-import type { CatalogsJson, DirtyCheckout, Result, RunError, Swap, SwapNotResolved } from "./catalog-swap.ts";
+import type { CatalogsJson, CatalogSwapError, Result, Swap } from "./catalog-swap.ts";
 import {
   cleanCheckout,
   err,
@@ -46,8 +46,6 @@ import {
 
 /** The named catalog that holds the floors; no package takes it. */
 const FLOORS = "floors";
-
-type FloorsError = RunError | UnexpectedFile | DirtyCheckout | SwapNotResolved;
 
 /** Each floors entry against the one other catalog entry it replaces, the release scripts' own catalog aside. */
 function planSwaps(catalogs: CatalogsJson): Result<ReadonlyArray<Swap>, UnexpectedFile> {
@@ -84,7 +82,7 @@ function planSwaps(catalogs: CatalogsJson): Result<ReadonlyArray<Swap>, Unexpect
   return ok(swaps);
 }
 
-async function main(installFlags: ReadonlyArray<string>): Promise<Result<void, FloorsError>> {
+async function main(installFlags: ReadonlyArray<string>): Promise<Result<void, CatalogSwapError>> {
   const clean = await cleanCheckout();
 
   if (clean._tag === "err") {
@@ -130,7 +128,7 @@ async function main(installFlags: ReadonlyArray<string>): Promise<Result<void, F
 }
 
 /** How this script names a failure: its own words for packages that missed a floor, the error's tag otherwise. */
-function describe(error: FloorsError): string {
+function describe(error: CatalogSwapError): string {
   return error._tag === "SwapNotResolved"
     ? `FloorNotResolved: the install did not resolve every floor:\n${error.misses.join("\n")}`
     : `${error._tag}: ${error.message}`;

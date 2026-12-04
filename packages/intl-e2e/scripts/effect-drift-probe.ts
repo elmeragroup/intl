@@ -100,6 +100,10 @@ function effectResolutions(lines: ReadonlyArray<string>): ReadonlyArray<EffectRe
   return resolutions;
 }
 
+// A declaration file, of any of the three module kinds the compiler reads and writes one for: `.d.ts`, `.d.mts` and
+// `.d.cts`.
+const DECLARATION = /\.d\.[cm]?ts$/u;
+
 // Whether a file, by its real path, lies inside a directory.
 function inside(file: string, dir: string): boolean {
   return realpathSync(file).startsWith(`${dir}${sep}`);
@@ -165,7 +169,7 @@ function assertDeclarations(what: string, project: string, effect: EffectPackage
     );
   }
 
-  const files = lines.filter((line) => line.startsWith(sep) && line.endsWith(".d.ts"));
+  const files = lines.filter((line) => line.startsWith(sep) && DECLARATION.test(line));
   const effectFiles = files.filter((file) => file.includes(`${sep}node_modules${sep}effect${sep}`));
   const effectStrays = effectFiles.filter((file) => !inside(file, effect.dir));
   const workspacePackage = realpathSync(packageSource);
@@ -190,9 +194,16 @@ function assertDeclarations(what: string, project: string, effect: EffectPackage
   );
 }
 
-// The specifiers a declaration file names in `import("…")` types and `from "…"` clauses.
+// Every module specifier a declaration file names, in either quote style: `from` clauses (imports, type imports and
+// re-exports alike), side-effect imports (`import "…";`), `import("…")` types, `require("…")` in an `import … =`, and
+// `/// <reference path|types="…" />`. TypeScript 7's package has no JS API to read them with (`ts.preProcessFile`), so
+// this reads the text: a string literal type that reads as one of these is checked as a specifier too, a false alarm at
+// worst, and no specifier is missed.
+const SPECIFIER =
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|<reference\s+(?:path|types)\s*=\s*)(["'])([^"'\n]+)\1/gu;
+
 function declarationSpecifiers(text: string): ReadonlyArray<string> {
-  return [...text.matchAll(/(?:import\(|from )"([^"]+)"/gu)].flatMap(([, specifier]) =>
+  return [...text.matchAll(SPECIFIER)].flatMap(([, , specifier]) =>
     specifier === undefined ? [] : [specifier]
   );
 }
@@ -218,9 +229,15 @@ function strayReason(specifier: string, file: string, emitted: ReadonlySet<strin
     return /(?:^|\/)dist(?:\/|$)/u.test(specifier) ? "a package's dist by path" : undefined;
   }
 
-  const target = resolve(dirname(file), specifier).replace(/\.(?:js|d\.ts)$/u, "");
+  // The file a relative specifier names, by its module kind's extension (`.js`, `.mjs`, `.cjs`) or its declaration's, or
+  // none, against each declaration kind the emit writes.
+  const target = resolve(dirname(file), specifier).replace(/\.(?:[cm]?js|d\.[cm]?ts)$/u, "");
+  const named = [".d.ts", ".d.mts", ".d.cts"].flatMap((extension) => [
+    `${target}${extension}`,
+    join(target, `index${extension}`),
+  ]);
 
-  return emitted.has(`${target}.d.ts`) || emitted.has(join(target, "index.d.ts"))
+  return named.some((path) => emitted.has(path))
     ? undefined
     : "not one of the consumer's own emitted declarations";
 }
@@ -258,7 +275,7 @@ function assertEmit(
   );
   const emitted = new Set(
     readdirSync(out, { recursive: true, encoding: "utf8" })
-      .filter((file) => file.endsWith(".d.ts"))
+      .filter((file) => DECLARATION.test(file))
       .map((file) => join(out, file))
   );
   const strays = [...emitted].flatMap((file) =>
@@ -270,9 +287,9 @@ function assertEmit(
   );
   const missing = expected.flatMap(({ file, lines }) => {
     const path = join(out, file);
-    const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+    const written = new Set(existsSync(path) ? readFileSync(path, "utf8").split("\n") : []);
 
-    return lines.filter((line) => !text.split("\n").includes(line)).map((line) => `${file}: ${line}`);
+    return lines.filter((line) => !written.has(line)).map((line) => `${file}: ${line}`);
   });
 
   if (emitted.size === 0 || strays.length > 0 || missing.length > 0) {

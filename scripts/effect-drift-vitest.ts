@@ -61,7 +61,9 @@ export function checkVitestReport(
   report: VitestReport
 ): VitestVerdict {
   const results = report.testResults ?? [];
-  const passed = new Set<string>();
+  // Counted apart from the names: two files can each have a test of the same name, and both count.
+  let passed = 0;
+  const passedNames = new Set<string>();
   const problems: Array<string> = [];
 
   for (const file of files) {
@@ -78,7 +80,8 @@ export function checkVitestReport(
       const name = fullName ?? title ?? "(unnamed)";
 
       if (status === "passed") {
-        passed.add(name);
+        passed += 1;
+        passedNames.add(name);
       } else {
         problems.push(`${file}: ${name} ${String(status)}`);
       }
@@ -86,10 +89,10 @@ export function checkVitestReport(
   }
 
   for (const required of selection.required) {
-    if (![...passed].some((name) => required.test(name))) {
+    if (![...passedNames].some((name) => required.test(name))) {
       problems.push(`no test that passed matches ${String(required)}`);
     }
   }
 
-  return { passed: passed.size, problems };
+  return { passed, problems };
 }

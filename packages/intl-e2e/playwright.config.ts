@@ -26,6 +26,28 @@ const UI_SERVER = {
   timeout: 120_000,
 };
 
+// The Next.js fixture's server: `next start` over the build, or `next dev` in the dev pass.
+const NEXT_SERVER = {
+  command:
+    FIXTURE_SERVER === "dev"
+      ? "../../node_modules/.bin/next dev -p 3020"
+      : "../../node_modules/.bin/next start -p 3020",
+  cwd: "fixtures/next",
+  url: `${NEXT_URL}/parser-only`,
+  reuseExistingServer: false,
+  timeout: 120_000,
+};
+
+// The TanStack Start fixture's server: Nitro's output over the build, or `vite dev` in the dev pass.
+const START_SERVER = {
+  command: FIXTURE_SERVER === "dev" ? "../../node_modules/.bin/vite dev" : "node .output/server/index.mjs",
+  cwd: "fixtures/start",
+  url: `${START_URL}/three`,
+  env: { PORT: "3021" },
+  reuseExistingServer: false,
+  timeout: 120_000,
+};
+
 // Serves the production builds scripts/e2e.ts made for the pass, or the fixtures' dev servers in the dev pass. No
 // retries: a flake is fixed or deleted.
 export default defineConfig({
@@ -40,27 +62,6 @@ export default defineConfig({
   expect: { timeout: 0 },
   webServer:
     UI_FIXTURE_DIR === undefined
-      ? [
-          {
-            command:
-              FIXTURE_SERVER === "dev"
-                ? "../../node_modules/.bin/next dev -p 3020"
-                : "../../node_modules/.bin/next start -p 3020",
-            cwd: "fixtures/next",
-            url: `${NEXT_URL}/parser-only`,
-            reuseExistingServer: false,
-            timeout: 120_000,
-          },
-          {
-            command:
-              FIXTURE_SERVER === "dev" ? "../../node_modules/.bin/vite dev" : "node .output/server/index.mjs",
-            cwd: "fixtures/start",
-            url: `${START_URL}/three`,
-            env: { PORT: "3021" },
-            reuseExistingServer: false,
-            timeout: 120_000,
-          },
-          ...(FIXTURE_SERVER === "dev" ? [] : [UI_SERVER]),
-        ]
+      ? [NEXT_SERVER, START_SERVER, ...(FIXTURE_SERVER === "dev" ? [] : [UI_SERVER])]
       : [UI_SERVER],
 });
