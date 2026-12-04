@@ -179,8 +179,9 @@ function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): st
 // (the same StringNumericLiteral grammar) and that is not blank (which `Number` reads as 0). A date or time argument
 // takes a timestamp or a Date of any realm or subclass, whose own slot `Date.prototype.getTime` reads. Neither read
 // runs the value's `valueOf`, `Symbol.toPrimitive` or `Symbol.toStringTag`, so Intl gets the value read: a number or
-// bigint as given, a Date as the instant it holds, text as the string it holds, every digit kept. Anything else is
-// reported: Intl would turn a present `null` or a boolean into a number or date nobody gave, and throw its own
+// bigint as given, a Date as the instant it holds, text as the string it holds. An unscaled `{x, number}` hands that
+// string to Intl, every digit kept; a scale and a plural's category and `#` use `Number(text)`, a double. Anything
+// else is reported: Intl would turn a present `null` or a boolean into a number or date nobody gave, and throw its own
 // TypeError for a bigint in a date slot.
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "Date"): number;
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "number"): string | number | bigint;
