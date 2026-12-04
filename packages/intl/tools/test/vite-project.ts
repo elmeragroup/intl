@@ -431,7 +431,10 @@ const MTIME_STEP_S = 2;
  * Writes `text` to `file`, its modification time set a whole `MTIME_STEP_S` past `than`'s (the file itself by
  * default; the file a temporary one is renamed over, for an atomic save), so the watcher sees the save as newer
  * whatever the filesystem's timestamp granularity. When `than` does not exist, there is no time to pass, and the write
- * keeps its own.
+ * keeps its own. The save moves the file's time twice, to the clock's time as it writes, then to `than`'s plus the
+ * step, so a poll scan between the two can see two advances, two reports of one save. It is certain to be one advance
+ * when `than`'s time is ahead of the clock (a file dated ahead before the watch takes it): the written time is then
+ * older than the watcher's baseline, and only the final date is newer.
  *
  * @param project - The project.
  * @param file - The file to write, relative to the root.
