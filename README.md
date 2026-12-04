@@ -28,8 +28,8 @@ checked push, and stable versions through the Version Packages PR
 ([Releases](CONTRIBUTING.md#releases)).
 
 `merge.yml`'s release jobs run only when the repository variable `RELEASE_ENABLED` is `true`. Until
-the first stable release, `latest` is npm's `0.0.0-stage` placeholder: install a canary at its exact
-version. Write the entry rather than using `pnpm add`:
+`latest` points to a stable release, pin the exact version the `canary` dist-tag names. Write the
+entry rather than using `pnpm add`:
 over an existing `^0.1.0` entry, `pnpm add` keeps the caret, even with `--save-exact`, so a later
 update could move it to another canary.
 
