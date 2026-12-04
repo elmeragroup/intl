@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PathFilter from "effect/PathFilter";
 import * as PlatformError from "effect/PlatformError";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
@@ -467,12 +468,23 @@ const IN_MEMORY: Layer.Layer<FileSystem.FileSystem> = Layer.succeed(
   })
 );
 
-// Discovery by the supplied file system's own `glob`, for a file system that is not the host's disk.
+// Discovery by the supplied file system's own `glob`, for a file system that is not the host's disk. The selection is
+// built from rules, never from `!`-prefixed strings, so an include pattern is a pattern whatever its first character.
+// As `glob` read them before effect 4.2: the include's wildcards skip dot names, each exclude's match them, and an
+// excluded directory is not walked (`exclude`'s default barrier); excludes come after the include, so they win.
 const GLOB_DISCOVERY: Layer.Layer<SourceDiscovery, never, FileSystem.FileSystem> = Layer.effect(
   SourceDiscovery,
   FileSystem.FileSystem.useSync((files) => ({
     find: (root: string, pattern: string, exclude: ReadonlyArray<string>) =>
-      files.glob(pattern, { root, exclude }).pipe(Effect.mapError(platformFailed("scan"))),
+      files
+        .glob(
+          PathFilter.select([
+            PathFilter.include(pattern, { dot: false }),
+            ...exclude.map((excluded) => PathFilter.exclude(excluded)),
+          ]),
+          { root }
+        )
+        .pipe(Effect.mapError(platformFailed("scan"))),
   }))
 );
 
@@ -515,12 +527,13 @@ const win32Stat = Effect.fn("Win32.stat")(function* (path: string) {
 });
 const WIN32: Layer.Layer<FileSystem.FileSystem> = Layer.succeed(FileSystem.FileSystem, {
   ...FileSystem.makeNoop({}),
-  // Its walk of `C:\memory` for `src/**/*.ts`: the source, which it finds by its own path.
+  // Its walk of `C:\memory`: the source, which it finds by its own path, when the filter keeps `src/example.ts`.
   glob: Effect.fn("Win32.glob")(function* (
-    pattern: string,
+    input: PathFilter.Input,
     options?: { readonly root?: string | undefined }
   ) {
-    const walked = options?.root === "C:\\memory" && pattern === "src/**/*.ts";
+    const walked =
+      options?.root === "C:\\memory" && !PathFilter.excludes(PathFilter.fromInput(input), "src/example.ts");
     const found = walked && (yield* win32Stat(WIN32_SOURCE)).type === "File";
 
     return found ? ["src/example.ts"] : [];

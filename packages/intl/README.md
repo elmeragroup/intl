@@ -19,7 +19,7 @@ The package also carries its build-time tools, which never reach a browser: extr
 
 ## Peer dependencies
 
-Every peer is optional, so an app installs only those its subpaths import. `react` `^19.0.0` for `/react`, `/server`, `/next` and `/start`, which import it, and `/next/server`, which reaches it through `next`; `/core` and `/effect` load without it. For each host adapter, its framework: `next` `^16.4.0` for `/next` and `/next/server`, `@tanstack/react-router` `^1.170.0` for `/start`, and `effect` `^4.1.3` for `/effect`. The tools take `next` for `/next/plugin`, `vite` `^8.2.0` for `/vite` and `vitest` `^5.0.0` for `/vitest` ([The tools' peers](#the-tools-peers)); they bundle their own `effect`, so an app that does not import `/effect` installs none. With `/start`, keep `@tanstack/react-start` and the router it pins aligned, since each react-start release depends on one exact router version; the tested floor pair is react-start 1.168.0 with router 1.170.0. CI tests each range at its floor and at the version of its top major the workspace pins ([CONTRIBUTING.md, Peer ranges](../../CONTRIBUTING.md#peer-ranges)). An installed optional peer outside its range is a peer conflict, which npm can refuse (`ERESOLVE`, for example when the app pins that version itself), and pnpm reports as a warning, or as an error with `strictPeerDependencies`.
+Every peer is optional, so an app installs only those its subpaths import. `react` `^19.0.0` for `/react`, `/server`, `/next` and `/start`, which import it, and `/next/server`, which reaches it through `next`; `/core` and `/effect` load without it. For each host adapter, its framework: `next` `^16.4.0` for `/next` and `/next/server`, `@tanstack/react-router` `^1.170.0` for `/start`, and `effect` `^4.2.0` for `/effect`. The tools take `next` for `/next/plugin`, `vite` `^8.2.0` for `/vite` and `vitest` `^5.0.0` for `/vitest` ([The tools' peers](#the-tools-peers)); they bundle their own `effect`, so an app that does not import `/effect` installs none. With `/start`, keep `@tanstack/react-start` and the router it pins aligned, since each react-start release depends on one exact router version; the tested floor pair is react-start 1.168.0 with router 1.170.0. CI tests each range at its floor and at the version of its top major the workspace pins ([CONTRIBUTING.md, Peer ranges](../../CONTRIBUTING.md#peer-ranges)). An installed optional peer outside its range is a peer conflict, which npm can refuse (`ERESOLVE`, for example when the app pins that version itself), and pnpm reports as a warning, or as an error with `strictPeerDependencies`.
 
 ## Setup
 
@@ -88,7 +88,7 @@ The runtime's public subpaths; the `/internal/*` subpaths exist for the package'
 | `/server`               | `getIntl`, `getT`, `getFormat`, read from the host's request config (Next: `withIntl` aliases it to the app's `intl/request.ts`).                                                                                                                                                                           |
 | `/next`, `/next/server` | `useLocaleSwitch(persist)` (client); `createRequestConfig(adapter, { onError })` (server), the default export of `intl/request.ts`, and its options' type `RequestConfigOptions`.                                                                                                                           |
 | `/start`                | `useLocaleSwitch(persist)`, `loadIntlConfig`, `createCatalogReload(import.meta.hot)` (dev: a PO save reruns the loaders).                                                                                                                                                                                   |
-| `/effect`               | `CurrentIntl`, the translator as an Effect service: `const { t } = yield* CurrentIntl`, provided per request by `CurrentIntl.provide(options)` or for a whole program by `CurrentIntl.layer(options)` (see "Effect" below). Needs the optional peer `effect` (`^4.1.3`).                                    |
+| `/effect`               | `CurrentIntl`, the translator as an Effect service: `const { t } = yield* CurrentIntl`, provided per request by `CurrentIntl.provide(options)` or for a whole program by `CurrentIntl.layer(options)` (see "Effect" below). Needs the optional peer `effect` (`^4.2.0`).                                    |
 
 `negotiateLocale(header, locales, { aliases })` (`/core`) picks the most preferred of `locales` an Accept-Language
 header accepts (RFC 9110 §12.4.2 weights, RFC 4647 §3.4 lookup, so `nb-NO` finds `nb`), written as in `locales`, or
@@ -130,7 +130,7 @@ One switch queue serves each router, shared by every mount of `useLocaleSwitch` 
 ## Effect
 
 `@elmeragroup/intl/effect` serves the translator to Effect programs: an HTTP server on `effect/http`, a queue worker, a
-CLI. Install `effect` (`^4.1.3`, an optional peer) beside the package; no other subpath imports it.
+CLI. Install `effect` (`^4.2.0`, an optional peer) beside the package; no other subpath imports it.
 
 `CurrentIntl` is a `Context.Service` whose value is the `IntlInstance` `createIntl` builds, so `t` is typed from its
 literal and the extractor reads it like any other: `const { t } = yield* CurrentIntl`, `(yield* CurrentIntl).t("…")`,
