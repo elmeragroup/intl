@@ -349,10 +349,17 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         // rebuilds on its repair: at vite 8.3.4 the build watch never rebuilt on a PO-only save without it (#166), and
         // a `?source` id names no file. Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO
         // saves `hotUpdate` handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce
-        // each save twice, once per watched path.
+        // each save twice, once per watched path. Never a PO under an output directory (a catalog each run copies
+        // there from `publicDir`, say), which every build rewrites: watched, it rebuilds itself. The check plugin's
+        // buildStart keeps such a source out of its watch by the same rule.
         if (this.environment.mode === "build" && this.meta.watchMode) {
-          for (const path of watchedPaths(file)) {
-            this.addWatchFile(path);
+          const paths = watchedPaths(file);
+          const outputs = outputDirectories(this.environment.getTopLevelConfig());
+
+          if (!paths.some((path) => outputs.some((output) => isWithin(output, path)))) {
+            for (const path of paths) {
+              this.addWatchFile(path);
+            }
           }
         }
 

@@ -39,6 +39,9 @@ import {
 
 // A source the extractor rejects: a call to `t` with a key it cannot read (ExtractFailed).
 const BROKEN = `import { useT } from "@elmeragroup/intl/react";\nexport const C = () => {\n  const t = useT();\n  const key = "Hello";\n  return t(key);\n};\n`;
+// BROKEN repaired: `t` called with the message itself, which the catalog translates. No shorter than BROKEN, so
+// `writeNewer` can save it over BROKEN in place.
+const REPAIRED = BROKEN.replace("return t(key);", 'return t("Hello");');
 
 // `relative` under the project's canonical root: Vite resolves its root through links, so the check's sources are
 // joined to it.
@@ -400,7 +403,7 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     ]);
 
     const from = log.changes.length;
-    await untilReported(project, [log], "src/page.tsx", component("Hello"));
+    await untilReported(project, [log], "src/page.tsx", REPAIRED);
     expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
     expect(new Set(log.changes.slice(from))).toEqual(new Set(["src/page.tsx"]));
   });
@@ -537,8 +540,9 @@ const IMPORTS = [
 // in `vite build --watch` (#166): its watch of the imported PO. Oracle, by hand: the text each save writes to the PO,
 // whose message (a translation for the `nb` import, a msgid for `?source`) the compiled catalog holds verbatim, so the
 // bundle holds it once a run compiled that save (`untilEmitted`). Only the PO changes, so only a watch on it rebuilds:
-// without one (main's plugin before #166), the watcher never reports the PO and no run writes the text, so each test
-// goes red at its hang guard, at its first wait for the PO's report.
+// without one (main's plugin before #166), the watcher never reports the PO and no run writes the text, so each save
+// test goes red at its hang guard, at its first wait for the PO's report. The last test is the watch's other side: a PO
+// the build itself rewrites is never watched.
 describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
   it.for(IMPORTS)(
     "rebuilds $specifier on an in-place save, a save by rename and a save after it",
@@ -547,9 +551,11 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
       // Dated ahead of the clock before the watch takes its baseline, so each save below is one report from the one
       // poll watcher: it reports a file only when a scan finds its modification time newer than the last scan's
       // (rolldown-notify 11.0.0, src/poll.rs:287-296 and 493-504; content comparison is off), and every save is
-      // `writeNewer`'s, whose write stamps the clock's time, older than the PO's, and whose `utimesSync` then dates
-      // it 2 s past it. A scan between the two lowers the baseline without a report, and the final date is newer
-      // either way: one advance.
+      // `writeNewer`'s, whose one write stamps the clock's time, older than the PO's, and whose `utimesSync` then
+      // dates it 2 s past it. A scan between the two lowers the baseline without a report, and the final date is newer
+      // either way: one advance. One write, because an in-place save never truncates (a truncate stamps the time
+      // too, and a scan between it and the write would see the write's time as an advance): each edit's text below is
+      // longer than the one it overwrites, as `writeNewer` requires. The save by rename writes a new file.
       const seeded = Math.floor(statSync(project.path(PO)).mtimeMs / 1000) + SEED_AHEAD_S;
       utimesSync(project.path(PO), seeded, seeded);
       const log = await catalogWatch(project, specifier);
@@ -618,4 +624,35 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
       await untilEmitted(project, "Readable again");
     }
   );
+
+  // Unit under test: the hook's exclusion from its watch of an imported PO under an output directory, which every run
+  // rewrites: here the catalogs are configured in `dist`, and Vite copies `public` there (at vite 8.3.4, each run after
+  // a reported change empties `build.outDir` and copies `publicDir` into it, `prepareOutDirPlugin`). Oracle: Rolldown's
+  // poll watcher reports each change to a file the build watches, and a change it reports starts a run, so a watched
+  // copy rebuilds itself in a loop. Idle, as for a bundle: the entry is saved as it is until reported, twice: the second
+  // run copied the PO after the first report (by when every watch registered at the first run has its baseline) and
+  // before the second save, and a poll watcher reports every change it has seen by the time it reports a later one.
+  // Every reported change is the entry, and the copy, dated to the epoch at rest, was rewritten since.
+  it("does not rebuild itself on an imported PO that each run copies into its output directory", async ({
+    project,
+  }) => {
+    const po = project.read(PO);
+    const copy = "dist/messages/nb.po";
+    project.write("public/messages/nb.po", po);
+    // The first run loads the PO before it empties `dist`.
+    project.write(copy, po);
+    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, catalogs: "dist/messages/{locale}.po" }));
+    const log = await catalogWatch(project, `../${copy}`);
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
+    utimesSync(project.path(copy), 0, 0);
+    const entry = project.read("src/main.ts");
+    await untilReported(project, [log], "src/main.ts", entry);
+    await untilReported(project, [log], "src/main.ts", entry);
+
+    expect({
+      outcomes: log.runs.map((run) => run.outcomes.at(-1)),
+      changes: log.changes.filter((change) => change !== "src/main.ts"),
+      rewritten: statSync(project.path(copy)).mtimeMs > 0,
+    }).toEqual({ outcomes: log.runs.map(() => "BUNDLE_END"), changes: [], rewritten: true });
+  });
 });
