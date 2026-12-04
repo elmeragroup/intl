@@ -9,7 +9,7 @@ import { createContext, use, useMemo } from "react";
 import type { Format, IntlInstance, Translate } from "@elmeragroup/intl/core";
 
 import type { IntlHooks } from "./intl";
-import { createIntl, reportToConsole } from "./intl";
+import { createIntlHooks, reportToConsole } from "./intl";
 import { useLatestRef } from "./latest-ref";
 import type { IntlProviderProps, TProps } from "./react-props";
 import { renderT } from "./resolve";
@@ -17,10 +17,11 @@ import { renderT } from "./resolve";
 export { Plural, Select, Val, type PluralProps, type SelectProps, type ValProps } from "./resolve";
 export type { IntlProviderProps, TProps } from "./react-props";
 // Through `/core` as well, so `msg`'s `Descriptor` and `createIntl`'s types are named there. The same module at runtime:
-// `/core` re-exports the chunk this entry's own `createIntl` comes from.
+// `/core` re-exports the chunk this entry's own `createIntlHooks`, the same function, comes from.
 export { createIntl, msg } from "@elmeragroup/intl/core";
 
-const IntlContext = /* @__PURE__ */ createContext<IntlInstance | null>(null);
+// The instance with the hooks `<T>` reads (`IntlHooks`): `useIntl` returns it as the public `IntlInstance`.
+const IntlContext = /* @__PURE__ */ createContext<IntlHooks | null>(null);
 
 /**
  * Provide the translator for a subtree. A new `locale`, `catalog`, `timeZone` or `formats` re-creates it in the same
@@ -40,7 +41,7 @@ export function IntlProvider({
   const latestOnError = useLatestRef(onError);
   const intl = useMemo(
     () =>
-      createIntl({
+      createIntlHooks({
         locale,
         catalog,
         timeZone,
@@ -61,12 +62,12 @@ export function IntlProvider({
 }
 
 /**
- * The current translator, for code that needs the locale, the formatter or `t.from` (`intl.t("literal")` is extracted).
+ * The provided instance with the hooks `<T>` reads.
  *
- * @returns The provided `IntlInstance`.
+ * @returns The provided instance.
  * @throws Outside `<IntlProvider>`: a setup defect.
  */
-export function useIntl(): IntlInstance {
+function useIntlHooks(): IntlHooks {
   const intl = use(IntlContext);
 
   if (!intl) {
@@ -77,14 +78,23 @@ export function useIntl(): IntlInstance {
 }
 
 /**
+ * The current translator, for code that needs the locale, the formatter or `t.from` (`intl.t("literal")` is extracted).
+ *
+ * @returns The provided `IntlInstance`.
+ * @throws Outside `<IntlProvider>`: a setup defect.
+ */
+export function useIntl(): IntlInstance {
+  return useIntlHooks();
+}
+
+/**
  * Translate JSX in place: `<T>Hello <Val name={n} />, read the <a href="/t">terms</a>.</T>`.
  *
  * @param props - The message as children and an optional literal context.
  * @returns The translated content.
  */
 export function T({ children, context }: TProps): ReactNode {
-  // SAFETY: IntlContext holds only what IntlProvider puts there, an instance `createIntl` made, which carries the hooks.
-  return renderT(useIntl() as IntlHooks, children, context, T);
+  return renderT(useIntlHooks(), children, context, T);
 }
 
 /**

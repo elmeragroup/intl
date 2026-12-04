@@ -1,8 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TSAnyKeyword, TSImportTypeQualifier } from "oxc-parser";
 import { parseSync, Visitor } from "oxc-parser";
@@ -143,7 +151,8 @@ it.each([
 // A consumer package of that shape with one source file, `src/<name>.ts`, and the packages it imports linked into its
 // `node_modules`: this package, and each of `links` from this package's own install. `conditions` are the consumer's
 // `customConditions`, which its export map lookups honour as a bundler's do. Returns the compiler's exit and its
-// diagnostics, the emitted declarations, and the files its program read.
+// diagnostics, the emitted declarations, the files its program read, and the consumer's own directory (as the compiler
+// prints it: its real path, `/private/var` for macOS's `/var`).
 type ConsumerOptions = {
   readonly links?: ReadonlyArray<string>;
   readonly conditions?: ReadonlyArray<string>;
@@ -154,7 +163,7 @@ function emitConsumerDeclarations(
   source: string,
   { links = [], conditions = [] }: ConsumerOptions = {}
 ) {
-  const consumer = mkdtempSync(join(tmpdir(), "intl-declaration-emit-"));
+  const consumer = realpathSync(mkdtempSync(join(tmpdir(), "intl-declaration-emit-")));
   onTestFinished(() => {
     rmSync(consumer, { recursive: true, force: true });
   });
@@ -204,6 +213,7 @@ function emitConsumerDeclarations(
     compiled: { status, diagnostics, error },
     files: lines.filter((line) => isAbsolute(line)),
     emitted: status === 0 ? readFileSync(out, "utf8") : "",
+    root: consumer,
   };
 }
 
@@ -212,21 +222,27 @@ function emitConsumerDeclarations(
 const REFERENCE = /^\/\s*<reference\b(?<attributes>[^>]*)>/u;
 const ATTRIBUTE = /(?<name>[\w-]+)\s*=\s*(?<quote>["'])(?<value>.*?)\k<quote>/gu;
 
-function referencesOf(comment: string): ReadonlyArray<string> {
+// A directive's attribute values of one name: `types` names a package, as an import does; `path` a file relative to the
+// one it stands in, with or without `./` (`path="missing.d.ts"`).
+function referencesOf(comment: string, attribute: "types" | "path"): ReadonlyArray<string> {
   const attributes = REFERENCE.exec(comment)?.groups?.attributes ?? "";
 
   return [...attributes.matchAll(ATTRIBUTE)].flatMap(({ groups }) =>
-    groups?.name === "types" || groups?.name === "path" ? (groups.value ?? []) : []
+    groups?.name === attribute ? (groups.value ?? []) : []
   );
 }
 
-// Every module specifier a declaration file names, as the compiler follows them: imports and re-exports,
-// `import X = require("…")`, `import("…")` types, those in an ambient `declare module` block (`/po`), the module a
-// `declare module "…"` names (an augmentation reaches into it), and triple-slash references, either quote. A parser
-// reads them, so an import in a comment, such as a JSDoc example, is none.
-function specifiersOf(file: string, text: string): ReadonlyArray<string> {
+// What a declaration file names, as the compiler follows it. `specifiers`: every module specifier, imports and
+// re-exports, `import X = require("…")`, `import("…")` types, those in an ambient `declare module` block (`/po`), the
+// module a `declare module "…"` names (an augmentation reaches into it), and `/// <reference types>`; `paths`: each
+// `/// <reference path>`, a file. Either quote. A parser reads them, so an import in a comment, such as a JSDoc example,
+// is none.
+type Named = { readonly specifiers: ReadonlyArray<string>; readonly paths: ReadonlyArray<string> };
+
+function specifiersOf(file: string, text: string): Named {
   const { program, comments } = parseSync(file, text);
-  const specifiers = comments.flatMap(({ type, value }) => (type === "Line" ? referencesOf(value) : []));
+  const lineComments = comments.flatMap(({ type, value }) => (type === "Line" ? [value] : []));
+  const specifiers = lineComments.flatMap((comment) => referencesOf(comment, "types"));
   const record = (source: { readonly value: string } | null): void => {
     if (source !== null) {
       specifiers.push(source.value);
@@ -244,16 +260,37 @@ function specifiersOf(file: string, text: string): ReadonlyArray<string> {
       ),
   }).visit(program);
 
-  return specifiers;
+  return { specifiers, paths: lineComments.flatMap((comment) => referencesOf(comment, "path")) };
 }
 
-// Whether a file of this package ships in its archive, by the manifest's `files` allowlist: each entry a directory
-// (`dist`) or a file (`po.d.ts`). The consumer here reaches the workspace copy, which holds `src` too, so a declaration
-// that references a file outside the allowlist resolves here and fails a consumer of the packed archive (TS6053).
-function isPublished(file: string): boolean {
-  const path = relative(PACKAGE_ROOT, file);
+// The files the package's archive holds, relative to its directory, as the packer lists them: the `files` allowlist,
+// less what a `.npmignore` inside it drops, plus what a packer always packs (the manifest). The package has no pack or prepare script, so the
+// dry run only lists. The consumer here reaches the workspace copy, which holds `src` and the workspace's other packages
+// beside it, so a declaration that reads a file the archive lacks resolves here and fails a consumer of the archive
+// (TS2307, TS6053), as does a relative specifier to a file that exists nowhere, which `skipLibCheck` lets through.
+const PACKED: ReadonlySet<string> = new Set(
+  // SAFETY: `pnpm pack --json` prints the archive's manifest, whose `files` lists each packed path, relative to the
+  // package; a different shape fails the `.map` below, never passes.
+  (
+    JSON.parse(
+      execFileSync("pnpm", ["pack", "--dry-run", "--json"], {
+        cwd: PACKAGE_ROOT,
+        encoding: "utf8",
+        ...SPAWN_GUARD,
+      })
+    ) as { readonly files: ReadonlyArray<{ readonly path: string }> }
+  ).files.map(({ path }) => path)
+);
 
-  return manifest.files.some((entry) => path === entry || path.startsWith(`${entry}/`));
+// A file's path in the archive, relative to the package's directory (`../` for one outside it).
+function archivePath(file: string): string {
+  return relative(PACKAGE_ROOT, file);
+}
+
+// The declaration file the compiler reads for a relative import in a declaration: a `.js`, `.mjs` or `.cjs` specifier
+// names its `.d.ts`, `.d.mts` or `.d.cts`.
+function declarationOf(file: string): string {
+  return file.replace(/\.(?<flavour>[cm]?)js$/u, ".d.$<flavour>ts");
 }
 
 // A specifier that names this package through a public subpath, or another package. Never a relative path (a chunk the
@@ -379,10 +416,10 @@ export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale
 
 // A consumer of one public subpath: a source file of inferred wrappers, each projecting a type the subpath's
 // declarations reach (the translator, a spread of it and each part of it, the options and config, the adapter and
-// request, the switch and its outcome, the catalog and its named styles, the lint plugin, its rules and each rule's
-// `meta` and `create`), and the `import("…").Name` references each wrapper's emitted declaration must hold: those,
-// through those subpaths, and nothing else, and no `any`. Run under each set of `conditions`, once without any by
-// default.
+// request, the switch and its outcome, the catalog and its named styles, a spread of a descriptor, the lint plugin, its
+// rules, a spread of a rule, and each rule's `meta` and `create`), and the `import("…").Name` references each
+// wrapper's emitted declaration must hold: those, through those subpaths, and nothing else, and no `any`. Run under
+// each set of `conditions`, once without any by default.
 type Fixture = {
   readonly source: string;
   readonly references: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -393,9 +430,9 @@ type Fixture = {
 // Keyed by the public surface, so a public subpath without a fixture fails the type-check.
 const FIXTURES = {
   "./core": {
-    // It stops at `Catalog`: the compiled table it holds (`Catalog["m"]`, the wire entries) is the runtime's private
-    // representation, not a projection the package supports. A spread of the translator keeps its type's members, never
-    // the hooks only `<T>` reads.
+    // It stops at `Catalog`: the compiled table it holds (`Catalog["m"]`, the wire entries) or a spread of it is the
+    // runtime's private representation, not a projection the package supports. A spread of the translator keeps its
+    // type's members, never the hooks only `<T>` reads; a spread of a descriptor keeps its brand, named through `/core`.
     source: `import { createIntl, createLocaleSwitcher, msg, negotiateLocale, resolveIntlConfig, serialize } from "${manifest.name}/core";
 type Options = Parameters<typeof createIntl>[0];
 export const intlOf = (options: Options) => createIntl(options);
@@ -408,6 +445,7 @@ export const relativeTimeOf = (options: Options) => createIntl(options).format.r
 export const catalogOf = (options: Options) => options.catalog;
 export const numberStylesOf = (options: Options) => options.formats?.number;
 export const greeting = msg("Hello");
+export const notice = { ...msg("Hello {name}"), priority: "high" as const };
 export const configOf = (...args: Parameters<typeof resolveIntlConfig>) => resolveIntlConfig(...args);
 export const adapterOf = (...args: Parameters<typeof resolveIntlConfig>) => args[0];
 export const requestOf = (...args: Parameters<typeof resolveIntlConfig>) => args[1];
@@ -432,6 +470,7 @@ export const nodeOf = (nodes: Parameters<typeof serialize>[0]) => nodes[0];
       catalogOf: [named("/core", "Catalog")],
       numberStylesOf: [named("/core", "NumberStyle")],
       greeting: [named("/core", "Descriptor")],
+      notice: [named("/core", "DescriptorBrand")],
       configOf: [named("/core", "IntlConfig")],
       adapterOf: [named("/core", "ServerAdapter")],
       requestOf: [named("/core", "RequestLike")],
@@ -454,6 +493,7 @@ export const tPropsOf = (props: Parameters<typeof T>[0]) => props;
 export const pluralPropsOf = (props: Parameters<typeof Plural>[0]) => props;
 export const intlOf = (options: Parameters<typeof createIntl>[0]) => createIntl(options);
 export const greeting = msg("Hello");
+export const notice = { ...msg("Hello {name}"), priority: "high" as const };
 `,
     references: {
       useApp: [named("/core", "IntlInstance")],
@@ -472,6 +512,7 @@ export const greeting = msg("Hello");
       pluralPropsOf: [named("/react", "PluralProps")],
       intlOf: [named("/core", "IntlInstance")],
       greeting: [named("/core", "Descriptor")],
+      notice: [named("/core", "DescriptorBrand")],
     },
     links: ["@types/react"],
     // The client build, and the server one under `react-server`: the same wrappers name the same types.
@@ -668,15 +709,20 @@ export const catalog = () => nb;
     },
   },
   "./oxlint": {
-    // It stops at a rule's `meta` and `create`: what the `Context` and a `Visitor` hold (`context.sourceCode`, a
-    // handler's node, a report's descriptor) is oxlint's own AST and representation, inlined from `@oxlint/plugins`,
-    // not a projection the package supports.
+    // Supported: the plugin, its rules (and a spread of one, whose `createOnce` returns a `VisitorWithHooks`), and each
+    // rule's `meta`, `create` and `createOnce`. It stops there: what the `Context` and a visitor hold
+    // (`context.sourceCode`, a handler's node, a report's descriptor) is oxlint's own AST and representation, inlined
+    // from `@oxlint/plugins`, not a projection the package supports.
     source: `import plugin from "${manifest.name}/oxlint";
 export const pluginOf = () => plugin;
 export const rulesOf = () => plugin.rules;
 export const extractableOf = () => plugin.rules["extractable"];
 export const metaOf = () => plugin.rules["extractable"]?.meta;
 export const createOf = () => plugin.rules["extractable"]?.create;
+export const ruleSpreadOf = () => {
+  const rule = plugin.rules["extractable"];
+  return rule === undefined ? undefined : { ...rule };
+};
 `,
     references: {
       pluginOf: [named("/oxlint", "Plugin")],
@@ -684,6 +730,12 @@ export const createOf = () => plugin.rules["extractable"]?.create;
       extractableOf: [named("/oxlint", "Rule")],
       metaOf: [named("/oxlint", "RuleMeta")],
       createOf: [named("/oxlint", "Context"), named("/oxlint", "Visitor")],
+      ruleSpreadOf: [
+        named("/oxlint", "Context"),
+        named("/oxlint", "RuleMeta"),
+        named("/oxlint", "Visitor"),
+        named("/oxlint", "VisitorWithHooks"),
+      ],
     },
   },
   "./vitest": {
@@ -707,35 +759,55 @@ const CONSUMERS = Object.entries<Fixture>(FIXTURES).flatMap(([subpath, fixture])
 // subpath for one that subpath declares, which the consumer's declarations then depend on without a semver promise.
 // Every type a public declaration names is reachable through a public subpath. The declarations of this package the
 // program read, the entry, each chunk and each file they reference, are checked too: `skipLibCheck` lets an import of a
-// subpath that does not exist, or one the consumer's emit never surfaces, through, and each must be a file the package
-// publishes, which a relative specifier between chunks may not name. One program per subpath, `/react`
-// under each condition: a consumer that also imports `/core` or `/ui` names the chunk's types through them, which would
-// hide a subpath that does not.
+// subpath that does not exist, or one the consumer's emit never surfaces, through, and each, with every file it names
+// by a relative specifier or a reference path, must be in the archive by the packer's own list (PACKED). One program
+// per subpath, `/react` under each condition: a consumer that also imports `/core` or `/ui` names the chunk's types
+// through them, which would hide a subpath that does not.
 it.each(CONSUMERS)(
   "a consumer's inferred wrappers around %s (conditions %j) emit their types through public subpaths",
   RESOLVES,
   (subpath, conditions, { source, references, links = [] }) => {
-    const { compiled, emitted, files } = emitConsumerDeclarations("wrappers", source, { links, conditions });
+    const { compiled, emitted, files, root } = emitConsumerDeclarations("wrappers", source, {
+      links,
+      conditions,
+    });
 
     expect(compiled).toEqual({ status: 0, diagnostics: "", error: undefined });
     // The subpath's own declarations under the consumer's conditions: `/react`'s server build under `react-server`.
     expect(files).toContain(join(PACKAGE_ROOT, declarationEntry(subpath, conditions)));
+    // Every file the program read that is neither the consumer's own nor an installed package's (the compiler's lib,
+    // the peers linked in) is this package's, and in its archive: no `src`, no file of a workspace neighbour, no chunk a
+    // `.npmignore` drops.
     const packageFiles = files.filter(
-      (file) => file.startsWith(PACKAGE_ROOT) && !file.includes("/node_modules/")
+      (file) => !file.startsWith(`${root}${sep}`) && !file.split(sep).includes("node_modules")
     );
+    expect(packageFiles.map((file) => archivePath(file)).filter((path) => !PACKED.has(path))).toEqual([]);
+    const read = packageFiles.map((file) => ({ file, ...specifiersOf(file, readFileSync(file, "utf8")) }));
     expect(
-      packageFiles.filter((file) => !isPublished(file)).map((file) => relative(PACKAGE_ROOT, file))
-    ).toEqual([]);
-    expect(
-      packageFiles.flatMap((file) =>
-        specifiersOf(file, readFileSync(file, "utf8"))
+      read.flatMap(({ file, specifiers }) =>
+        specifiers
           .filter((specifier) => !specifier.startsWith(".") && !isPublicSpecifier(specifier))
-          .map((specifier) => `${relative(PACKAGE_ROOT, file)}: ${specifier}`)
+          .map((specifier) => `${archivePath(file)}: ${specifier}`)
       )
     ).toEqual([]);
+    // And each file they name by a relative specifier or a `/// <reference path>` is in the archive too.
     expect(
-      specifiersOf("wrappers.d.ts", emitted).filter((specifier) => !isPublicSpecifier(specifier))
+      read.flatMap(({ file, specifiers, paths }) =>
+        [
+          ...specifiers
+            .filter((specifier) => specifier.startsWith("."))
+            .map((specifier) => ({ specifier, target: declarationOf(resolve(dirname(file), specifier)) })),
+          ...paths.map((path) => ({ specifier: path, target: resolve(dirname(file), path) })),
+        ]
+          .filter(({ target }) => !PACKED.has(archivePath(target)))
+          .map(({ specifier }) => `${archivePath(file)}: ${specifier}`)
+      )
     ).toEqual([]);
+    const emittedNames = specifiersOf("wrappers.d.ts", emitted);
+    expect([
+      ...emittedNames.specifiers.filter((specifier) => !isPublicSpecifier(specifier)),
+      ...emittedNames.paths,
+    ]).toEqual([]);
     expect(wrappersOf(emitted)).toEqual(expectedWrappers(references));
   }
 );

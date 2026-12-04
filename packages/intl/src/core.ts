@@ -6,6 +6,7 @@ export {
   type Catalog,
   type CreateIntlOptions,
   type Descriptor,
+  type DescriptorBrand,
   type Format,
   type Formats,
   type IntlInstance,
