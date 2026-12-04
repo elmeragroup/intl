@@ -1,4 +1,5 @@
-// Benchmark, not a test: per-request translation and Accept-Language negotiation cost and the client formatter's size, the
+// Benchmark, not a test: per-request translation, per-render translator, and Accept-Language negotiation cost and the
+// client formatter's size, the
 // numbers a PR's G9 gate reports. Run `pnpm bench` from the repository root, which builds the package first; it
 // reads the built runtime and compiler through its exports.
 import { existsSync } from "node:fs";
@@ -7,8 +8,9 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { rolldown } from "rolldown";
 
-import type { MessageValue } from "@elmeragroup/intl/core";
+import type { IntlConfig, IntlInstance, MessageValue } from "@elmeragroup/intl/core";
 import { createIntl, negotiateLocale } from "@elmeragroup/intl/core";
+import { intlOf } from "@elmeragroup/intl/ui";
 
 const MESSAGES = 200;
 const WARM_UP = 20;
@@ -80,6 +82,34 @@ function request(): number {
   return performance.now() - start;
 }
 
+// One render's translator and one message, as an effect/ui view gets them: `intlOf(config)` for the provider's config,
+// the same object every render, against a translator created per render and one reused across them; without formats,
+// and with an app's module-level formats (the TanStack Start example's kind: an overridden built-in and a named style).
+const FORMATS = {
+  dateTime: { short: { year: "numeric", month: "long", day: "numeric" } },
+  number: { price: { style: "currency", currency: "NOK", currencyDisplay: "narrowSymbol" } },
+} as const;
+const CONFIGS = [
+  ["no formats", { locale: "nb", catalog, timeZone: ZONE }],
+  ["formats", { locale: "nb", catalog, timeZone: ZONE, formats: FORMATS }],
+] as const;
+const RENDERS = 200_000;
+
+function renders(config: IntlConfig, translator: (config: IntlConfig) => IntlInstance): number {
+  const start = performance.now();
+  for (let i = 0; i < RENDERS; i += 1) {
+    const entry = corpus[i % MESSAGES];
+
+    if (entry !== undefined) {
+      const { t } = translator(config);
+      // SAFETY: as in request() above.
+      t.from({ message: entry.source, context: undefined } as Parameters<typeof t.from>[0], entry.values);
+    }
+  }
+
+  return ((performance.now() - start) * 1e6) / RENDERS;
+}
+
 function median(samples: ReadonlyArray<number>): number {
   const sorted = samples.toSorted((a, b) => a - b);
 
@@ -132,6 +162,23 @@ for (let i = 0; i < WARM_UP; i += 1) {
 
 const warm = median(Array.from({ length: REQUESTS }, request));
 negotiations(HEADER, NEGOTIATIONS);
+const perRender = CONFIGS.flatMap(([configLabel, config]) => {
+  const reusedIntl = createIntl(config);
+  const cases = [
+    ["createIntl(config)", createIntl],
+    ["intlOf(config) (/ui)", intlOf],
+    ["one reused instance", () => reusedIntl],
+  ] as const;
+
+  return cases.map(([translatorLabel, translator]) => {
+    renders(config, translator);
+
+    return {
+      label: `${translatorLabel}, ${configLabel}`,
+      perCall: median(Array.from({ length: WARM_UP }, () => renders(config, translator))),
+    };
+  });
+});
 const negotiation = median(Array.from({ length: WARM_UP }, () => negotiations(HEADER, NEGOTIATIONS)));
 const hostile = HOSTILE_SUBTAGS.map((subtags) => {
   const range = hostileRange(subtags);
@@ -160,6 +207,10 @@ console.table([
   { metric: `cold request, ${MESSAGES} messages (ms)`, value: cold.toFixed(2) },
   { metric: `warm request, ${MESSAGES} messages, median of ${REQUESTS} (ms)`, value: warm.toFixed(3) },
   { metric: "warm per message (µs)", value: ((warm * 1000) / MESSAGES).toFixed(2) },
+  ...perRender.map(({ label, perCall }) => ({
+    metric: `per render: ${label}, then .t, median of ${WARM_UP} × ${RENDERS.toLocaleString("en")} (ns per call)`,
+    value: perCall.toFixed(1),
+  })),
   {
     metric: `negotiateLocale, 6-range header, median of ${WARM_UP} × ${NEGOTIATIONS} (µs per call)`,
     value: negotiation.toFixed(2),

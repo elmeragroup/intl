@@ -1794,6 +1794,21 @@ function oxlint(
   return { code: run.status ?? Number.NaN, reported: [...reported].toSorted() };
 }
 
+// Unit under test: the `/ui` rename rule through the built plugin as oxlint loads it, where a TypeScript file's unused
+// import may be gone before any reference is walked. Oracle: the exit code and the reported file, written out: the
+// README rejects a renamed import of `/ui`'s data exports, used or not, and a file without one passes.
+describe("a renamed effect/ui import", BIN_TEST, () => {
+  it("fails a file that imports IntlProvider under another name and never uses it", ({ project }) => {
+    project.write(
+      "src/ui.ts",
+      `import { IntlProvider as P } from "@elmeragroup/intl/ui";\nexport const x = 1;\n`
+    );
+    project.write("src/page.tsx", "export const x = 1;\n");
+
+    expect(oxlint(project, [])).toEqual({ code: 1, reported: ["src/ui.ts"] });
+  });
+});
+
 // Unit under test: a bare `t(…)` whose translator comes from an app module (#30), through the `elmera-intl` executable
 // and the `oxlint` executable. Oracle: the exit codes, and the file, line and specifier each failure must name, written
 // out per case: a page that calls such a `t` extracts nothing from it, so it fails wherever the module lives.
@@ -1813,7 +1828,7 @@ describe("a bare t from an app module", BIN_TEST, () => {
     expect([extracted.code, checked.code]).toEqual([1, 1]);
     for (const run of [extracted, checked]) {
       expect(run.stderr).toContain(
-        "src/page.tsx:4:9: ExtractFailed: cannot trace `t` to useT() or getT(), or to the `.t` of an IntlInstance from useIntl(), getIntl(), createIntl() or `yield* CurrentIntl`, in this file; it comes from `../shared/wrap`, so `t(…)` is not extracted"
+        "src/page.tsx:4:9: ExtractFailed: cannot trace `t` to useT() or getT(), or to the `.t` of an IntlInstance from useIntl(), getIntl(), createIntl(), intlOf() or `yield* CurrentIntl`, in this file; it comes from `../shared/wrap`, so `t(…)` is not extracted"
       );
     }
   });

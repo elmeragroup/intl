@@ -18,6 +18,31 @@ export function positionsIn(text: string): (offset: number) => SourcePosition {
     starts.push(at + 1);
   }
 
+  return positionsFrom(starts);
+}
+
+// ECMAScript's line terminators, a CRLF as one: how an editor and oxlint count the lines of source as written, which a
+// failure read from the source reports against. The compiled code's index, positionsIn, counts LF only.
+const LINE_TERMINATOR = /\r\n|[\n\r\u2028\u2029]/gu;
+
+/**
+ * The positions of offsets in source as written, its lines broken at every ECMAScript line terminator (LF, CR, CRLF,
+ * U+2028 and U+2029), by an index of its line starts built once.
+ *
+ * @param text - The source.
+ * @returns A function from a UTF-16 offset into the source to its line (1-based) and column (0-based).
+ */
+export function sourcePositionsIn(text: string): (offset: number) => SourcePosition {
+  const starts = [0];
+  for (const terminator of text.matchAll(LINE_TERMINATOR)) {
+    starts.push(terminator.index + terminator[0].length);
+  }
+
+  return positionsFrom(starts);
+}
+
+// The lookup over an ascending index of line starts.
+function positionsFrom(starts: ReadonlyArray<number>): (offset: number) => SourcePosition {
   return (offset) => {
     // The last line start at or before the offset.
     let low = 0;

@@ -14,11 +14,14 @@ import type { ESTree, Rule } from "@oxlint/plugins";
 //   promise.
 // - The runtime's source imports no Node builtin: every runtime module is platform-neutral, and the client ones reach
 //   browsers.
-// - The tools' source never imports the runtime's `/effect` entry, for types either: it imports the optional peer
-//   `effect` from the app's install, and the tools run where none may be installed. Their own `effect` is bundled.
-// - In the runtime's source only src/effect.ts, the `/effect` entry, imports `effect` (or an `effect/*` module): it is an
-//   optional peer, so every other entry must load without it. No other runtime module reaches that entry either (its
-//   declarations import effect): not relatively, not by `@elmeragroup/intl/effect`, not for types alone.
+// - The tools' source never imports the runtime's `/effect` or `/ui` entry, for types either: each imports the optional
+//   peer `effect` from the app's install, and the tools run where none may be installed. Their own `effect` is bundled,
+//   and never with `effect/ui`: the tools' source imports no `effect/ui` module.
+// - In the runtime's source only src/effect.ts and src/ui.ts, the `/effect` and `/ui` entries, import `effect` (or an
+//   `effect/*` module): it is an optional peer, so every other entry must load without it. Only src/ui.ts imports
+//   `effect/ui`, Effect's unstable UI framework, so `/effect` does not take it on. No other runtime module reaches either
+//   entry (their declarations import effect), the other entry included: not relatively, not by the package's own
+//   specifier, not for types alone.
 // - A published package's shipped source stays inside its own tree, `src` or `tools/src` (a relative import out of it
 //   would be bundled into, or break, that tree's dist), and imports a bare package only when its manifest declares it
 //   as a dependency or peer, so a consumer's install has it. A type-only import may also come from a devDependency:
@@ -39,10 +42,14 @@ import {
   sourceTreeOf,
 } from "../workspace.ts";
 
-// The optional peer, and the one runtime module that may import it.
+// The optional peer, and the runtime modules that may import it: the `/effect` entry, and the `/ui` entry, the one that
+// may import `effect/ui`.
 const EFFECT = "effect";
+const EFFECT_UI = /^effect\/ui(?:\/|$)/u;
 const EFFECT_ENTRY = "src/effect.ts";
+const UI_ENTRY = "src/ui.ts";
 const EFFECT_SUBPATH = `${RUNTIME}/effect`;
+const UI_SUBPATH = `${RUNTIME}/ui`;
 // The devDependencies the tools' build bundles into dist/tools (tsdown.config.ts, the tools config's `alwaysBundle`):
 // effect and its Node platform services, which an app that never imports `/effect` does not install.
 const TOOLS_BUNDLED: ReadonlySet<string> = new Set(["effect", "@effect/platform-node-shared"]);
@@ -74,11 +81,19 @@ export const importBoundaries: Rule = {
       outside:
         "`{{specifier}}` leaves this file's source tree ({{tree}}): shipped source imports only its own tree and its dependencies (a path outside would be bundled into its dist). The tools reach the runtime by `@elmeragroup/intl/internal/*`.",
       effect:
-        "`{{specifier}}` is the optional peer `effect`: in @elmeragroup/intl's source only src/effect.ts (the `/effect` entry) imports it, so every other entry loads without it. Move the Effect code there.",
+        "`{{specifier}}` is the optional peer `effect`: in @elmeragroup/intl's source only src/effect.ts and src/ui.ts (the `/effect` and `/ui` entries) import it, so every other entry loads without it. Move the Effect code there.",
+      effectUi:
+        "`{{specifier}}` is Effect's UI framework: in @elmeragroup/intl's source only src/ui.ts (the `/ui` entry) imports it, so `/effect` stays off an unstable module its users may not load. Move the UI code to src/ui.ts.",
+      uiEntry:
+        "`{{specifier}}` is the `/ui` entry, whose declarations import the optional peer `effect` and `effect/ui`: another @elmeragroup/intl module that reaches it, types included, requires them. Keep the UI code in src/ui.ts.",
       effectEntry:
         "`{{specifier}}` is the `/effect` entry, whose declarations import the optional peer `effect`: another @elmeragroup/intl module that reaches it, types included, requires the peer. Keep the Effect code in src/effect.ts.",
       toolsEffectEntry:
         "`{{specifier}}` is the runtime's `/effect` entry, which imports the optional peer `effect` from the app's install: the tools run where no `effect` may be installed. Import `effect` itself, which the tools' build bundles, and keep the runtime's Effect service out of tools/src.",
+      toolsEffectUi:
+        "`{{specifier}}` is Effect's UI framework: the build-time tools never import it, so their bundled `effect` takes on no UI code. Keep UI code in the runtime's src/ui.ts.",
+      toolsUiEntry:
+        "`{{specifier}}` is the runtime's `/ui` entry, which imports the optional peer `effect` from the app's install: the tools run where no `effect` may be installed. Keep the runtime's UI integration out of tools/src.",
       toolsBundled:
         "`{{specifier}}` is bundled into the tools' build, and only there: the runtime's source never imports it, types included (its declarations would need it installed). Keep the code that uses it in tools/src.",
       undeclared:
@@ -102,9 +117,12 @@ export const importBoundaries: Rule = {
     const path = pathInPackage(pkg, context.filename);
     const inRuntimeSource = inRuntime && tree?.tree === "runtime";
     const inToolsSource = shipped && tree?.tree === "tools";
-    // Every runtime module but the `/effect` entry stays off `effect` and off that entry.
-    const barredFromEffect = inRuntimeSource && path !== EFFECT_ENTRY;
+    // Every runtime module but the two entries stays off `effect`; every one but each entry stays off that entry.
+    const barredFromEffect = inRuntimeSource && path !== EFFECT_ENTRY && path !== UI_ENTRY;
+    const barredFromEffectEntry = inRuntimeSource && path !== EFFECT_ENTRY;
+    const barredFromUiEntry = inRuntimeSource && path !== UI_ENTRY;
     const effectEntryPath = resolve(pkg.root, EFFECT_ENTRY.replace(/\.ts$/u, ""));
+    const uiEntryPath = resolve(pkg.root, UI_ENTRY.replace(/\.ts$/u, ""));
     // The package's own subpaths that are not the runtime's: no source in src/ (the tools' entries in tools/src, and
     // `/po`, the `*.po` declarations).
     const runtimeRoot = `${resolve(pkg.root, "src")}/`;
@@ -130,8 +148,14 @@ export const importBoundaries: Rule = {
           });
         }
 
-        if (barredFromEffect && target.replace(/\.[cm]?[jt]sx?$/u, "") === effectEntryPath) {
+        const module = target.replace(/\.[cm]?[jt]sx?$/u, "");
+
+        if (barredFromEffectEntry && module === effectEntryPath) {
           context.report({ node: source, messageId: "effectEntry", data });
+        }
+
+        if (barredFromUiEntry && module === uiEntryPath) {
+          context.report({ node: source, messageId: "uiEntry", data });
         }
 
         if (shipped && !`${target}/`.startsWith(`${treeRoot}/`)) {
@@ -162,14 +186,28 @@ export const importBoundaries: Rule = {
 
       if (name === EFFECT && barredFromEffect) {
         context.report({ node: source, messageId: "effect", data });
+      } else if (EFFECT_UI.test(specifier) && inRuntimeSource && path !== UI_ENTRY) {
+        context.report({ node: source, messageId: "effectUi", data });
       }
 
-      if (specifier === EFFECT_SUBPATH && barredFromEffect) {
+      if (specifier === EFFECT_SUBPATH && barredFromEffectEntry) {
         context.report({ node: source, messageId: "effectEntry", data });
+      }
+
+      if (specifier === UI_SUBPATH && barredFromUiEntry) {
+        context.report({ node: source, messageId: "uiEntry", data });
       }
 
       if (specifier === EFFECT_SUBPATH && inToolsSource) {
         context.report({ node: source, messageId: "toolsEffectEntry", data });
+      }
+
+      if (EFFECT_UI.test(specifier) && inToolsSource) {
+        context.report({ node: source, messageId: "toolsEffectUi", data });
+      }
+
+      if (specifier === UI_SUBPATH && inToolsSource) {
+        context.report({ node: source, messageId: "toolsUiEntry", data });
       }
 
       if (isBuiltin(specifier)) {

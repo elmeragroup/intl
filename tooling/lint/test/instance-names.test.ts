@@ -56,6 +56,17 @@ createTester().run("instance-names", instanceNames, {
     },
   ],
   invalid: [
+    // `/ui`'s intlOf returns an IntlInstance, as createIntl does.
+    {
+      code: `import { intlOf } from "@elmeragroup/intl/ui";\nexport function view(config: Config) { const translator = intlOf(config); return translator; }`,
+      filename: "ui.ts",
+      errors: [
+        {
+          messageId: "rename",
+          data: { name: "translator", source: "intlOf()", role: "intl", suffix: "Intl" },
+        },
+      ],
+    },
     {
       code: `${effect}export const f = Effect.gen(function* () { const translator = yield* CurrentIntl; return translator; });`,
       filename: "translator.ts",

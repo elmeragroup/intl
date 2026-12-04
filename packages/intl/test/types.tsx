@@ -1,13 +1,24 @@
 // Type-check only (never executed; `pnpm type-check` covers test/): tsrs fails if a @ts-expect-error stops firing.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Component from "effect/ui/Component";
 
-import type { CreateIntlOptions, Descriptor, Formats, NegotiateLocaleOptions } from "@elmeragroup/intl/core";
+import type {
+  CreateIntlOptions,
+  Descriptor,
+  Formats,
+  IntlInstance,
+  NegotiateLocaleOptions,
+  Translate,
+} from "@elmeragroup/intl/core";
 import { createIntl, msg, negotiateLocale } from "@elmeragroup/intl/core";
 import { CurrentIntl } from "@elmeragroup/intl/effect";
 import type { RequestConfig } from "@elmeragroup/intl/next/server";
 import { createRequestConfig } from "@elmeragroup/intl/next/server";
 import { Plural, Select, Val } from "@elmeragroup/intl/react";
+import type { IntlConfigSchema, ReadonlyIntlInstance, ReadonlyTranslate } from "@elmeragroup/intl/ui";
+import { IntlKey, intlOf } from "@elmeragroup/intl/ui";
 
 import { english } from "./catalogs";
 
@@ -166,3 +177,46 @@ const _explicit: "en" | "nb" | undefined = negotiateLocale<"en" | "nb">(header, 
 });
 // @ts-expect-error the header may accept none, so the caller picks its default
 const _always: "en" | "nb" = negotiated;
+
+// effect/ui: a reader reads the provider's config, not a translator, and translates with intlOf, typed as `t` above.
+Component.define({
+  name: "Reader",
+  model: Schema.Null,
+  message: Schema.Never,
+  reads: { intl: IntlKey },
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  view: (h) => {
+    const { t } = intlOf(h.reads.intl);
+    // @ts-expect-error the shared value is a config: its translator is intlOf's, where it is used
+    void h.reads.intl.t;
+    // @ts-expect-error intlOf's t is typed from its literal: a plain {x} takes text
+    t("Total {n}", { n: 1000 });
+
+    return h.el("p", [t("Hello"), h.reads.intl.locale]);
+  },
+});
+// The schema's decoded side is the config, whose catalog is compiled.
+const _decoded: typeof IntlConfigSchema.Type = { locale: "en", timeZone: "UTC", catalog: english() };
+// @ts-expect-error a catalog is compiled: translations by source are not one
+const _byHand: typeof IntlConfigSchema.Type = { locale: "nb", timeZone: "UTC", catalog: { Hello: "Hei" } };
+// @ts-expect-error intlOf takes a config with its catalog, as the wire alone does not carry one
+intlOf({ locale: "en", timeZone: "UTC" });
+// intlOf's instance is shared and frozen, so its t and format are typed read-only, and still called as createIntl's are.
+const sharedIntl = intlOf({ locale: "en", catalog: english(), timeZone: "UTC" });
+const _hello: string = sharedIntl.t("Hello {name}", { name: "x" });
+const _status: string = sharedIntl.t.from(msg("Due {d, date, short}"), { d: new Date() });
+const _amount: string = sharedIntl.format.number(1000, "decimal");
+// @ts-expect-error intlOf's t is typed from its literal: a message needs its values
+sharedIntl.t("Hello {name}");
+// @ts-expect-error the frozen t's members are read-only: assigning throws at runtime
+sharedIntl.t.from = () => "";
+// @ts-expect-error the frozen format's formatters are read-only: assigning throws at runtime
+sharedIntl.format.number = () => "";
+// It stays an IntlInstance wherever one is taken, and `/core`'s own stays writable as it was.
+const _asCore: IntlInstance = sharedIntl;
+const _readonlyT: ReadonlyTranslate = intl.t;
+const _coreT: Translate = sharedIntl.t;
+const _readonlyIntl: ReadonlyIntlInstance = intl;
+intl.format.number = () => "";

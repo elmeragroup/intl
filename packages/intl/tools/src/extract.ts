@@ -14,6 +14,7 @@ import {
   AWAIT_TRANSPARENT,
   Bindings,
   isPackageSpecifier,
+  isUiDataImport,
   keyName,
   unwrap,
   VALUE_TRANSPARENT,
@@ -23,7 +24,7 @@ import { extractMsg, extractT, literalValue, propertyKey, stringValue } from "./
 import type { Scope, ScopeTree } from "./scopes.ts";
 import { analyzeScopes, resolveName } from "./scopes.ts";
 import type { SourcePosition } from "./source-position.ts";
-import { createSourceMapper, positionsIn } from "./source-position.ts";
+import { createSourceMapper, positionsIn, sourcePositionsIn } from "./source-position.ts";
 
 /** A message found in a source file. */
 export type ExtractedMessage = {
@@ -95,6 +96,8 @@ const INSTANCE_MEMBERS = {
   catalog: true,
   formats: true,
 } as const satisfies Record<Extract<keyof IntlInstance, string>, true>;
+// The failure of a namespace import of the package, whose members extraction cannot follow.
+const NAMESPACE_IMPORT = "`import * as` the intl package is not extractable; use named imports";
 // Components whose meaning is their JSX children: called as functions, their message is invisible.
 const JSX_ONLY = new Set(["T", "Val", "Plural", "Select"]);
 
@@ -139,9 +142,9 @@ export function extractMessages(
   }
 
   const { program } = parseSync(filename.replace(/\.[cm]?[jt]sx?$/u, ".js"), compiled.code);
-  // Type-only imports are erased by the compiler, so whether a file uses the package is read from the source.
+  // The compiler erases type-only imports, and value imports never used, so the imports are read from the source.
   const source = parseSync(filename, code);
-  const importsPackage = importsPackageIn(source.program);
+  const { importsPackage, importFailures } = importFactsOf(source.program);
   const toSource = createSourceMapper(compiled.map.mappings);
   // The compiled code's line starts, indexed on the first lookup only: a file with no failure and no sites asks none.
   let compiledPosition: ((offset: number) => SourcePosition) | undefined;
@@ -158,9 +161,16 @@ export function extractMessages(
   );
   extraction.run(program);
 
-  if (extraction.failures.length > 0) {
+  if (extraction.failures.length > 0 || importFailures.length > 0) {
+    // The source's line starts, indexed on its first failure only, as the compiled code's are.
+    let writtenPosition: ((offset: number) => SourcePosition) | undefined;
+    const written = importFailures.map(({ message, offset }) => {
+      writtenPosition ??= sourcePositionsIn(code);
+
+      return { _tag: "ExtractFailure" as const, message, position: writtenPosition(offset) };
+    });
     const seen = new Set<string>();
-    const failures = extraction.failures.flatMap(({ message, offset }) => {
+    const walked = extraction.failures.flatMap(({ message, offset }) => {
       const position = sourcePosition(offset);
       const id = `${position.line}:${position.column}:${message}`;
 
@@ -173,7 +183,7 @@ export function extractMessages(
       return [{ _tag: "ExtractFailure" as const, message, position }];
     });
 
-    return { _tag: "Failed", failures };
+    return { _tag: "Failed", failures: [...written, ...walked] };
   }
 
   const { messages, offsets } = extraction;
@@ -187,11 +197,43 @@ export function extractMessages(
   };
 }
 
-// Whether the source imports the package, by the specifier's value (an escape spells the same module).
-function importsPackageIn(program: Program): boolean {
-  return program.body.some(
-    (statement) => statement.type === "ImportDeclaration" && isPackageSpecifier(statement.source.value)
-  );
+// What the source as written says about its imports: whether it imports the package, by the specifier's value (an
+// escape spells the same module), and each value import of it that hides its uses: a namespace import of any subpath,
+// or a `/ui` data export under another name. These are judged here, used or not, since the compiler erases an import
+// that is never used and the walk over its output would not see it; a type-only import is erased and reaches no value.
+function importFactsOf(program: Program): ImportFacts {
+  let importsPackage = false;
+  const importFailures: Array<PendingFailure> = [];
+
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration") {
+      continue;
+    }
+
+    importsPackage ||= isPackageSpecifier(statement.source.value);
+
+    if (statement.importKind === "type" || !isPackageSpecifier(statement.source.value)) {
+      continue;
+    }
+
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportNamespaceSpecifier") {
+        importFailures.push({ message: NAMESPACE_IMPORT, offset: specifier.start });
+      } else if (specifier.type === "ImportSpecifier" && specifier.importKind !== "type") {
+        const imported =
+          specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
+
+        if (isUiDataImport(statement.source.value, imported) && specifier.local.name !== imported) {
+          importFailures.push({
+            message: `\`${specifier.local.name}\` is \`${imported}\` from the intl package under another name, which hides its uses; import it as \`${imported}\``,
+            offset: specifier.start,
+          });
+        }
+      }
+    }
+  }
+
+  return { importsPackage, importFailures };
 }
 
 type Use = { readonly parent: Node | undefined; readonly child: Node | undefined; readonly index: number };
@@ -199,6 +241,11 @@ type Use = { readonly parent: Node | undefined; readonly child: Node | undefined
 // imports are erased) and whether its JSX compiles to the classic runtime's calls.
 type SourceFacts = { readonly importsPackage: boolean; readonly classicJsx: boolean };
 type PendingFailure = { readonly message: string; readonly offset: number };
+// What importFactsOf reads from the source's imports: whether it imports the package, and each import of it that fails.
+type ImportFacts = {
+  readonly importsPackage: boolean;
+  readonly importFailures: ReadonlyArray<PendingFailure>;
+};
 
 // One file's walk. Names resolve through the scope tree; the walk itself only tracks where it is (current scope,
 // ancestors) and collects messages and failures.
@@ -254,14 +301,6 @@ class Extraction {
         statement,
         "re-exporting the intl package hides call sites from extraction; import it directly"
       );
-    }
-
-    if (statement.type === "ImportDeclaration" && isPackageSpecifier(statement.source.value)) {
-      for (const specifier of statement.specifiers) {
-        if (specifier.type === "ImportNamespaceSpecifier") {
-          this.fail(specifier, "`import * as` the intl package is not extractable; use named imports");
-        }
-      }
     }
   }
 
@@ -473,6 +512,12 @@ class Extraction {
       return;
     }
 
+    if (this.bindings.isUiData(node, this.scope)) {
+      this.checkUiData(name, node, parent);
+
+      return;
+    }
+
     const called =
       parent.type === "CallExpression" &&
       (parent.callee === node || (this.isJsxCall(parent) && parent.arguments[0] === node));
@@ -528,6 +573,40 @@ class Extraction {
 
     if (kind === "intl" && this.importsPackage) {
       this.checkInstance(node, () => name);
+    }
+  }
+
+  // `/ui`'s data exports (`IntlKey`, `IntlConfigSchema`, `IntlProvider`) are decided here alone, never by the package
+  // bindings' exemptions (`called`, `.from`): each is imported under its own name (checked at the import), so a reader
+  // sees which it is, and passed as it is, seen through parentheses and `await`: called (`IntlProvider(h, { … })`), a call's argument
+  // (`.shared(IntlKey, config)`) or an object property's value (`reads: { intl: IntlKey }`). A member read
+  // (`IntlProvider.definition`, `IntlConfigSchema.from`) may reach what extraction cannot see, and an alias, a spread, an
+  // assignment or an export (named or default) hands the binding where its uses go unchecked.
+  private checkUiData(name: string, node: Node, parent: Node): void {
+    if (parent.type === "VariableDeclarator" && parent.init === node) {
+      this.fail(
+        node,
+        `aliasing \`${name}\` from the intl package hides its call sites; use the import directly`
+      );
+
+      return;
+    }
+
+    const { parent: use, child, index } = this.useOf(AWAIT_TRANSPARENT);
+    // An object literal's property, not a destructuring target's (`({ intl: IntlKey } = reads)`), which Oxc also
+    // represents as a `Property`.
+    const passed =
+      (use?.type === "CallExpression" &&
+        (use.callee === child || use.arguments.some((argument) => argument === child))) ||
+      (use?.type === "Property" &&
+        use.value === child &&
+        this.ancestors[index - 1]?.type === "ObjectExpression");
+
+    if (!passed) {
+      this.fail(
+        node,
+        `\`${name}\` is read, stored or exported; only call it, pass it to a call or give it as a property's value, as it is`
+      );
     }
   }
 
@@ -916,7 +995,7 @@ class Extraction {
       const receiver = this.code.slice(callee.object.start, callee.object.end);
       this.fail(
         node,
-        `cannot trace \`${receiver}\` to useIntl(), getIntl(), createIntl() or \`yield* CurrentIntl\` in this file, so \`.t(…)\` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with \`.t.from\``
+        `cannot trace \`${receiver}\` to useIntl(), getIntl(), createIntl(), intlOf() or \`yield* CurrentIntl\` in this file, so \`.t(…)\` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with \`.t.from\``
       );
 
       return;
@@ -968,7 +1047,7 @@ class Extraction {
 // imports the package would lose its intl checks, so that file is pointed at the README's adapter and split remedies.
 function untracedT(appImport: string | undefined, importsPackage: boolean): string {
   const from = appImport === undefined ? "" : `; it comes from \`${appImport}\``;
-  const base = `cannot trace \`t\` to useT() or getT(), or to the \`.t\` of an IntlInstance from useIntl(), getIntl(), createIntl() or \`yield* CurrentIntl\`, in this file${from}, so \`t(…)\` is not extracted; bind it here (\`const t = useT()\`, \`const t = await getT()\`, or an instance's \`const { t } = await getIntl()\`), or translate \`msg()\` descriptors with \`t.from(descriptor)\` / \`.t.from\``;
+  const base = `cannot trace \`t\` to useT() or getT(), or to the \`.t\` of an IntlInstance from useIntl(), getIntl(), createIntl(), intlOf() or \`yield* CurrentIntl\`, in this file${from}, so \`t(…)\` is not extracted; bind it here (\`const t = useT()\`, \`const t = await getT()\`, or an instance's \`const { t } = await getIntl()\`), or translate \`msg()\` descriptors with \`t.from(descriptor)\` / \`.t.from\``;
 
   if (!importsPackage) {
     return `${base}. If this \`t\` is another library's translator (an app module wrapping it while the app migrates), rename it in this file, or, if this file's only i18n is this legacy translator, list this file in \`exclude\` and turn \`elmera-intl/extractable\` off for it (see the README's migration section)`;

@@ -11,8 +11,10 @@ behavior.
 - `packages/intl` is the one published package, in two source trees built apart. Public.
   - `src` is the runtime: `<T>`, `useT`, `msg()`, `useFormat()` and the parser-free formatter that reads
     compiled catalogs, with one subpath per host (`/core`, `/react`, `/server`, `/next`, `/next/server`,
-    `/start`) and `/effect`, the `CurrentIntl` service for Effect programs (its optional peer `effect` reaches
-    no other subpath). Built to `dist` for any ES2022 engine.
+    `/start`), `/effect`, the `CurrentIntl` service for Effect programs, and `/ui`, the package on Effect's UI
+    framework `effect/ui` (`IntlProvider`, `IntlKey`, `IntlConfigSchema`, `intlOf`; experimental while `effect/ui` is
+    unstable). Their optional peer `effect` reaches no other subpath, and only `/ui` imports `effect/ui`. Built to
+    `dist` for any ES2022 engine.
   - `tools/src` is everything that runs at build time: the deny-by-default extractor, the `elmera-intl`
     CLI (`extract`, `check`, `todo` and `apply`, whose shared catalog preflight is `catalog-preflight.ts`, `init --agent`, which writes the agent block into a project's `AGENTS.md`, and `explain`), PO catalogs and their compiler and loaders, the Vite and Next build plugins, the
     `elmera-intl/extractable` lint rule and the Vitest catalog check (`/vite`, `/next/plugin`, `/compile`,
