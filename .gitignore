@@ -4,6 +4,8 @@ node_modules/
 .pnpm-store/
 .turbo/
 dist/
+# The effect/ui example's development client build.
+dist-dev/
 .artifacts/
 coverage/
 .cache/

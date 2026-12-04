@@ -185,6 +185,7 @@
   },
   "ignorePatterns": [
     "**/dist/**",
+    "**/dist-dev/**",
     "**/coverage/**",
     "**/.turbo/**",
     "**/.next/**",

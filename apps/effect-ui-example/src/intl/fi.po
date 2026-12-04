@@ -1,0 +1,30 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: fi\n"
+"X-Elmera-Serializer: 1\n"
+
+#: src/app.ts
+msgid "Add a reminder"
+msgstr "Lisää muistutus"
+
+#: src/app.ts
+msgid "Customer portal"
+msgstr "Asiakasportaali"
+
+#: src/app.ts
+msgid "Hello {name}, welcome back."
+msgstr "Hei {name}, tervetuloa takaisin."
+
+#: src/app.ts
+msgid "Language"
+msgstr "Kieli"
+
+#: src/app.ts
+msgid "Your February invoice of {total, number, price} is due {due, date, short}."
+msgstr "Helmikuun laskusi {total, number, price} erääntyy {due, date, short}."
+
+#: src/app.ts
+msgid "{count, plural, =0 {No reminders} one {# reminder} other {# reminders}}"
+msgstr "{count, plural, =0 {Ei muistutuksia} one {# muistutus} other {# muistutusta}}"

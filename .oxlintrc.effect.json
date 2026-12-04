@@ -19,6 +19,7 @@
   // The main pass's ignores, held equal by the manifest test.
   "ignorePatterns": [
     "**/dist/**",
+    "**/dist-dev/**",
     "**/coverage/**",
     "**/.turbo/**",
     "**/.next/**",

@@ -10,6 +10,7 @@
   "ignore": [
     "@elmeragroup/intl-e2e",
     "@elmeragroup/effect-example",
+    "@elmeragroup/effect-ui-example",
     "@elmeragroup/next-example",
     "@elmeragroup/start-example"
   ],
