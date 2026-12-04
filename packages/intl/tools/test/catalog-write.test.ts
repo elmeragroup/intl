@@ -93,8 +93,8 @@ describe("writeCatalogFile on a failure up to its rename", () => {
       step: "the write",
       ops: {
         ...NODE_CATALOG_WRITE_OPS,
-        write: (fd, text) => {
-          NODE_CATALOG_WRITE_OPS.write(fd, text.slice(0, text.length / 2));
+        write: (fd, bytes) => {
+          NODE_CATALOG_WRITE_OPS.write(fd, bytes.subarray(0, bytes.length / 2));
           throw failing("the write");
         },
       },

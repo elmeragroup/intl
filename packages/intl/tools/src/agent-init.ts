@@ -4,7 +4,7 @@
 import * as Effect from "effect/Effect";
 import { join } from "node:path";
 
-import { CatalogFiles, sameBytes } from "./catalog-files";
+import { CatalogFiles } from "./catalog-files";
 import { dieOnUnclassifiedIo, refuseCommand } from "./command-run";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
@@ -155,13 +155,12 @@ type InitReport =
 // The file's text as it is now: undefined when it does not exist (as the file system says: a dangling link is no file
 // yet, and the write creates its target), or `NotUtf8` when its bytes are not UTF-8, which no plan may rewrite.
 const readAgentsFile = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
-  const content = yield* (yield* CatalogFiles).read(path);
+  const bytes = yield* (yield* CatalogFiles).read(path);
 
-  if (content === undefined) {
+  if (bytes === undefined) {
     return { _tag: "Absent" } as const;
   }
 
-  const { bytes } = content;
   const text = decodeUtf8(bytes);
 
   return text === undefined ? ({ _tag: "NotUtf8" } as const) : ({ _tag: "Text", text, bytes } as const);
@@ -215,7 +214,7 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
   const outcome = yield* files.write({
     path,
     text: plan.text,
-    guard: { _tag: "IfHolds", holds: (current) => sameBytes(current, snapshot) },
+    guard: { _tag: "IfHolds", bytes: snapshot },
     others: [],
   });
 

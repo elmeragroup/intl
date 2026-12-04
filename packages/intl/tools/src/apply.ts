@@ -15,7 +15,7 @@ import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { JudgeAt } from "./catalog-check";
 import { IGNORE_SAME, judgeTranslation, sourceKindConflicts, sourceSlots } from "./catalog-check";
-import { CatalogFiles, sameBytes } from "./catalog-files";
+import { CatalogFiles } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalog } from "./catalog-preflight";
 import { otherCatalogs, sharedAtWrite } from "./catalog-sync";
@@ -446,11 +446,11 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
 
   const files = yield* CatalogFiles;
   // The bytes the preflight read: a save since, even of bytes that decode to the same text, is never written over.
-  const read = catalog.content.bytes;
+  const read = catalog.bytes;
   const outcome = yield* files.write({
     path: catalog.path,
     text: judged.text,
-    guard: { _tag: "IfHolds", holds: (current) => sameBytes(current, read) },
+    guard: { _tag: "IfHolds", bytes: read },
     others: otherCatalogs(config, catalog),
   });
 

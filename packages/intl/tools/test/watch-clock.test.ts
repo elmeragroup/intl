@@ -342,9 +342,10 @@ describe("extract --watch on the test clock", () => {
     })
   );
 
-  // A translator's editor saves the catalog back to its text from before the sync, right after the sync wrote it and
-  // before the sync takes its record. The write guard accepts that text (the path's own snapshot); the record does not:
-  // compared with what the sync wrote, it is a change, so the message the sync added comes back. Native events the test
+  // A translator's editor saves the catalog back to its bytes from before the sync, right after the sync wrote it and
+  // before the sync takes its record. The write guard would accept those bytes (what the path was read as); the record
+  // does not: compared with the bytes the sync wrote to the path, it is a change, so the message the sync added comes
+  // back. Native events the test
   // delivers: the restored catalog keeps its size, so a poll would see it only by its timestamp.
   it.effect("syncs a catalog saved back to its earlier text right after the sync wrote it", ({ project }) =>
     Effect.gen(function* () {
@@ -447,7 +448,7 @@ describe("extract --watch on the test clock", () => {
   );
 
   // A catalog saved right after the sync wrote it, before the sync takes its record (a tap on the storage's write):
-  // the record is the text the sync wrote, not what the file holds when it is read back, so the save is a change, and
+  // the record holds the bytes the sync wrote, not what the file holds when the record is taken, so the save is a change, and
   // its problem is reported: the malformed catalog, CatalogUnreadable for messages/nb.po.
   it.effect("syncs a catalog saved right after the sync wrote it", ({ project }) =>
     Effect.gen(function* () {
