@@ -26,6 +26,35 @@ const UI_SERVER = {
   timeout: 120_000,
 };
 
+// The Next.js fixture's server: `next start` over the build, or `next dev` in the dev pass.
+const NEXT_SERVER = {
+  command:
+    FIXTURE_SERVER === "dev"
+      ? "../../node_modules/.bin/next dev -p 3020"
+      : "../../node_modules/.bin/next start -p 3020",
+  cwd: "fixtures/next",
+  url: `${NEXT_URL}/parser-only`,
+  // `next dev`'s output goes to the run's log, for a repeat of #164's timed-out route handler request. Next writes
+  // a matched request's line when the response closes, a client's disconnect included: its status does not mean a
+  // response went out, and a server stopped first leaves no line, whatever stage the request reached. Its time
+  // starts after the route's first compile, which shows only as a separate `Compiling <route> ...` once compiling
+  // passes 3 s; overlapping compiles share that message, naming the batch's first route, not always this one.
+  // `application-code` starts when Next's route wrapper is entered, before the route module loads.
+  stdout: "pipe",
+  reuseExistingServer: false,
+  timeout: 120_000,
+};
+
+// The TanStack Start fixture's server: Nitro's output over the build, or `vite dev` in the dev pass.
+const START_SERVER = {
+  command: FIXTURE_SERVER === "dev" ? "../../node_modules/.bin/vite dev" : "node .output/server/index.mjs",
+  cwd: "fixtures/start",
+  url: `${START_URL}/three`,
+  env: { PORT: "3021" },
+  reuseExistingServer: false,
+  timeout: 120_000,
+};
+
 // Serves the production builds scripts/e2e.ts made for the pass, or the fixtures' dev servers in the dev pass. No
 // retries: a flake is fixed or deleted.
 export default defineConfig({
@@ -40,34 +69,6 @@ export default defineConfig({
   expect: { timeout: 0 },
   webServer:
     UI_FIXTURE_DIR === undefined
-      ? [
-          {
-            command:
-              FIXTURE_SERVER === "dev"
-                ? "../../node_modules/.bin/next dev -p 3020"
-                : "../../node_modules/.bin/next start -p 3020",
-            cwd: "fixtures/next",
-            url: `${NEXT_URL}/parser-only`,
-            // `next dev`'s output goes to the run's log, for a repeat of #164's timed-out route handler request. Next writes
-            // a matched request's line when the response closes, a client's disconnect included: its status does not mean a
-            // response went out, and a server stopped first leaves no line, whatever stage the request reached. Its time
-            // starts after the route's first compile, which shows only as a separate `Compiling <route> ...` once compiling
-            // passes 3 s; overlapping compiles share that message, naming the batch's first route, not always this one.
-            // `application-code` starts when Next's route wrapper is entered, before the route module loads.
-            stdout: "pipe",
-            reuseExistingServer: false,
-            timeout: 120_000,
-          },
-          {
-            command:
-              FIXTURE_SERVER === "dev" ? "../../node_modules/.bin/vite dev" : "node .output/server/index.mjs",
-            cwd: "fixtures/start",
-            url: `${START_URL}/three`,
-            env: { PORT: "3021" },
-            reuseExistingServer: false,
-            timeout: 120_000,
-          },
-          ...(FIXTURE_SERVER === "dev" ? [] : [UI_SERVER]),
-        ]
+      ? [NEXT_SERVER, START_SERVER, ...(FIXTURE_SERVER === "dev" ? [] : [UI_SERVER])]
       : [UI_SERVER],
 });

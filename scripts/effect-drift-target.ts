@@ -1,8 +1,8 @@
 /**
  * Which `effect` the drift job (`scripts/effect-drift.ts`) tests: the newest release the published package's peer
  * range allows that an app installing under the workspace's `minimumReleaseAge` would get, with its two companions
- * (`@effect/platform-node-shared`, `@effect/vitest`) released at the same version and as old. Pure: the registry's
- * metadata, the clock and the settings come in as arguments.
+ * (`@effect/platform-node-shared`, `@effect/vitest`) released at the same version and as old. It does no I/O of its
+ * own: the registry's documents come from the fetch it is given, and the clock and the settings as arguments.
  *
  * The rule, in order:
  *
@@ -17,11 +17,15 @@
  *   selection, naming it: its age cannot be told, and leaving it out could report an older target as current.
  * - A target newer than the pin needs both companions published at that version, dated, and as old as the age
  *   requires; otherwise the selection fails naming which one, rather than falling back to an older effect the job would
- *   then report as current.
- * - A failure after the target is known (`TargetBlocked`) carries it and the pin, so the job's report names both.
+ *   then report as current. The companions' documents are fetched only then: the baseline installs the pins the
+ *   workspace already holds, so a companion the registry cannot serve does not block it.
+ * - The target and the pin go to the caller's `record` as soon as effect's own document gives them, before anything
+ *   can block the target (`TargetBlocked`), so the job's report names both however the selection ends.
  */
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import type { Result } from "./catalog-swap.ts";
 
 /** The companions released with `effect`, which move with it. */
 export const COMPANIONS = ["@effect/platform-node-shared", "@effect/vitest"] as const;
@@ -108,14 +112,11 @@ export class CompanionMissing extends Error {
   readonly companion: Companion;
   /** The target version it lacks. */
   readonly version: string;
-  /** The catalog's pin. */
-  readonly pin: string;
 
-  constructor(companion: Companion, version: string, pin: string) {
+  constructor(companion: Companion, version: string) {
     super(`effect ${version} is the newest the range allows, but ${companion} has no ${version} release`);
     this.companion = companion;
     this.version = version;
-    this.pin = pin;
   }
 }
 
@@ -127,18 +128,15 @@ export class CompanionTooYoung extends Error {
   readonly companion: Companion;
   /** The target version. */
   readonly version: string;
-  /** The catalog's pin. */
-  readonly pin: string;
   /** When the companion's release was published. */
   readonly publishedAt: string;
 
-  constructor(companion: Companion, version: string, pin: string, publishedAt: string) {
+  constructor(companion: Companion, version: string, publishedAt: string) {
     super(
       `effect ${version} is the newest the range allows, but ${companion}@${version}, published ${publishedAt}, has not cleared minimumReleaseAge`
     );
     this.companion = companion;
     this.version = version;
-    this.pin = pin;
     this.publishedAt = publishedAt;
   }
 }
@@ -153,30 +151,22 @@ export class UndatedRelease extends Error {
   readonly releases: ReadonlyArray<string>;
   /** The target the dated releases give. */
   readonly version: string;
-  /** The catalog's pin. */
-  readonly pin: string;
 
-  constructor(name: string, releases: ReadonlyArray<string>, version: string, pin: string) {
+  constructor(name: string, releases: ReadonlyArray<string>, version: string) {
     super(
       `${name} ${releases.join(", ")}: no readable publish time, so its release age cannot be told against the target ${version}`
     );
     this.name = name;
     this.releases = releases;
     this.version = version;
-    this.pin = pin;
   }
 }
 
-/** A failure once the target is known: it and the pin, which the report names, and why it cannot be tested. */
+/** A failure once the target is known (and recorded with the pin): why it cannot be tested. */
 export type TargetBlocked = CompanionMissing | CompanionTooYoung | UndatedRelease;
 
 /** Why no target could be selected. */
 export type TargetError = UnsupportedPeerRange | PinOutsideRange | TargetBlocked;
-
-/** A success or an expected failure. */
-type Result<T, E extends Error> =
-  | { readonly _tag: "ok"; readonly value: T }
-  | { readonly _tag: "err"; readonly error: E };
 
 /** The selected target. */
 export type Target = {
@@ -187,6 +177,9 @@ export type Target = {
   /** Newer releases in range that have not cleared the release age yet, oldest first. */
   readonly tooYoung: ReadonlyArray<string>;
 };
+
+/** The target and the pin a report names. */
+export type TargetIdentity = Pick<Target, "version" | "pin">;
 
 const EXACT_RELEASE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 
@@ -305,34 +298,29 @@ function inRange(version: Release, range: PeerRange): boolean {
   return compareReleases(version, range.floor) >= 0 && compareReleases(version, range.ceiling) < 0;
 }
 
-/** What effect's own selection reads: everything but the companions. */
-export type EffectInput = {
+/** What the selection reads besides the registry. */
+export type SelectionInput = {
   /** The published package's `peerDependencies.effect`. */
   readonly range: string;
   /** The default catalog's `effect`. */
   readonly pin: string;
-  /** `effect`'s packument. */
-  readonly effect: Packument;
   /** The workspace's `minimumReleaseAge`, in minutes. */
   readonly minimumReleaseAgeMinutes: number;
   /** The time the selection is made at. */
   readonly now: Date;
 };
 
-/** Everything the selection reads. */
-export type TargetInput = EffectInput & {
-  /** Each companion's packument. */
-  readonly companions: Readonly<Record<Companion, Packument>>;
-};
+/** The registry's full packument for a package (`GET <registry>/<name>`): the response body, or why there is none. */
+export type FetchDocument<E extends Error> = (name: string) => Promise<Result<string, E>>;
 
-/** The target effect's own metadata gives, before the companions are read: what the report names from here on. */
-export type Candidate = Target & {
+/** The target effect's own metadata gives, before the companions are read. */
+type Candidate = Target & {
   /** Published releases in range above the target whose time is missing or no date, oldest first. */
   readonly undated: ReadonlyArray<string>;
 };
 
 /** Whether a package published a version at least the release age before `now`. */
-function aged(packument: Packument, version: string, input: EffectInput): boolean {
+function aged(packument: Packument, version: string, input: SelectionInput): boolean {
   const at = packument.published.get(version);
 
   return at !== undefined && at <= input.now.getTime() - input.minimumReleaseAgeMinutes * 60_000;
@@ -341,12 +329,10 @@ function aged(packument: Packument, version: string, input: EffectInput): boolea
 /**
  * The first half of the selection, from effect's own metadata: the newest aged release in range above the pin, or the
  * pin, with the newer releases too young or undated to count.
- *
- * @param input - The range, the pin, effect's packument, the release age and the time.
- * @returns The candidate, or why the range or the pin cannot be read.
  */
-export function selectCandidate(
-  input: EffectInput
+function selectCandidate(
+  input: SelectionInput,
+  effect: Packument
 ): Result<Candidate, UnsupportedPeerRange | PinOutsideRange> {
   const range = parsePeerRange(input.range);
 
@@ -371,8 +357,8 @@ export function selectCandidate(
           : [];
       })
       .toSorted(compareReleases);
-  const newer = above(input.effect.published.keys());
-  const target = newer.findLast((version) => aged(input.effect, version.text, input)) ?? pin;
+  const newer = above(effect.published.keys());
+  const target = newer.findLast((version) => aged(effect, version.text, input)) ?? pin;
   const beyond = (versions: ReadonlyArray<Release>) =>
     versions.filter((version) => compareReleases(version, target) > 0).map((version) => version.text);
 
@@ -382,63 +368,83 @@ export function selectCandidate(
       version: target.text,
       pin: pin.text,
       tooYoung: beyond(newer),
-      undated: beyond(above(input.effect.undated)),
+      undated: beyond(above(effect.undated)),
     },
   };
 }
 
-/**
- * The second half: the candidate is testable when no undated effect release could replace it and, when it is newer
- * than the pin, both companions published it, dated and aged.
- *
- * @param candidate - `selectCandidate`'s result.
- * @param companions - Each companion's packument.
- * @param input - The release age and the time.
- * @returns The target, or what blocks it (each error names the candidate and the pin).
- */
-export function checkCandidate(
-  candidate: Candidate,
-  companions: Readonly<Record<Companion, Packument>>,
-  input: EffectInput
-): Result<Target, TargetBlocked> {
-  const { version, pin, tooYoung, undated } = candidate;
+/** A package's packument, fetched and parsed. */
+async function fetchPackument<E extends Error>(
+  name: string,
+  fetchDocument: FetchDocument<E>
+): Promise<Result<Packument, E | UnreadablePackument>> {
+  const document = await fetchDocument(name);
 
-  if (undated.length > 0) {
-    return { _tag: "err", error: new UndatedRelease("effect", undated, version, pin) };
+  return document._tag === "err" ? document : parsePackument(name, document.value);
+}
+
+/**
+ * Selects the `effect` version the drift job tests (see the module's comment for the rule). The candidate comes from
+ * effect's own document and goes to `record` at once; it is testable when no undated effect release could replace it
+ * and, when it is newer than the pin, both companions published it, dated and aged. Only then are the companions'
+ * documents fetched.
+ *
+ * @param input - The range, the pin, the release age and the time.
+ * @param fetchDocument - The registry's full packument for a package.
+ * @param record - Gets the target and the pin as soon as they are known.
+ * @returns The target, or why none can be tested (a fetch's own failure included).
+ */
+export async function selectTarget<E extends Error>(
+  input: SelectionInput,
+  fetchDocument: FetchDocument<E>,
+  record: (candidate: TargetIdentity) => void
+): Promise<Result<Target, TargetError | UnreadablePackument | E>> {
+  const effect = await fetchPackument("effect", fetchDocument);
+
+  if (effect._tag === "err") {
+    return effect;
   }
 
-  if (version !== pin) {
-    for (const companion of COMPANIONS) {
-      const packument = companions[companion];
-      const at = packument.published.get(version);
+  const candidate = selectCandidate(input, effect.value);
 
-      if (packument.undated.has(version)) {
-        return { _tag: "err", error: new UndatedRelease(companion, [version], version, pin) };
-      }
-      if (at === undefined) {
-        return { _tag: "err", error: new CompanionMissing(companion, version, pin) };
-      }
-      if (!aged(packument, version, input)) {
-        return {
-          _tag: "err",
-          error: new CompanionTooYoung(companion, version, pin, new Date(at).toISOString()),
-        };
-      }
+  if (candidate._tag === "err") {
+    return candidate;
+  }
+
+  const { version, pin, tooYoung, undated } = candidate.value;
+  record({ version, pin });
+
+  if (undated.length > 0) {
+    return { _tag: "err", error: new UndatedRelease("effect", undated, version) };
+  }
+  if (version === pin) {
+    return { _tag: "ok", value: { version, pin, tooYoung } };
+  }
+
+  const companions = await Promise.all(
+    COMPANIONS.map(async (companion) => ({
+      companion,
+      packument: await fetchPackument(companion, fetchDocument),
+    }))
+  );
+
+  for (const { companion, packument } of companions) {
+    if (packument._tag === "err") {
+      return packument;
+    }
+
+    const at = packument.value.published.get(version);
+
+    if (packument.value.undated.has(version)) {
+      return { _tag: "err", error: new UndatedRelease(companion, [version], version) };
+    }
+    if (at === undefined) {
+      return { _tag: "err", error: new CompanionMissing(companion, version) };
+    }
+    if (!aged(packument.value, version, input)) {
+      return { _tag: "err", error: new CompanionTooYoung(companion, version, new Date(at).toISOString()) };
     }
   }
 
   return { _tag: "ok", value: { version, pin, tooYoung } };
-}
-
-/**
- * Selects the `effect` version the drift job tests (see the module's comment for the rule): `selectCandidate`, then
- * `checkCandidate`.
- *
- * @param input - The range, the pin, the packuments, the release age and the time.
- * @returns The target, or why none can be tested.
- */
-export function selectTarget(input: TargetInput): Result<Target, TargetError> {
-  const candidate = selectCandidate(input);
-
-  return candidate._tag === "err" ? candidate : checkCandidate(candidate.value, input.companions, input);
 }

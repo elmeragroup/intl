@@ -154,6 +154,9 @@ type TimeoutState = {
 /** The bound on reading the process table, which takes milliseconds. */
 const SCAN_TIMEOUT_MS = 5000;
 
+/** How long a killed command's run waits for its `close` before settling without it: a SIGKILLed tree ends at once. */
+const KILL_GRACE_MS = 1000;
+
 /**
  * Every process descended from `pid`, by a snapshot of the process table (`ps`, bounded), children before their own
  * children; or why the table could not be read (no `ps`, a failure, or its bound).
@@ -237,7 +240,8 @@ function killBoundedAndExit(signal: NodeJS.Signals): void {
 /**
  * Runs a command in the workspace root. A bounded command (`timeoutMs` given) leads a process group of its own; past
  * its bound it is killed with every process it started (`killTree`), and the run fails with `CommandTimedOut`, so a
- * hang leaves no install worker writing, no server holding a port, and no process outliving its step.
+ * hang leaves no install worker writing and no server holding a port, and the run settles within a second of its bound
+ * (a process that left the tree before the kill's scan may outlive it; see the timer below).
  *
  * @param command - The executable.
  * @param args - Its arguments.
@@ -283,23 +287,33 @@ export async function run(
 
   // Set by the timer: read after the child ends, so an object the callback writes, not a local the compiler narrows.
   const bound: TimeoutState = { passed: false };
-  const timer =
-    timeoutMs === undefined
-      ? undefined
-      : setTimeout(() => {
-          bound.passed = true;
-
-          if (child.pid !== undefined) {
-            bound.scanFailure = killTree(child.pid);
-          }
-        }, timeoutMs);
-  // `close` waits for the captured stdout to end as well as the exit, so a capture returns all of it.
+  let timer: NodeJS.Timeout | undefined;
+  let grace: NodeJS.Timeout | undefined;
+  // `close` waits for the captured stdout to end as well as the exit, so a capture returns all of it. Past the bound it
+  // is not waited for: every process holding the pipe keeps it from ending, and one that left the tree before the scan
+  // (detached, and reparented when its launcher exited) is not killed by it. So the timer closes this end of the pipe
+  // and settles the run after a short grace whatever `close` does, so no run outlives its bound by more than that. Such
+  // a descendant may still be alive then; the workflow step's bound and the runner's teardown end it.
   const exit = await new Promise<{ readonly code: number | null; readonly cause?: Error }>((settle) => {
     child.once("error", (cause) => settle({ code: null, cause }));
     child.once("close", (code) => settle({ code }));
+
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        bound.passed = true;
+
+        if (child.pid !== undefined) {
+          bound.scanFailure = killTree(child.pid);
+        }
+
+        child.stdout?.destroy();
+        grace = setTimeout(() => settle({ code: null }), KILL_GRACE_MS);
+      }, timeoutMs);
+    }
   });
 
   clearTimeout(timer);
+  clearTimeout(grace);
 
   if (child.pid !== undefined) {
     bounded.delete(child.pid);
@@ -541,14 +555,6 @@ function takesSwap(directory: string, spec: string | undefined): boolean {
   return spec !== undefined && !(directory === ROOT && spec === `catalog:${RELEASE_CATALOG}`);
 }
 
-/** What each swap resolved to across the workspace. */
-type Resolution = {
-  /** One `name version: package, package` line per swap. */
-  readonly resolved: ReadonlyArray<string>;
-  /** Each package that resolved another version, and each swap no package takes; empty when every one resolved. */
-  readonly misses: ReadonlyArray<string>;
-};
-
 /**
  * Each swap against every workspace package that takes its entry. It reads each package's direct copy
  * (`<package>/node_modules/<name>`) only: a second copy nested deeper in the tree, one a dependency brought in on another
@@ -557,13 +563,14 @@ type Resolution = {
  * @param swaps - The swaps installed.
  * @param directories - The workspace's package directories (`workspaceDirectories`).
  * @param noun - How a miss names the swapped version (`floor`: "resolved 4.1.0, not the floor 4.2.0").
- * @returns The resolved lines and every miss, or `UnexpectedFile` for a workspace manifest that cannot be read.
+ * @returns One `name version: package, package` line per swap; `SwapNotResolved` with each package that resolved
+ *   another version and each swap no package takes; or `UnexpectedFile` for a workspace manifest that cannot be read.
  */
 function checkResolved(
   swaps: ReadonlyArray<Swap>,
   directories: ReadonlyArray<string>,
   noun: string
-): Result<Resolution, UnexpectedFile> {
+): Result<ReadonlyArray<string>, UnexpectedFile | SwapNotResolved> {
   // A workspace package's own manifest that cannot be read would drop its swaps from the check, so it fails the run.
   const takers: Array<{ readonly directory: string; readonly specs: ReadonlyMap<string, string> }> = [];
 
@@ -608,7 +615,7 @@ function checkResolved(
     );
   }
 
-  return ok({ resolved, misses });
+  return misses.length > 0 ? err(new SwapNotResolved(misses)) : ok(resolved);
 }
 
 /** A swap plan and how to install and report it. */
@@ -661,13 +668,5 @@ export async function installSwaps(
     return directories;
   }
 
-  const resolution = checkResolved(plan.swaps, directories.value, plan.noun);
-
-  if (resolution._tag === "err") {
-    return resolution;
-  }
-
-  return resolution.value.misses.length > 0
-    ? err(new SwapNotResolved(resolution.value.misses))
-    : ok(resolution.value.resolved);
+  return checkResolved(plan.swaps, directories.value, plan.noun);
 }

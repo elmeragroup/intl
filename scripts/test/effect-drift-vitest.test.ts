@@ -1,7 +1,9 @@
-// Unit under test: checkVitestReport, the drift job's reading of the consumer emit step's Vitest report, with its
-// selection (`^a consumer's `) and its /ui requirement (UI_EMIT_TEST). Oracle: the test names as Vitest 5.0.5 reports
-// them, written out literally: today's /ui test title in packages/intl/test/public-surface.test.ts, and the titles #173's
-// `it.each(CONSUMERS)("a consumer's inferred wrappers around %s (conditions %j) …")` renders, `%j` of `[]` being `[]`.
+// Unit under test: checkVitestReport, the drift job's reading of a Vitest step's report: the consumer emit step's, with
+// its selection (`^a consumer's `) and its /ui requirement (UI_EMIT_TEST), and the source step's, every test of two
+// files. Oracle: the test names as Vitest 5.0.5 reports them, written out literally: today's /ui test title in
+// packages/intl/test/public-surface.test.ts, and the titles #173's
+// `it.each(CONSUMERS)("a consumer's inferred wrappers around %s (conditions %j) …")` renders, `%j` of `[]` being `[]`;
+// and the count of tests a report lists as passed.
 import { describe, expect, it } from "vitest";
 
 import type { VitestReport } from "../effect-drift-vitest.ts";
@@ -108,5 +110,25 @@ describe("checkVitestReport with the consumer emit step's selection", () => {
         "a consumer's inferred wrappers around ./ui-x (conditions []) emit their types through public subpaths"
       )
     ).toBe(false);
+  });
+});
+
+describe("checkVitestReport with the source step's selection", () => {
+  it("counts each passed test, though two files share a test's name", () => {
+    // test/effect.test.ts and test/ui.test.ts as the source step runs them, each with one test of this name: two tests
+    // ran and passed, so the count is two, not the one name they share.
+    const shared = "uses the configured time zone";
+    const verdict = checkVitestReport(
+      ["test/effect.test.ts", "test/ui.test.ts"],
+      { required: [] },
+      {
+        testResults: ["test/effect.test.ts", "test/ui.test.ts"].map((file) => ({
+          name: `/repo/packages/intl/${file}`,
+          assertionResults: [{ fullName: shared, title: shared, status: "passed" }],
+        })),
+      }
+    );
+
+    expect(verdict).toEqual({ passed: 2, problems: [] });
   });
 });

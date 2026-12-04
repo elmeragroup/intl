@@ -43,7 +43,8 @@
  * failed: the job passes only when every step ran and passed. The summary goes to stdout and, in Actions, to the job
  * summary. The outputs file gets each value as soon as it is known, so a run cancelled mid-step still names it:
  * `target` and `pin` once selected (also when a companion or an undated release blocks the target), `active-step` as
- * each step starts, `failing-step` at the first failure, and at the end the first step that failed or did not run.
+ * each step starts, `failing-step` at the first failure, and at the end the first step that failed or did not run. A
+ * step is named there by its id in `STEPS`, which the workflow's report maps back to the name from a list of its own.
  */
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -51,7 +52,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
-import type { CatalogSwapError, Result, RunError, Swap } from "./catalog-swap.ts";
+import type { CatalogsJson, CatalogSwapError, Result, RunError } from "./catalog-swap.ts";
 import {
   cleanCheckout,
   DEFAULT_CATALOG,
@@ -65,8 +66,8 @@ import {
   run,
   UnexpectedFile,
 } from "./catalog-swap.ts";
-import type { Packument, Target, TargetError, UnreadablePackument } from "./effect-drift-target.ts";
-import { checkCandidate, COMPANIONS, parsePackument, selectCandidate } from "./effect-drift-target.ts";
+import type { Target, TargetError, TargetIdentity, UnreadablePackument } from "./effect-drift-target.ts";
+import { COMPANIONS, selectTarget } from "./effect-drift-target.ts";
 import type { VitestReport, VitestSelection } from "./effect-drift-vitest.ts";
 import { checkVitestReport, UI_EMIT_TEST } from "./effect-drift-vitest.ts";
 
@@ -77,10 +78,10 @@ const SWAPPED = ["effect", ...COMPANIONS] as const;
 const MINUTE = 60_000;
 
 /**
- * Each child's bound, the registry's per request, each several times what it takes in a local run. In all at most 44
+ * Each child's bound, the registry's per request, each several times what it takes in a local run. In all at most 43
  * minutes: three registry requests (3), the build (6), the pack (1), the install (6), two Vitest runs (6), the Effect
- * consumer (5), the effect/ui fixture (8), and a minute for each of the nine settings and state commands
- * (`QUICK_TIMEOUT_MS`, 9). The workflow's step bound (47 minutes) sits above that, and its job bound above the step's
+ * consumer (5), the effect/ui fixture (8), and a minute for each of the eight settings and state commands
+ * (`QUICK_TIMEOUT_MS`, 8). The workflow's step bound (47 minutes) sits above that, and its job bound above the step's
  * and setup's (.github/workflows/effect-drift.yml), so a hang fails the step that hung, by name, before either cancels.
  */
 const TIMEOUTS = {
@@ -152,10 +153,9 @@ async function pnpmSetting(key: string): Promise<Result<string, RunError>> {
   return output._tag === "ok" ? ok(output.value.trim()) : output;
 }
 
-/** The registry's full packument for a package (`time` is only in the full document). */
-async function fetchPackument(registry: string, name: string): Promise<Result<Packument, DriftError>> {
+/** The registry's full packument document for a package (`time` is only in the full document), as text. */
+async function fetchDocument(registry: string, name: string): Promise<Result<string, RegistryUnavailable>> {
   const url = new URL(name.replace("/", "%2f"), registry.endsWith("/") ? registry : `${registry}/`).href;
-  let text: string;
 
   try {
     const response = await fetch(url, {
@@ -163,29 +163,25 @@ async function fetchPackument(registry: string, name: string): Promise<Result<Pa
       signal: AbortSignal.timeout(TIMEOUTS.registry),
     });
 
-    if (!response.ok) {
-      return err(new RegistryUnavailable(url, `HTTP ${String(response.status)}`));
-    }
-
-    text = await response.text();
+    return response.ok
+      ? ok(await response.text())
+      : err(new RegistryUnavailable(url, `HTTP ${String(response.status)}`));
   } catch (cause) {
     return err(new RegistryUnavailable(url, String(cause), cause));
   }
-
-  return parsePackument(name, text);
 }
 
-/** The target and the pin a report names. */
-type TargetIdentity = Pick<Target, "version" | "pin">;
+/** Step 1's result: the target, and the catalogs as read, which step 3 swaps. */
+type Selected = Target & { readonly catalogs: CatalogsJson };
 
 /**
- * Step 1: the target, from the peer range, the catalog's pins and the release age, and effect's registry metadata;
- * `record` gets it as soon as effect's own metadata gives it, before the companions' are fetched and checked, so a
- * companion's fetch error or blocker is reported against it.
+ * Step 1: the target, from the peer range, the catalog's pins and the release age, and the registry's metadata
+ * (`selectTarget`); `record` gets it as soon as effect's own metadata gives it, so anything that blocks it after (a
+ * companion's fetch error included) is reported against it.
  */
 async function selectDriftTarget(
   record: (candidate: TargetIdentity) => void
-): Promise<Result<Target, DriftError>> {
+): Promise<Result<Selected, DriftError>> {
   const clean = await cleanCheckout();
 
   if (clean._tag === "err") {
@@ -193,9 +189,11 @@ async function selectDriftTarget(
   }
 
   const manifest = readManifest(join(PACKAGE, "package.json"));
-  const catalogs = await readCatalogs();
-  const age = await pnpmSetting("minimumReleaseAge");
-  const registry = await pnpmSetting("registry");
+  const [catalogs, age, registry] = await Promise.all([
+    readCatalogs(),
+    pnpmSetting("minimumReleaseAge"),
+    pnpmSetting("registry"),
+  ]);
 
   if (manifest._tag === "err") {
     return manifest;
@@ -237,44 +235,13 @@ async function selectDriftTarget(
     );
   }
 
-  const effect = await fetchPackument(registry.value, "effect");
-
-  if (effect._tag === "err") {
-    return effect;
-  }
-
-  const input = {
-    range,
-    pin,
-    effect: effect.value,
-    minimumReleaseAgeMinutes: Number(age.value),
-    now: new Date(),
-  };
-  const candidate = selectCandidate(input);
-
-  if (candidate._tag === "err") {
-    return candidate;
-  }
-
-  // From here on, every failure is reported against this target and pin.
-  record(candidate.value);
-  const [platform, vitest] = await Promise.all([
-    fetchPackument(registry.value, "@effect/platform-node-shared"),
-    fetchPackument(registry.value, "@effect/vitest"),
-  ]);
-
-  if (platform._tag === "err") {
-    return platform;
-  }
-  if (vitest._tag === "err") {
-    return vitest;
-  }
-
-  return checkCandidate(
-    candidate.value,
-    { "@effect/platform-node-shared": platform.value, "@effect/vitest": vitest.value },
-    input
+  const selected = await selectTarget(
+    { range, pin, minimumReleaseAgeMinutes: Number(age.value), now: new Date() },
+    (name) => fetchDocument(registry.value, name),
+    record
   );
+
+  return selected._tag === "err" ? selected : ok({ ...selected.value, catalogs: catalogs.value });
 }
 
 /**
@@ -346,37 +313,23 @@ async function buildAndPack(packDir: string, pin: string): Promise<Result<Frozen
   return packed._tag === "err" ? packed : ok({ tarball, digest: digest.value });
 }
 
-/** Step 3: the target in place of the three default-catalog entries, installed unlocked, and resolved everywhere. */
+/**
+ * Step 3: the target in place of the three default-catalog entries, installed unlocked, and resolved everywhere. Step 1
+ * read the catalogs and checked the three entries all pin `pin`.
+ */
 async function swapAndInstall(
-  target: string,
+  { version: target, pin, catalogs }: Selected,
   installFlags: ReadonlyArray<string>
 ): Promise<Result<string, DriftError>> {
-  const before = await readCatalogs();
+  const swaps = SWAPPED.map((name) => ({ name, version: target, catalog: DEFAULT_CATALOG, from: pin }));
+  const change = pin === target ? `${target}, already the target` : `${pin} → ${target}`;
 
-  if (before._tag === "err") {
-    return before;
-  }
-
-  const catalog = before.value[DEFAULT_CATALOG] ?? {};
-  const swaps: Array<Swap> = [];
-
-  for (const name of SWAPPED) {
-    const from = catalog[name];
-
-    if (from === undefined) {
-      return err(new UnexpectedFile("pnpm-workspace.yaml", `no \`catalog.${name}\` to swap`));
-    }
-
-    swaps.push({ name, version: target, catalog: DEFAULT_CATALOG, from });
-  }
-
-  for (const { name, from } of swaps) {
-    const change = from === target ? `${target}, already the target` : `${from} → ${target}`;
+  for (const { name } of swaps) {
     process.stdout.write(`effect-drift: ${name}: ${change} (${DEFAULT_CATALOG} catalog)\n`);
   }
 
   const installed = await installSwaps({
-    catalogs: before.value,
+    catalogs,
     swaps,
     swapped: "effect",
     noun: "target",
@@ -534,7 +487,7 @@ async function main({ reports, installFlags }: Arguments): Promise<boolean> {
       return undefined;
     }
 
-    output(`active-step=${STEPS[id]}\n`);
+    output(`active-step=${id}\n`);
     let result: Result<T, DriftError>;
 
     try {
@@ -545,11 +498,15 @@ async function main({ reports, installFlags }: Arguments): Promise<boolean> {
 
     if (result._tag === "err") {
       if (![...outcomes.values()].some(({ _tag }) => _tag === "failed")) {
-        output(`failing-step=${STEPS[id]}\n`);
+        output(`failing-step=${id}\n`);
       }
 
       outcomes.set(id, { _tag: "failed", error: result.error });
-      timedOut = result.error._tag === "CommandTimedOut" ? id : undefined;
+
+      if (result.error._tag === "CommandTimedOut") {
+        timedOut = id;
+      }
+
       process.stdout.write(
         `::error::effect-drift: ${STEPS[id]}: ${result.error._tag}: ${result.error.message}\n`
       );
@@ -592,60 +549,65 @@ async function main({ reports, installFlags }: Arguments): Promise<boolean> {
         ].join("; ")
     );
     if (selected !== undefined) {
-      const { version, pin } = selected;
       const frozen = await step(
         "pack",
-        () => buildAndPack(scratch.outside, pin),
+        () => buildAndPack(scratch.outside, selected.pin),
         () => "built and packed once"
       );
-      const installed =
-        frozen === undefined
-          ? undefined
-          : await step(
-              "install",
-              () => swapAndInstall(version, installFlags),
-              (resolved) => resolved
-            );
 
-      if (frozen !== undefined && installed !== undefined) {
-        await step(
-          "source",
-          () =>
-            runVitest(
-              ["test/effect.test.ts", "test/ui.test.ts"],
-              { required: [] },
-              frozen.digest,
-              scratch.outside
-            ),
-          (detail) => detail
-        );
-        await step(
-          "emit",
-          () =>
-            runVitest(
-              ["test/public-surface.test.ts"],
-              { pattern: /^a consumer's /u, required: [UI_EMIT_TEST] },
-              frozen.digest,
-              scratch.outside
-            ),
-          (detail) => detail
-        );
-      }
       if (frozen !== undefined) {
+        const installed = await step(
+          "install",
+          () => swapAndInstall(selected, installFlags),
+          (resolved) => resolved
+        );
+
+        if (installed !== undefined) {
+          await step(
+            "source",
+            () =>
+              runVitest(
+                ["test/effect.test.ts", "test/ui.test.ts"],
+                { required: [] },
+                frozen.digest,
+                scratch.outside
+              ),
+            (detail) => detail
+          );
+          await step(
+            "emit",
+            () =>
+              runVitest(
+                ["test/public-surface.test.ts"],
+                { pattern: /^a consumer's /u, required: [UI_EMIT_TEST] },
+                frozen.digest,
+                scratch.outside
+              ),
+            (detail) => detail
+          );
+        }
+
         await step(
           "effectConsumer",
-          () => consumerProbe("effect-consumer", frozen.tarball, version, scratch, TIMEOUTS.effectConsumer),
+          () =>
+            consumerProbe(
+              "effect-consumer",
+              frozen.tarball,
+              selected.version,
+              scratch,
+              TIMEOUTS.effectConsumer
+            ),
           (detail) => detail
         );
-      }
-      if (frozen !== undefined && installed !== undefined) {
-        await step(
-          "ui",
-          () => consumerProbe("ui", frozen.tarball, version, scratch, TIMEOUTS.ui),
-          (detail) => detail
-        );
-      }
-      if (frozen !== undefined) {
+
+        if (installed !== undefined) {
+          await step(
+            "ui",
+            () => consumerProbe("ui", frozen.tarball, selected.version, scratch, TIMEOUTS.ui),
+            (detail) => detail
+          );
+        }
+
         await step(
           "frozen",
           () => frozenBuild(frozen.digest),
@@ -658,7 +620,8 @@ async function main({ reports, installFlags }: Arguments): Promise<boolean> {
   }
 
   const ids = Object.keys(STEPS).filter((id): id is StepId => Object.hasOwn(STEPS, id));
-  const failing = ids.filter((id) => outcomes.get(id)?._tag !== "passed").map((id) => STEPS[id]);
+  const failingIds = ids.filter((id) => outcomes.get(id)?._tag !== "passed");
+  const failing = failingIds.map((id) => STEPS[id]);
   const notRun = timedOut === undefined ? "a step it needs failed" : `${STEPS[timedOut]} timed out`;
   const heading =
     target === undefined ? "no target" : `${describeTarget(target)}${selectedTag(outcomes.get("target"))}`;
@@ -679,7 +642,7 @@ async function main({ reports, installFlags }: Arguments): Promise<boolean> {
     appendFileSync(reports.stepSummary, summary);
   }
 
-  output(`failing-step=${failing[0] ?? ""}\n`);
+  output(`failing-step=${failingIds[0] ?? ""}\n`);
 
   return failing.length === 0;
 }
