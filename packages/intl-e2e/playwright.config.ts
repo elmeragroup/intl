@@ -46,7 +46,8 @@ export default defineConfig({
       // `next dev`'s output goes to the run's log, for a repeat of #164's timed-out route handler request. Next writes
       // a matched request's line when the response closes, a client's disconnect included: its status does not mean a
       // response went out, and a server stopped first leaves no line, whatever stage the request reached. Its time
-      // starts after the route's first compile, which shows only as `Compiling <route> ...` past 3 s;
+      // starts after the route's first compile, which shows only as a separate `Compiling <route> ...` once compiling
+      // passes 3 s; overlapping compiles share that message, naming the batch's first route, not always this one.
       // `application-code` starts when Next's route wrapper is entered, before the route module loads.
       stdout: "pipe",
       reuseExistingServer: false,
