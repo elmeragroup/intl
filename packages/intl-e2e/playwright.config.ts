@@ -13,10 +13,13 @@ const TIMEOUTS = FIXTURE_SERVER === "dev" ? { timeout: 60_000 } : { timeout: 30_
 // The effect/ui fixture's server: Node runs it from source over the client bundle `vite build` wrote, so it has no dev
 // server, and the dev pass leaves it out (tests/ui.spec.ts skips there). Its host zone differs from both zones it
 // configures (Europe/Oslo, Asia/Tokyo) and from the browser's (tests/ui.spec.ts), so a date formatted in the host's zone
-// shows.
+// shows. The effect drift job (scripts/effect-drift-probe.ts) sets INTL_UI_FIXTURE_DIR to a copy of the fixture on the
+// packed package and the target effect, and runs tests/ui.spec.ts alone: it then serves that copy, and no other fixture,
+// whose builds that run does not make.
+const UI_FIXTURE_DIR = process.env.INTL_UI_FIXTURE_DIR;
 const UI_SERVER = {
   command: "node src/server.ts",
-  cwd: "fixtures/ui",
+  cwd: UI_FIXTURE_DIR ?? "fixtures/ui",
   url: `${UI_URL}/`,
   env: { PORT: "3022", TZ: "America/Los_Angeles" },
   reuseExistingServer: false,
@@ -35,33 +38,36 @@ export default defineConfig({
   use: { ...devices["Desktop Chrome"] },
   ...TIMEOUTS,
   expect: { timeout: 0 },
-  webServer: [
-    {
-      command:
-        FIXTURE_SERVER === "dev"
-          ? "../../node_modules/.bin/next dev -p 3020"
-          : "../../node_modules/.bin/next start -p 3020",
-      cwd: "fixtures/next",
-      url: `${NEXT_URL}/parser-only`,
-      // `next dev`'s output goes to the run's log, for a repeat of #164's timed-out route handler request. Next writes
-      // a matched request's line when the response closes, a client's disconnect included: its status does not mean a
-      // response went out, and a server stopped first leaves no line, whatever stage the request reached. Its time
-      // starts after the route's first compile, which shows only as a separate `Compiling <route> ...` once compiling
-      // passes 3 s; overlapping compiles share that message, naming the batch's first route, not always this one.
-      // `application-code` starts when Next's route wrapper is entered, before the route module loads.
-      stdout: "pipe",
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
-    {
-      command:
-        FIXTURE_SERVER === "dev" ? "../../node_modules/.bin/vite dev" : "node .output/server/index.mjs",
-      cwd: "fixtures/start",
-      url: `${START_URL}/three`,
-      env: { PORT: "3021" },
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
-    ...(FIXTURE_SERVER === "dev" ? [] : [UI_SERVER]),
-  ],
+  webServer:
+    UI_FIXTURE_DIR === undefined
+      ? [
+          {
+            command:
+              FIXTURE_SERVER === "dev"
+                ? "../../node_modules/.bin/next dev -p 3020"
+                : "../../node_modules/.bin/next start -p 3020",
+            cwd: "fixtures/next",
+            url: `${NEXT_URL}/parser-only`,
+            // `next dev`'s output goes to the run's log, for a repeat of #164's timed-out route handler request. Next writes
+            // a matched request's line when the response closes, a client's disconnect included: its status does not mean a
+            // response went out, and a server stopped first leaves no line, whatever stage the request reached. Its time
+            // starts after the route's first compile, which shows only as a separate `Compiling <route> ...` once compiling
+            // passes 3 s; overlapping compiles share that message, naming the batch's first route, not always this one.
+            // `application-code` starts when Next's route wrapper is entered, before the route module loads.
+            stdout: "pipe",
+            reuseExistingServer: false,
+            timeout: 120_000,
+          },
+          {
+            command:
+              FIXTURE_SERVER === "dev" ? "../../node_modules/.bin/vite dev" : "node .output/server/index.mjs",
+            cwd: "fixtures/start",
+            url: `${START_URL}/three`,
+            env: { PORT: "3021" },
+            reuseExistingServer: false,
+            timeout: 120_000,
+          },
+          ...(FIXTURE_SERVER === "dev" ? [] : [UI_SERVER]),
+        ]
+      : [UI_SERVER],
 });
