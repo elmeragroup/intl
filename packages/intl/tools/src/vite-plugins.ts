@@ -345,6 +345,24 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       // reads the config and the formats module with Node's sync fs and the process's formats memo. Promise.try turns
       // this.error's throw, and an unreadable PO's, into the hook's rejection.
       return Promise.try(() => {
+        // In `vite build --watch` only, the PO itself, first, so a compile that throws (an unreadable PO) still
+        // rebuilds on its repair: at vite 8.3.4 the build watch never rebuilt on a PO-only save without it (#166), and
+        // a `?source` id names no file. Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO
+        // saves `hotUpdate` handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce
+        // each save twice, once per watched path. Never a PO under an output directory (a catalog each run copies
+        // there from `publicDir`, say), which every build rewrites: watched, it rebuilds itself. The check plugin's
+        // buildStart keeps such a source out of its watch by the same rule.
+        if (this.environment.mode === "build" && this.meta.watchMode) {
+          const paths = watchedPaths(file);
+          const outputs = outputDirectories(this.environment.getTopLevelConfig());
+
+          if (!paths.some((path) => outputs.some((output) => isWithin(output, path)))) {
+            for (const path of paths) {
+              this.addWatchFile(path);
+            }
+          }
+        }
+
         const { dependencies, outcome } = compileCatalogImport({
           config: resolve(this.environment.config.root, options.config ?? CONFIG_FILE),
           file,

@@ -284,9 +284,10 @@ async function viteCompile(root: string): Promise<CompileTimes> {
     throw new TypeError("intlCatalogs() has no load hook");
   }
 
-  // The part of Vite's plugin context the hook reads.
+  // The part of Vite's plugin context the hook reads, as a one-shot build's.
   const context = {
-    environment: { config: { root } },
+    environment: { mode: "build", config: { root } },
+    meta: { watchMode: false },
     addWatchFile: () => undefined,
     error: (message: string) => {
       throw new Error(message);
@@ -295,8 +296,8 @@ async function viteCompile(root: string): Promise<CompileTimes> {
 
   // The hook reads the revision timeCompiles wrote to the catalog's path.
   return timeCompiles("the vite load hook", root, async () => {
-    // SAFETY: Vite's full plugin context is not constructible here; the hook reads only the environment's root,
-    // addWatchFile and error, which this context has, and a read of anything else fails the bench.
+    // SAFETY: Vite's full plugin context is not constructible here; the hook reads only the environment's mode and
+    // root, meta.watchMode, addWatchFile and error, which this context has, and a read of anything else fails the bench.
     const loaded = await load.call(context as never, join(root, "messages/nb.po"));
     return loaded instanceof Object ? loaded.code : (loaded ?? undefined);
   });
