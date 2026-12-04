@@ -25,6 +25,20 @@ const WINDOWS = process.platform === "win32";
 export const realPathSync: (path: string) => string = WINDOWS ? realpathSync : realpathSync.native;
 
 /**
+ * The real path of an existing file or directory, the hosts' way (`realPathSync`).
+ *
+ * @param path - The path, relative paths from the working directory.
+ * @returns The real path, or none when it does not resolve (missing, or unreadable).
+ */
+export function canonical(path: string): string | undefined {
+  try {
+    return realPathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * A path's real path as the kernel resolves it, on every platform: the one to compare when asking whether two paths
  * name one file, never one to print or hand to a host (`realPathSync`).
  *

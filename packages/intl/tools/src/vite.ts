@@ -1,5 +1,6 @@
-// Vite hosting: `import catalog from "./intl/nb.po"` compiles the catalog (`?source` for `en`), `vite dev` runs
-// `extract --watch` in-process and reloads open tabs on a PO save, `vite build` runs `check` first.
+// Vite hosting: `import catalog from "./intl/nb.po"` compiles the catalog (`?source` for an `en` that is not
+// configured), `vite dev` runs `extract --watch` in-process and reloads open tabs on a PO save, `vite build` runs
+// `check` first.
 import type { Plugin } from "vite";
 
 import type { IntlPluginOptions } from "./vite-plugins";

@@ -7,7 +7,7 @@
 // README has it go outermost.
 import { dirname, isAbsolute, relative, sep } from "node:path";
 
-import { realPathSync } from "./real-path";
+import { canonical } from "./real-path";
 
 /** Turbopack's root and the setting that decides it. */
 export type TurbopackRoot = {
@@ -70,18 +70,4 @@ export function isBelow(directory: string, path: string): boolean {
   const below = relative(directory, path);
 
   return below !== ".." && !below.startsWith(`..${sep}`) && !isAbsolute(below);
-}
-
-/**
- * The real path of an existing file or directory, the hosts' way (`realPathSync`).
- *
- * @param path - The path, relative paths from the working directory.
- * @returns The real path, or none when it does not resolve (missing, or unreadable).
- */
-export function canonical(path: string): string | undefined {
-  try {
-    return realPathSync(path);
-  } catch {
-    return undefined;
-  }
 }

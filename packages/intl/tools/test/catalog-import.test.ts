@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 
 import { compileCatalogImport } from "../src/catalog-import";
 import { formatPo } from "../src/po";
+import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 
 const PO = formatPo("nb", [
@@ -124,5 +125,101 @@ it("refuses a file an absolute catalog pattern reaches only by collapsing a `..`
 
   expect(outcome._tag === "Failed" ? outcome.error.message : outcome._tag).toBe(
     `elmera-intl: ../messages/nb.po is not a configured catalog (${catalogs}, nb)`
+  );
+});
+
+// Unit under test: the import both hosts share, for `?source` under a config that names `en` (#148). Oracle: `check`
+// compiles a configured `en` from its own PO and validates that file, so `?source` on another locale's PO would ship
+// msgids `check` never compiled as `en`; on `en.po` it compiles the plain import's input, so a configured `en` keeps
+// one import form. Either `?source` import is refused with the text stated here (the PO imported, why, and `en`'s
+// catalog relative to the root, to import instead), depending on the config alone, not on the formats module it
+// names: dropping `en` from the config repairs it. The plain import of `en.po` in the same project still compiles.
+it("refuses ?source on any PO when en is configured, naming en's catalog, and compiles en.po itself", ({
+  project,
+}) => {
+  project.write("formats.ts", "export const formats = {};\n");
+  project.write(
+    "elmera-intl.json",
+    JSON.stringify({
+      include: ["*.ts"],
+      catalogs: "intl/{locale}.po",
+      locales: ["nb", "en"],
+      formats: "formats.ts",
+    })
+  );
+  const load = (file: string, source: boolean) =>
+    compileCatalogImport({
+      config: project.path("elmera-intl.json"),
+      file: project.path(file),
+      readPo: () => PO,
+      source,
+    });
+
+  for (const file of ["intl/nb.po", "intl/en.po"]) {
+    const { dependencies, outcome } = load(file, true);
+
+    expect(outcome._tag === "Failed" ? outcome.error.message : outcome._tag).toBe(
+      `elmera-intl: ${file}?source compiles the msgids as en only when en is not configured; import en's catalog, intl/en.po, instead`
+    );
+    expect(dependencies).toEqual([project.path("elmera-intl.json")]);
+  }
+  expect(load("intl/en.po", false).outcome._tag).toBe("Module");
+});
+
+// Unit under test: the same refusal's catalog path, for catalogs reached through links. Oracle: the path named is one
+// the app can import as `en`'s catalog, relative to the root:
+// - a link before a `..` (`current -> releases/v1`, `<root>/current/../{locale}.po`): the kernel takes `current/..` to
+//   `releases`, so the catalog is `releases/en.po`; collapsing the pattern lexically would name `en.po` at the root, no
+//   catalog;
+// - a missing `en.po` under a linked directory (`catalogs -> intl`): no file exists to resolve, so the configured path
+//   is named, `catalogs/en.po`, not the file a future write through the link would create;
+// - `intl/en.po -> english.txt`: the link's target is no PO (a host bundles it as an asset, not a catalog), so the
+//   configured `intl/en.po` is named.
+it.for([
+  {
+    name: "a link before a `..` in the pattern",
+    catalogs: (real: string) => `${real}/current/../{locale}.po`,
+    lay: (project: Project) => {
+      mkdirSync(project.path("releases/v1"), { recursive: true });
+      symlinkSync(project.path("releases/v1"), project.path("current"), "dir");
+      project.write("releases/en.po", PO);
+    },
+    shown: "releases/en.po",
+  },
+  {
+    name: "a missing en.po under a linked directory",
+    catalogs: (real: string) => `${real}/catalogs/{locale}.po`,
+    lay: (project: Project) => {
+      mkdirSync(project.path("intl"), { recursive: true });
+      symlinkSync(project.path("intl"), project.path("catalogs"), "dir");
+    },
+    shown: "catalogs/en.po",
+  },
+  {
+    name: "en.po linked to a file that is no PO",
+    catalogs: () => "intl/{locale}.po",
+    lay: (project: Project) => {
+      project.write("intl/english.txt", PO);
+      symlinkSync("english.txt", project.path("intl/en.po"), "file");
+    },
+    shown: "intl/en.po",
+  },
+])("names en's catalog for $name", ({ catalogs, lay, shown }, { project }) => {
+  const real = realpathSync(project.path("."));
+  lay(project);
+  project.write(
+    "elmera-intl.json",
+    JSON.stringify({ include: ["*.ts"], catalogs: catalogs(real), locales: ["nb", "en"] })
+  );
+
+  const { outcome } = compileCatalogImport({
+    config: join(real, "elmera-intl.json"),
+    file: join(real, "nb.po"),
+    readPo: () => PO,
+    source: true,
+  });
+
+  expect(outcome._tag === "Failed" ? outcome.error.message : outcome._tag).toBe(
+    `elmera-intl: nb.po?source compiles the msgids as en only when en is not configured; import en's catalog, ${shown}, instead`
   );
 });

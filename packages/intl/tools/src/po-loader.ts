@@ -18,7 +18,7 @@ type LoaderContext = {
 
 /**
  * Compile one PO file to the module exporting its catalog, for the locale its path names (or English, with
- * `?source`), with the app's `formats`.
+ * `?source`, when `en` is not configured), with the app's `formats`.
  *
  * @param po - The file's text.
  */
