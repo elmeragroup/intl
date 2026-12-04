@@ -9,12 +9,11 @@ import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 
 import { checkLocale, checkSources, compileLocale } from "./catalog-check";
 import { CatalogFiles, readCatalog, sharedCatalogProblems } from "./catalog-files";
-import { isSourceLocale } from "./catalog-plan";
 import { extractCatalogs } from "./catalog-sync";
 import type { UnreachableArm } from "./compile";
 import type { Problem } from "./problem";
 import { scanProject } from "./project";
-import { catalogPath } from "./project-catalogs";
+import { catalogPath, isSourceLocale } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { ProjectFormats } from "./project-formats-service";
 

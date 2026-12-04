@@ -17,14 +17,13 @@ import {
   catalogMissingProblem,
   catalogShared,
   duplicateEntryProblem,
-  isSourceLocale,
   parseCatalog,
   RUN_EXTRACT,
   serializerHeaderProblem,
 } from "./catalog-plan";
 import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
-import { catalogPath, sameCatalog } from "./project-catalogs";
+import { catalogPath, isSourceLocale, sameCatalog } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE } from "./project-config";
 import { readConfig } from "./project-config-read";

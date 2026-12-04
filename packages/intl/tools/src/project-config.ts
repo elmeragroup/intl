@@ -20,7 +20,10 @@ export type ProjectConfig = {
   readonly exclude: ReadonlyArray<string>;
   /** Catalog path pattern with a `{locale}` placeholder, ending in `.po`. */
   readonly catalogs: string;
-  /** Locales to keep catalogs for; the source (English) needs none, its catalog compiles from any PO's msgids. */
+  /**
+   * Locales to keep catalogs for. The source (English) needs none: unconfigured, its catalog compiles from any
+   * configured PO's msgids (`?source`); configured, from its own PO.
+   */
   readonly locales: ReadonlyArray<string>;
   /**
    * Absolute path of the module whose `formats` export is the app's `formats`, when the app has any. The runtime

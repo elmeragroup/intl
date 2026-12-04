@@ -320,7 +320,8 @@ function catalogInputs(config: string): Array<string> {
 /**
  * Compile `*.po` imports to their catalogs, alone: what `intl()` adds, for a Vitest config, where neither the dev
  * watcher nor the build check belongs. `import catalog from "./intl/nb.po"` is the `nb` catalog, `"./intl/nb.po?source"`
- * the English one (any locale's PO holds the same msgids). Only the configured locales' catalogs compile, with the
+ * the English one (any locale's PO holds the same msgids) while `en` is not configured; with `en` configured, `?source`
+ * fails naming `en`'s PO, which the app imports instead. Only the configured locales' catalogs compile, with the
  * config's `formats`; a PO that does not compile fails the import with every problem. In dev, a PO save invalidates
  * its modules in every environment and sends open tabs `CATALOG_UPDATE_EVENT` (see `createCatalogReload` in
  * `@elmeragroup/intl/start`). Under Vitest, catalogs stay out of its file-system module cache.
