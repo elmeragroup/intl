@@ -6,6 +6,10 @@ import type { Plugin, Rule } from "@oxlint/plugins";
 
 import { extractMessages } from "./extract.ts";
 
+// The types the plugin's declaration names, which tsdown inlines from `@oxlint/plugins` into ours: exported, so a
+// consumer's declarations that infer the plugin or its rules can name them through `/oxlint` (TS2883 otherwise).
+export type { Plugin, Rule } from "@oxlint/plugins";
+
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/u;
 const DECLARATION_FILE = /\.d\.[cm]?ts$/u;
 

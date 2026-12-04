@@ -2,11 +2,13 @@
 // currently holds them.
 import { cookies, headers } from "next/headers";
 
-import type { RequestConfig, RequestLike, ServerAdapter } from "./adapter";
+// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+import type { RequestConfig, RequestLike, ServerAdapter } from "@elmeragroup/intl/core";
+
 import { resolveIntlConfig } from "./adapter";
 import { cookieHeader } from "./request-cookies";
 
-export type { RequestConfig, RequestLike, ServerAdapter } from "./adapter";
+export type { RequestConfig, RequestLike, ServerAdapter } from "@elmeragroup/intl/core";
 
 /** `createRequestConfig`'s options: what the server translator does beside the adapter's config. */
 export type RequestConfigOptions = {

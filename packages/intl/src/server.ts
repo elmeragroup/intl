@@ -2,13 +2,14 @@
 // plugin resolves.
 import { cache } from "react";
 
+// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+import type { Format, IntlInstance, Translate } from "@elmeragroup/intl/core";
 // The package's own specifier, not `./request-config`: it stays an import in the build, so the host's bundler resolves
 // it by export condition. Under `react-server` it reaches the app's request module through the alias the host's build
 // plugin sets (Next: withIntl's `turbopack.resolveAlias`); client and SSR code get the stub, whose error names the
 // cause. A relative import would be bundled in, and the stub would always win.
 import requestConfig from "@elmeragroup/intl/internal/request-config";
 
-import type { Format, IntlInstance, Translate } from "./intl";
 import { createIntl } from "./intl";
 
 /**
