@@ -21,6 +21,7 @@ const scaled = "Got {n, number, ::scale/2}";
 const date = "On {n, date}";
 const time = "At {n, time}";
 const branch = "{state, select, pending {Pending} other {Got {n, number}}}";
+const tagged = "Read <b>this</b>";
 
 // Each source with its nb translation, compiled as an app's catalog is.
 const catalog = compiled("nb", {
@@ -31,10 +32,14 @@ const catalog = compiled("nb", {
   [date]: "Den {n, date}",
   [time]: "Kl {n, time}",
   [branch]: "{state, select, pending {Venter} other {Fikk {n, number}}}",
+  [tagged]: "Les <b>dette</b>",
 });
 
 const takesNumber = 'Value for "n" must be of type number';
 const takesDate = 'Value for "n" must be of type Date';
+const missing = 'Missing value for argument "n"';
+// A tag renderer `t` never calls: in a value slot, as in a plain `{x}` and on origin/main, it is missing.
+const renderer = () => "5";
 
 // oxlint-disable-next-line unicorn/new-for-builtins -- the Number object is the untyped input under test
 const boxedNumber: unknown = Object(5);
@@ -58,6 +63,9 @@ class Stamp extends Date {
 const foreignDate: unknown = runInNewContext("new Date(0)");
 // A 2026 Date whose own `valueOf` says "": Intl's ToNumber would read it as 0, the epoch.
 const overriddenDate: unknown = Object.assign(new Date(Date.UTC(2026, 0, 15, 12)), { valueOf: () => "" });
+// A Temporal date is neither a Date nor a timestamp (Node 26, which .node-version pins, has Temporal: an absent one fails
+// the file's load, never skips it).
+const plainDate: unknown = Temporal.PlainDate.from("2026-01-15");
 
 // An instance that records each report as its message and key.
 function recording() {
@@ -77,10 +85,11 @@ function recording() {
 // of any realm or subclass or a timestamp), with each report's message and key written out. On origin/main each of
 // these rendered a number or date nobody gave, unreported (null as 0 or the epoch, undefined as NaN or the current
 // date, a boolean as 1, blank text as 0 or the epoch, other text and objects as NaN, a Date as its milliseconds), or
-// threw an unnamed TypeError (a bigint date, a boxed bigint in a plural).
+// threw an unnamed TypeError (a bigint date, a boxed bigint in a plural). A Temporal date rendered through Intl, and
+// a tag renderer counted as missing, as it still does.
 describe("a value of another kind in a number or date argument", () => {
   it.each([
-    ["a null plural count", plural, { n: null }, takesNumber],
+    ["an undefined plural count", plural, { n: undefined }, takesNumber],
     ["a boxed bigint plural count", plural, { n: boxedBigint }, takesNumber],
     ["a null ordinal", ordinal, { n: null }, takesNumber],
     ["a null number", number, { n: null }, takesNumber],
@@ -96,8 +105,14 @@ describe("a value of another kind in a number or date argument", () => {
     ["a null date", date, { n: null }, takesDate],
     ["a numeric text date", date, { n: "3" }, takesDate],
     ["a bigint date", date, { n: 12n }, takesDate],
+    ["an undefined date", date, { n: undefined }, takesDate],
+    ["a Temporal.PlainDate date", date, { n: plainDate }, takesDate],
     ["a null time", time, { n: null }, takesDate],
+    ["an undefined time", time, { n: undefined }, takesDate],
     ["a null number in the branch shown", branch, { state: "done", n: null }, takesNumber],
+    ["a function plural count", plural, { n: renderer }, missing],
+    ["a function number", number, { n: renderer }, missing],
+    ["a function date", date, { n: renderer }, missing],
   ] as const)("reports %s, then throws it", (_label, source, values, error) => {
     const { intl, reports } = recording();
     const untyped: Descriptor = msg(source);
@@ -130,15 +145,40 @@ describe("a value of another kind in a number or date argument", () => {
       _tag: "InvalidValueTypeError",
       code: "INVALID_VALUE",
       argument: "n",
+      received: "null",
       message: takesNumber,
     });
+  });
+
+  // Unit under test: the reported error's `received`, for one rejected value per slot. Oracle: #121's decision, the
+  // value's kind and never the value: `null`, `Date`, else its `typeof`, written out per row.
+  it.each([
+    ["number", number, { n: "abc" }, "string"],
+    ["selectordinal", ordinal, { n: true }, "boolean"],
+    ["date", date, { n: undefined }, "undefined"],
+    ["time", time, { n: {} }, "object"],
+    ["Temporal date", date, { n: plainDate }, "object"],
+    ["tag", tagged, { b: "bold" }, "string"],
+  ] as const)("names what a %s slot got by its kind", (_slot, source, values, received) => {
+    const reported: Array<Error> = [];
+    const intl = createIntl({
+      locale: "nb",
+      catalog,
+      timeZone: OSLO,
+      onError: (error) => reported.push(error),
+    });
+    const untyped: Descriptor = msg(source);
+    // @ts-expect-error none of these is a message value of its slot's kind; an untyped caller passes them anyway
+    expect(() => intl.t.from(untyped, values)).toThrow();
+    expect(reported).toMatchObject([{ _tag: "InvalidValueTypeError", received }]);
   });
 });
 
 // Unit under test: t.from on each value a number or date slot takes. Oracle: the hand-written nb rendering (nb groups
 // with U+00A0 and writes dates d.M.yyyy; Oslo is UTC+1 in January), unreported. A NaN (typed: `0 / 0`) is the caller's
-// own number, numeric text and a bigint the caller's number, a timestamp or a Date the caller's instant (whatever its
-// own `valueOf` says), and a value only an unshown branch reads is never read.
+// own number, numeric text the caller's number, a timestamp or a Date the caller's instant (whatever its own `valueOf`
+// says), and a value only an unshown branch reads is never read. A bigint is evaluator-differential.test.ts's, against
+// IntlMessageFormat.
 describe("a value of its kind in a number or date argument", () => {
   it.each([
     ["a NaN plural count", plural, { n: Number.NaN }, "Fikk NaN xer"],
@@ -150,7 +190,6 @@ describe("a value of its kind in a number or date argument", () => {
     ["another realm's String object number", number, { n: foreignText }, "Fikk 3"],
     ["a String object whose valueOf says other text", number, { n: overriddenValueOf }, "Fikk 3"],
     ["a String object whose toPrimitive says other text", number, { n: overriddenToPrimitive }, "Fikk 3"],
-    ["a bigint number", number, { n: 12n }, "Fikk 12"],
     ["a timestamp date", date, { n: 0 }, "Den 1.1.1970"],
     ["another realm's Date in a date", date, { n: foreignDate }, "Den 1.1.1970"],
     ["another realm's Date in a time", time, { n: foreignDate }, "Kl 01:00:00"],

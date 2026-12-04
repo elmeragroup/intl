@@ -23,7 +23,7 @@ function compileOne(locale: string, message: string, formats?: Formats): Catalog
 function oracleFormat(
   message: string,
   locale: string,
-  values: Readonly<Record<string, MessageValue | null>>,
+  values: Readonly<Record<string, MessageValue>>,
   timeZone: string,
   formats?: Formats
 ): string {

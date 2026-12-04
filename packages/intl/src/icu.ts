@@ -116,17 +116,26 @@ export class InvalidValueTypeError extends Error {
   readonly code = "INVALID_VALUE" as const;
   /** The argument's name. */
   readonly argument: string;
+  /** What the value is, never the value itself: `null`, `Date`, or its `typeof`. */
+  readonly received: string;
 
   /**
-   * Name the argument and the expected type.
+   * Name the argument, the expected type and what it got.
    *
    * @param argument - The argument's name.
    * @param expected - The expected type name.
+   * @param received - What the value is: `null`, `Date`, or its `typeof`.
    */
-  constructor(argument: string, expected: string) {
+  constructor(argument: string, expected: string, received: string) {
     super(`Value for "${argument}" must be of type ${expected}`);
     this.argument = argument;
+    this.received = received;
   }
+}
+
+// What a value is, for a report that never carries the value itself: `null`, `Date` for a Date, else its `typeof`.
+function kindOf<R>(value: RichValues<R>[string]): string {
+  return value === null ? "null" : value instanceof Date ? "Date" : typeof value;
 }
 
 // Which of the caller's values a message sees, as the previous release passed them to intl-messageformat: an own
@@ -155,54 +164,53 @@ function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): st
     throw new MissingValueError(name);
   }
 
-  throw new PlainArgumentNotText(name, value instanceof Date ? "Date" : typeof value);
+  throw new PlainArgumentNotText(name, kindOf(value));
 }
 
 // A number, plural or selectordinal argument takes a number (`NaN` included: the caller's own), a bigint or text (a
 // string or a String object) Intl reads as a number: `Number` parses the same StringNumericLiteral grammar, but reads
 // blank text as 0. A date or time argument takes a timestamp or a Date of any realm or subclass, `Symbol.toStringTag`
-// aside, which only a Date's own slot lets `getTime` read. Anything else (a present `null`, a boolean) Intl would turn
-// into a number or date nobody gave, so it is reported. A number or bigint passes on as given, a Date as the instant it
-// holds, and text as the string it holds, every digit kept: an object's own `valueOf` or `Symbol.toPrimitive` cannot
-// hand Intl another value than was read.
+// aside, which only a Date's own slot lets `getTime` read, as only text's own slot lets `valueOf`. Anything else (a
+// present `null`, a boolean) Intl would turn into a number or date nobody gave, so it is reported. A number or bigint
+// passes on as given, a Date as the instant it holds, and text as the string it holds, every digit kept: an object's own
+// `valueOf` or `Symbol.toPrimitive` cannot hand Intl another value than was read.
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "Date"): number;
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "number"): string | number | bigint;
-function readValueArg<R>(values: RichValues<R>, name: string, expected: "number" | "Date"): MessageValue {
+function readValueArg<R>(
+  values: RichValues<R>,
+  name: string,
+  expected: "number" | "Date"
+): string | number | bigint {
   if (!isEnumerable(values, name)) {
     throw new MissingValueError(name);
   }
 
   const raw = values[name];
 
-  if (typeof raw === "number") {
+  if (typeof raw === "number" || (typeof raw === "bigint" && expected === "number")) {
     return raw;
   }
 
-  if (typeof raw === "function") {
-    throw new MissingValueError(name);
-  }
-
-  if (typeof raw === "bigint" && expected === "number") {
-    return raw;
-  }
+  let text = "";
 
   try {
-    // Only a Date's own slot lets `getTime` read it, and only text's (a string or a String object) lets `valueOf`.
     if (expected === "Date") {
       return Date.prototype.getTime.call(raw);
     }
 
-    const text = String.prototype.valueOf.call(raw);
-    const trimmed = text.trim();
-
-    if (trimmed !== "" && !Number.isNaN(Number(trimmed))) {
-      return text;
-    }
+    text = String.prototype.valueOf.call(raw);
   } catch {
-    // Not of the slot's kind: reported below.
+    // Not of the slot's kind: the text stays blank, reported below.
   }
 
-  throw new InvalidValueTypeError(name, expected);
+  if (text.trim() !== "" && !Number.isNaN(Number(text))) {
+    return text;
+  }
+
+  // A function is a tag renderer `t` never calls, missing as in a plain `{x}`; neither slot's read accepts one.
+  throw typeof raw === "function"
+    ? new MissingValueError(name)
+    : new InvalidValueTypeError(name, expected, kindOf(raw));
 }
 
 function formatNumberValue(
@@ -210,8 +218,8 @@ function formatNumberValue(
   styleIdx: number | undefined,
   raw: string | number | bigint
 ): string {
-  // Unscaled, the caller's value reaches Intl as given (ToIntlMathematicalValue keeps a decimal string exact);
-  // only a primitive number takes the integer memo.
+  // Unscaled, the value read reaches Intl unconverted (ToIntlMathematicalValue keeps a decimal string exact); only a
+  // number takes the integer memo.
   if (styleIdx === undefined) {
     return formatDefaultNumber(localeOf(ctx), raw);
   }
@@ -268,7 +276,8 @@ function selectPluralBranch(
   const exact = expr[2];
 
   if (exact !== 0) {
-    const exactKey = typeof raw === "number" ? raw : String(raw);
+    // SAFETY: a bigint keys as String would write it (ToPropertyKey); a number or string keys as given.
+    const exactKey = raw as string | number;
 
     if (Object.hasOwn(exact, exactKey)) {
       const hit = exact[exactKey];
@@ -487,7 +496,7 @@ function evalNode<R, E>(
         // Text mode calls no renderer: an absent one, or a function it filtered out, is missing; any other supplied
         // value is the wrong type, as intl-messageformat reports it.
         if (isEnumerable(values, tagName) && typeof values[tagName] !== "function") {
-          throw new InvalidValueTypeError(tagName, "function");
+          throw new InvalidValueTypeError(tagName, "function", kindOf(values[tagName]));
         }
 
         throw new MissingValueError(tagName);
@@ -515,7 +524,7 @@ function evalNode<R, E>(
         const fn = values[tagName];
 
         if (typeof fn !== "function") {
-          throw new InvalidValueTypeError(tagName, "function");
+          throw new InvalidValueTypeError(tagName, "function", kindOf(fn));
         }
 
         rendered = fn(tagChunks(expr[2], ctx, values, pluralValue, rich));
