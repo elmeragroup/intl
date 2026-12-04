@@ -107,12 +107,17 @@ type TranslateFromMethod = {
   from<const M extends string>(descriptor: Descriptor<M>, ...values: FromValues<M>): string;
 };
 
+// The method's own type: an interface extends a named type only.
+type TranslateFromSignature = TranslateFromMethod["from"];
+
 /**
- * `t.from`: translate a `msg()` descriptor. A type of its own, so a consumer's declarations that infer `t.from` name it
- * instead of expanding its values' types, which cannot be serialized (TS5088). The intersection keeps the alias: an
- * indexed access alone resolves to the method's type and loses it.
+ * `t.from`: translate a `msg()` descriptor. An interface of its own, so a consumer's declarations that infer `t.from`,
+ * or a type built from it (`Object.assign(t.from, …)`), name it instead of expanding its generic signature, whose
+ * values' types cannot be serialized (TS5088). An alias would not hold: an indexed access resolves to the method's type
+ * and loses the name, and an intersection flattens into the type built from it.
  */
-export type TranslateFrom = TranslateFromMethod["from"] & Record<never, never>;
+// oxlint-disable-next-line typescript/consistent-type-definitions, typescript/no-empty-object-type -- a named, never-expanded declaration name for consumers' emit: an alias loses the name (see above)
+export interface TranslateFrom extends TranslateFromSignature {}
 
 /**
  * Translate a message. Takes a string literal only, so the extractor sees every message; the values are typed from

@@ -187,7 +187,10 @@ function emitConsumerDeclarations(
         emitDeclarationOnly: true,
         rootDir: "src",
         outDir: "out",
-        skipLibCheck: true,
+        // Declarations checked, so the compiler reports an import or a `/// <reference path>` of this package's that
+        // names no file (TS2307, TS6053), and a side-effect import of one (TS2882).
+        skipLibCheck: false,
+        noUncheckedSideEffectImports: true,
         types: [],
       },
       include: ["src"],
@@ -267,7 +270,7 @@ function specifiersOf(file: string, text: string): Named {
 // less what a `.npmignore` inside it drops, plus what a packer always packs (the manifest). The package has no pack or prepare script, so the
 // dry run only lists. The consumer here reaches the workspace copy, which holds `src` and the workspace's other packages
 // beside it, so a declaration that reads a file the archive lacks resolves here and fails a consumer of the archive
-// (TS2307, TS6053), as does a relative specifier to a file that exists nowhere, which `skipLibCheck` lets through.
+// (TS2307, TS6053).
 const PACKED: ReadonlySet<string> = new Set(
   // SAFETY: `pnpm pack --json` prints the archive's manifest, whose `files` lists each packed path, relative to the
   // package; a different shape fails the `.map` below, never passes.
@@ -287,10 +290,10 @@ function archivePath(file: string): string {
   return relative(PACKAGE_ROOT, file);
 }
 
-// The declaration file the compiler reads for a relative import in a declaration: a `.js`, `.mjs` or `.cjs` specifier
-// names its `.d.ts`, `.d.mts` or `.d.cts`.
-function declarationOf(file: string): string {
-  return file.replace(/\.(?<flavour>[cm]?)js$/u, ".d.$<flavour>ts");
+// A path relative to the package's directory that names no file of its archive: one out of the package, or into its own
+// `node_modules`, which the packer never packs.
+function outsideArchive(path: string): boolean {
+  return path === ".." || path.startsWith(`..${sep}`) || path.split(sep).includes("node_modules");
 }
 
 // A specifier that names this package through a public subpath, or another package. Never a relative path (a chunk the
@@ -415,11 +418,11 @@ export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale
 });
 
 // A consumer of one public subpath: a source file of inferred wrappers, each projecting a type the subpath's
-// declarations reach (the translator, a spread of it and each part of it, the options and config, the adapter and
-// request, the switch and its outcome, the catalog and its named styles, a spread of a descriptor, the lint plugin, its
-// rules, a spread of a rule, and each rule's `meta` and `create`), and the `import("…").Name` references each
-// wrapper's emitted declaration must hold: those, through those subpaths, and nothing else, and no `any`. Run under
-// each set of `conditions`, once without any by default.
+// declarations reach (the translator, a spread of it and each part of it, `t.from` with properties assigned to it, the
+// options and config, the adapter and request, the switch and its outcome, the catalog and its named styles, a spread
+// of a descriptor, the lint plugin, its rules, a spread or a narrowing of a rule, and each rule's `meta`, its fields and
+// `create`), and the `import("…").Name` references each wrapper's emitted declaration must hold: those, through those
+// subpaths, and nothing else, and no `any`. Run under each set of `conditions`, once without any by default.
 type Fixture = {
   readonly source: string;
   readonly references: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -439,6 +442,7 @@ export const intlOf = (options: Options) => createIntl(options);
 export const spreadOf = (options: Options) => ({ ...createIntl(options) });
 export const translateOf = (options: Options) => createIntl(options).t;
 export const fromOf = (options: Options) => createIntl(options).t.from;
+export const labelledFromOf = (options: Options) => Object.assign(createIntl(options).t.from, { label: "translation" as const });
 export const formatOf = (options: Options) => createIntl(options).format;
 export const numberOf = (options: Options) => createIntl(options).format.number;
 export const relativeTimeOf = (options: Options) => createIntl(options).format.relativeTime;
@@ -464,6 +468,7 @@ export const nodeOf = (nodes: Parameters<typeof serialize>[0]) => nodes[0];
       ],
       translateOf: [named("/core", "Translate")],
       fromOf: [named("/core", "TranslateFrom")],
+      labelledFromOf: [named("/core", "TranslateFrom")],
       formatOf: [named("/core", "Format")],
       numberOf: [named("/core", "NumberStyle")],
       relativeTimeOf: [named("/core", "RelativeTimeOptions")],
@@ -709,10 +714,10 @@ export const catalog = () => nb;
     },
   },
   "./oxlint": {
-    // Supported: the plugin, its rules (and a spread of one, whose `createOnce` returns a `VisitorWithHooks`), and each
-    // rule's `meta`, `create` and `createOnce`. It stops there: what the `Context` and a visitor hold
-    // (`context.sourceCode`, a handler's node, a report's descriptor) is oxlint's own AST and representation, inlined
-    // from `@oxlint/plugins`, not a projection the package supports.
+    // Supported is the `Rule` type tree: the plugin, its rules (a spread or a narrowing of one: `CreateRule`,
+    // `CreateOnceRule`), each rule's `meta` and its fields, and `create` and `createOnce` with `Context`, `Visitor` and
+    // `VisitorWithHooks`. Not supported is what a `Context` or a visitor handler holds (`context.sourceCode`, a
+    // handler's node, a report's descriptor): oxlint's AST and source representation, inlined from `@oxlint/plugins`.
     source: `import plugin from "${manifest.name}/oxlint";
 export const pluginOf = () => plugin;
 export const rulesOf = () => plugin.rules;
@@ -723,6 +728,15 @@ export const ruleSpreadOf = () => {
   const rule = plugin.rules["extractable"];
   return rule === undefined ? undefined : { ...rule };
 };
+export const createOnceRulesOf = () => Object.values(plugin.rules).filter((rule) => "createOnce" in rule);
+export const createRuleOf = () => {
+  const rule = plugin.rules["extractable"];
+  return rule === undefined || "createOnce" in rule ? undefined : rule;
+};
+export const docsOf = () => plugin.rules["extractable"]?.meta?.docs;
+export const deprecatedOf = () => plugin.rules["extractable"]?.meta?.deprecated;
+export const schemaOf = () => plugin.rules["extractable"]?.meta?.schema;
+export const defaultOptionsOf = () => plugin.rules["extractable"]?.meta?.defaultOptions;
 `,
     references: {
       pluginOf: [named("/oxlint", "Plugin")],
@@ -736,6 +750,12 @@ export const ruleSpreadOf = () => {
         named("/oxlint", "Visitor"),
         named("/oxlint", "VisitorWithHooks"),
       ],
+      createOnceRulesOf: [named("/oxlint", "CreateOnceRule")],
+      createRuleOf: [named("/oxlint", "CreateRule")],
+      docsOf: [named("/oxlint", "RuleDocs")],
+      deprecatedOf: [named("/oxlint", "RuleDeprecatedInfo")],
+      schemaOf: [named("/oxlint", "RuleOptionsSchema")],
+      defaultOptionsOf: [named("/oxlint", "Options")],
     },
   },
   "./vitest": {
@@ -758,11 +778,12 @@ const CONSUMERS = Object.entries<Fixture>(FIXTURES).flatMap(([subpath, fixture])
 // reach. It fails with TS2883 for a type reachable only through a private, hashed chunk, and names an `/internal/*`
 // subpath for one that subpath declares, which the consumer's declarations then depend on without a semver promise.
 // Every type a public declaration names is reachable through a public subpath. The declarations of this package the
-// program read, the entry, each chunk and each file they reference, are checked too: `skipLibCheck` lets an import of a
-// subpath that does not exist, or one the consumer's emit never surfaces, through, and each, with every file it names
-// by a relative specifier or a reference path, must be in the archive by the packer's own list (PACKED). One program
-// per subpath, `/react` under each condition: a consumer that also imports `/core` or `/ui` names the chunk's types
-// through them, which would hide a subpath that does not.
+// program read, the entry, each chunk and each file they reference, are checked too: the compiler checks them, so an
+// import or a reference path that names no file fails the program, and each file the program read must be in the archive
+// by the packer's own list (PACKED), name other packages only through public specifiers (an import of an `/internal/*`
+// subpath the consumer's emit never surfaces), and name its own files only by paths that stay inside the package. One
+// program per subpath, `/react` under each condition: a consumer that also imports `/core` or `/ui` names the chunk's
+// types through them, which would hide a subpath that does not.
 it.each(CONSUMERS)(
   "a consumer's inferred wrappers around %s (conditions %j) emit their types through public subpaths",
   RESOLVES,
@@ -790,17 +811,15 @@ it.each(CONSUMERS)(
           .map((specifier) => `${archivePath(file)}: ${specifier}`)
       )
     ).toEqual([]);
-    // And each file they name by a relative specifier or a `/// <reference path>` is in the archive too.
+    // Each file they name by a relative specifier or a `/// <reference path>` stays inside the package: an absolute path
+    // is where this machine has the file, which breaks once the archive is installed elsewhere (TS6053), and a path out
+    // of the package or into its `node_modules` names a file the archive does not hold, which the check above skips as
+    // an installed package's. The compiler reports one that names no file.
     expect(
       read.flatMap(({ file, specifiers, paths }) =>
-        [
-          ...specifiers
-            .filter((specifier) => specifier.startsWith("."))
-            .map((specifier) => ({ specifier, target: declarationOf(resolve(dirname(file), specifier)) })),
-          ...paths.map((path) => ({ specifier: path, target: resolve(dirname(file), path) })),
-        ]
-          .filter(({ target }) => !PACKED.has(archivePath(target)))
-          .map(({ specifier }) => `${archivePath(file)}: ${specifier}`)
+        [...specifiers.filter((specifier) => specifier.startsWith(".")), ...paths]
+          .filter((path) => isAbsolute(path) || outsideArchive(archivePath(resolve(dirname(file), path))))
+          .map((path) => `${archivePath(file)}: ${path}`)
       )
     ).toEqual([]);
     const emittedNames = specifiersOf("wrappers.d.ts", emitted);
