@@ -32,6 +32,7 @@ import {
   countedServices,
   devServer,
   extractAndTranslate,
+  importBundle,
   it,
   moneyFormats,
   outsideRoot,
@@ -660,12 +661,8 @@ async function buildCatalogs(
   }
 
   project.write("out.mjs", chunk.code);
-  const loaded: unknown = await import(
-    /* @vite-ignore */ `${pathToFileURL(project.path("out.mjs")).href}?${Date.now()}`
-  );
 
-  // A module namespace has a null prototype, so Object() boxes nothing.
-  return new Map(Object.entries(new Object(loaded)));
+  return importBundle(project.path("out.mjs"));
 }
 
 // A bundle export the test built from a PO import, as the runtime gets it.
