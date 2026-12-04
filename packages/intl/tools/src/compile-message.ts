@@ -434,7 +434,8 @@ function candidates(steps: ReadonlyArray<Step>): Array<string | number> {
 }
 
 // Whether the runtime selects the step's arm for `value`: a select takes its key or else `other`; a plural takes
-// `=value`, else the category of value minus offset (coerced to a number, as the runtime does), else `other`.
+// `=value`, else the category of value minus offset (`Number(value)`, as the runtime reads numeric text; other text,
+// which only an `ArgumentKindConflict` message samples, the runtime rejects), else `other`.
 function selects({ select, key }: Step, value: string | number, locale: string): boolean {
   if (select.type === 5) {
     const chosen = Object.hasOwn(select.options, String(value)) ? String(value) : "other";
