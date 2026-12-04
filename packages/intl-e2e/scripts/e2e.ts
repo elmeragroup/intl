@@ -167,6 +167,16 @@ function minimumReleaseAge(): string {
   return age;
 }
 
+// The exact versions exempt from the release age (pnpm-workspace.yaml's `minimumReleaseAgeExclude`) as pnpm reads them
+// in a directory, as compact JSON text (`[]` when the setting is absent), which is also a YAML flow sequence. A consumer
+// installs under the workspace's exemptions too, or a pin the workspace takes before it clears the age (the catalog's
+// `effect`) would not resolve there. The text is pnpm's own reading of the setting, so it is compared, never narrowed.
+function minimumReleaseAgeExclude(cwd: string): string {
+  const excluded = pnpmConfig(cwd, "minimumReleaseAgeExclude");
+
+  return excluded === "undefined" ? "[]" : JSON.stringify(JSON.parse(excluded));
+}
+
 // The `effect` version the default catalog pins, as pnpm parses the catalog, which the consumer installs beside the
 // package as an app on `/effect` does.
 function catalogEffect(): string {
@@ -201,8 +211,8 @@ function consumerTsconfig(types: ReadonlyArray<string>): string {
 // The Effect consumer's own directory, as an app that installs the package and `effect`, without React: a full install
 // of the tarball and the catalog's `effect` by pnpm, the whole tree from the registry as an app gets it (without
 // @schummar/icu-type-parser the type-check would accept any ICU argument, and without the tools' dependencies
-// `loadCatalog` would not load), the release age kept. The consumer and its nb.po beside it, compiled when it runs.
-// Outside the workspace, so nothing else resolves.
+// `loadCatalog` would not load), the release age and its exemptions kept. The consumer and its nb.po beside it,
+// compiled when it runs. Outside the workspace, so nothing else resolves.
 function installEffectConsumer(tarball: string): string {
   const dir = tempDir("intl-effect-");
   copyFileSync(join(effectConsumer, "server.ts"), join(dir, "server.ts"));
@@ -213,11 +223,20 @@ function installEffectConsumer(tarball: string): string {
     `${JSON.stringify({ private: true, type: "module", packageManager: workspaceManifest.packageManager })}\n`
   );
   const workspaceAge = minimumReleaseAge();
-  writeFileSync(join(dir, "pnpm-workspace.yaml"), `minimumReleaseAge: ${workspaceAge}\n`);
+  const workspaceExclude = minimumReleaseAgeExclude(workspaceRoot);
+  writeFileSync(
+    join(dir, "pnpm-workspace.yaml"),
+    `minimumReleaseAge: ${workspaceAge}\nminimumReleaseAgeExclude: ${workspaceExclude}\n`
+  );
   const age = pnpmConfig(dir, "minimumReleaseAge");
+  const exclude = minimumReleaseAgeExclude(dir);
 
   if (age !== workspaceAge) {
     process.stderr.write(`effect consumer: pnpm reads minimumReleaseAge ${age} in ${dir}\n`);
+    process.exit(1);
+  }
+  if (exclude !== workspaceExclude) {
+    process.stderr.write(`effect consumer: pnpm reads minimumReleaseAgeExclude ${exclude} in ${dir}\n`);
     process.exit(1);
   }
 

@@ -13,20 +13,20 @@ catalogs:
       specifier: 1.0.1
       version: 1.0.1
     '@effect/platform-node-shared':
-      specifier: 4.1.3
-      version: 4.1.3
+      specifier: 4.2.0
+      version: 4.2.0
     '@effect/tsgo':
       specifier: 0.70.0
       version: 0.70.0
     '@effect/vitest':
-      specifier: 4.1.3
-      version: 4.1.3
+      specifier: 4.2.0
+      version: 4.2.0
     '@elmeragroup/fuse':
       specifier: 0.1.0-canary.208
       version: 0.1.0-canary.208
     '@elmeragroup/internal':
-      specifier: 0.2.0-canary.27
-      version: 0.2.0-canary.27
+      specifier: 0.2.0-canary.28
+      version: 0.2.0-canary.28
     '@fontsource/inter':
       specifier: 5.3.0
       version: 5.3.0
@@ -70,8 +70,8 @@ catalogs:
       specifier: 5.2.0
       version: 5.2.0
     effect:
-      specifier: 4.1.3
-      version: 4.1.3
+      specifier: 4.2.0
+      version: 4.2.0
     eslint-plugin-turbo:
       specifier: 2.11.10
       version: 2.11.10
@@ -150,8 +150,8 @@ catalogs:
       version: 19.3.1
   release:
     effect:
-      specifier: 4.1.7
-      version: 4.1.7
+      specifier: 4.2.0
+      version: 4.2.0
 
 importers:
 
@@ -165,7 +165,7 @@ importers:
         version: 0.70.0
       '@elmeragroup/internal':
         specifier: 'catalog:'
-        version: 0.2.0-canary.27
+        version: 0.2.0-canary.28
       '@elmeragroup/typescript-config':
         specifier: workspace:*
         version: link:tooling/typescript
@@ -177,7 +177,7 @@ importers:
         version: 26.6.5
       effect:
         specifier: catalog:release
-        version: 4.1.7
+        version: 4.2.0
       eslint-plugin-turbo:
         specifier: 'catalog:'
         version: 2.11.10(eslint@10.15.0(jiti@2.7.0))(turbo@2.11.10)
@@ -259,13 +259,13 @@ importers:
     dependencies:
       '@effect/platform-node-shared':
         specifier: 'catalog:'
-        version: 4.1.3(effect@4.1.3)
+        version: 4.2.0(effect@4.2.0)
       '@elmeragroup/intl':
         specifier: workspace:*
         version: link:../../packages/intl
       effect:
         specifier: 'catalog:'
-        version: 4.1.3
+        version: 4.2.0
       srvx:
         specifier: 'catalog:'
         version: 1.0.8
@@ -434,10 +434,10 @@ importers:
     devDependencies:
       '@effect/platform-node-shared':
         specifier: 'catalog:'
-        version: 4.1.3(effect@4.1.3)
+        version: 4.2.0(effect@4.2.0)
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.1.3(effect@4.1.3)(vitest@5.0.5(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)))
+        version: 4.2.0(effect@4.2.0)(vitest@5.0.5(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)))
       '@elmeragroup/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript
@@ -458,7 +458,7 @@ importers:
         version: 19.3.0(@types/react@19.3.0)
       effect:
         specifier: 'catalog:'
-        version: 4.1.3
+        version: 4.2.0
       jsdom:
         specifier: 'catalog:'
         version: 29.1.1
@@ -840,11 +840,11 @@ packages:
     resolution: {integrity: sha512-gdkFe/Z4KU1q8Y5S3GYScXGcOnO56dgWwIs5+97Ij1VIKISItOIUlCXUq4VLbdnRclF+SSQ49sLsn3KeV111AA==}
     engines: {node: '>=20.19.0'}
 
-  '@effect/platform-node-shared@4.1.3':
-    resolution: {integrity: sha512-zcFjbgWuT66NJHi6cCx8/BywQ/pR8I3wSd4GsNolMjwlvMRDELUodTxEPOhwt+sAVekueFPf1lyCS2I05Svnfw==}
+  '@effect/platform-node-shared@4.2.0':
+    resolution: {integrity: sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.1.3
+      effect: ^4.2.0
 
   '@effect/tsgo-darwin-arm64@0.70.0':
     resolution: {integrity: sha512-U4mT3LGxxFy6pgypLn8Syv7KKdFpbm5+RMNRimgPZkRyiuQRlk5K2REqKcHti3WtVmTLzdUrqWvd0X8xLIyC9A==}
@@ -885,10 +885,10 @@ packages:
     resolution: {integrity: sha512-kZwLZaAT4of8wu1sTRnk2IZpbjHGQSBKGvfw+nYw2iuvJlkIS0BNYcwA0ohoLPRffUKUP6PY7iBW5Ag4DUxh+Q==}
     hasBin: true
 
-  '@effect/vitest@4.1.3':
-    resolution: {integrity: sha512-HgwaaL0BqPX1/tXWQxa1+AfWjcWdJs/+sgxkOTXVDOJuqYpgqDkvZfVdwh1CJ9iNAS7Xx370ranRcNC4X+3v+A==}
+  '@effect/vitest@4.2.0':
+    resolution: {integrity: sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA==}
     peerDependencies:
-      effect: ^4.1.3
+      effect: ^4.2.0
       vitest: '>=5.0.0 <6.0.0'
 
   '@elmeragroup/fuse@0.1.0-canary.208':
@@ -907,8 +907,8 @@ packages:
       tailwindcss:
         optional: true
 
-  '@elmeragroup/internal@0.2.0-canary.27':
-    resolution: {integrity: sha512-FwvzhkAUSf6hCjfyow7bQsPgbc73ktw2m0QvjmgLXTLkMq1BgV820W1abdnE/xqC8An0IgnhlZZhGwhOHYNRAw==}
+  '@elmeragroup/internal@0.2.0-canary.28':
+    resolution: {integrity: sha512-RLXXZIDbsEWXsKae0tjVaKKtnX+spQDBnDjAl0SUA4PrU3+PZUCImdYfVE2J7LQQL+e0acZ+iPl65emMhmMuFQ==}
     engines: {node: '>=24.13.0 <25'}
 
   '@emnapi/core@2.0.0-beta.2':
@@ -3000,11 +3000,8 @@ packages:
       oxc-resolver:
         optional: true
 
-  effect@4.1.3:
-    resolution: {integrity: sha512-QWNEu35groH/78Ejq01lZGt8U0sF1P4nrhbcAZz5WffcS27bUUK9C/db+xWWUwNYUvFD5SrSLE0mFGtwyP0PCQ==}
-
-  effect@4.1.7:
-    resolution: {integrity: sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==}
+  effect@4.2.0:
+    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
 
   electron-to-chromium@1.5.488:
     resolution: {integrity: sha512-Uox8y5IeRGB/uXNMNSPfWaiI5/8d/2XG125oc+f2C5JniHcoMxsbCXcVFRZnIsdrgPwZQ6/k5SbSxhBirqQPuA==}
@@ -4502,8 +4499,8 @@ packages:
     resolution: {integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA==}
     engines: {node: '>=0.10.0'}
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -4881,11 +4878,11 @@ snapshots:
 
   '@csstools/css-tokenizer@4.0.3': {}
 
-  '@effect/platform-node-shared@4.1.3(effect@4.1.3)':
+  '@effect/platform-node-shared@4.2.0(effect@4.2.0)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.1.3
-      ws: 8.23.0
+      effect: 4.2.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -4921,9 +4918,9 @@ snapshots:
       '@effect/tsgo-win32-arm64': 0.70.0
       '@effect/tsgo-win32-x64': 0.70.0
 
-  '@effect/vitest@4.1.3(effect@4.1.3)(vitest@5.0.5(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)))':
+  '@effect/vitest@4.2.0(effect@4.2.0)(vitest@5.0.5(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)))':
     dependencies:
-      effect: 4.1.3
+      effect: 4.2.0
       vitest: 5.0.5(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1))
 
   '@elmeragroup/fuse@0.1.0-canary.208(@tanstack/react-table@9.2.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.3)':
@@ -4950,10 +4947,10 @@ snapshots:
       - '@types/react'
       - date-fns
 
-  '@elmeragroup/internal@0.2.0-canary.27':
+  '@elmeragroup/internal@0.2.0-canary.28':
     dependencies:
       '@oxlint/plugins': 1.95.0
-      effect: 4.1.7
+      effect: 4.2.0
       tsrs: 7.1.0-beta.tsrs5
       undici: 8.14.0
 
@@ -6436,9 +6433,7 @@ snapshots:
 
   dts-resolver@3.0.0: {}
 
-  effect@4.1.3: {}
-
-  effect@4.1.7: {}
+  effect@4.2.0: {}
 
   electron-to-chromium@1.5.488: {}
 
@@ -8041,7 +8036,7 @@ snapshots:
 
   word-wrap@1.2.5: {}
 
-  ws@8.23.0: {}
+  ws@8.23.1: {}
 
   xml-name-validator@5.0.0: {}
 

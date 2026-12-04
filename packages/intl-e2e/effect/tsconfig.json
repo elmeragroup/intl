@@ -17,7 +17,7 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        // The consumer serves Web requests through effect/http, which effect 4.1 marks unstable; the published
+        // The consumer serves Web requests through effect/http, which effect 4.2 marks unstable; the published
         // packages depend on none of it.
         "allowedUnstableApis": [
           "effect/http/HttpRouter",

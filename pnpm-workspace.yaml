@@ -15,7 +15,7 @@ catalog:
   "@changesets/read": 1.0.1
   # First-party lint plugins (`@elmeragroup/internal/oxlint*`) and the release engine (`/release`); bump with the exclude
   # entry below, and the `release` catalog's effect with it.
-  "@elmeragroup/internal": 0.2.0-canary.27
+  "@elmeragroup/internal": 0.2.0-canary.28
   # The oxlint release the workspace lints with. @elmeragroup/internal brings its own, newer copy for its plugins.
   "@oxlint/plugins": 1.93.0
   "@types/node": 26.6.5
@@ -50,13 +50,13 @@ catalog:
   # Bundled into @elmeragroup/intl's tools (their PO codec) and the optional peer of `@elmeragroup/intl/effect`. It is
   # also the peer range's floor: the version we promise is the version we test. The release scripts take the `release`
   # catalog's effect instead.
-  effect: 4.1.3
+  effect: 4.2.0
   # effect's Node platform services (the CLI's Stdio): released with effect and pinned to the same version. Never
   # @effect/platform-node, whose required redis peer auto-installs 15 MB and which adds undici.
-  "@effect/platform-node-shared": 4.1.3
+  "@effect/platform-node-shared": 4.2.0
   # effect's Vitest integration (it.effect, TestClock), released with effect and pinned to the same version. The tools'
   # watch tests drive its debounce and poll on the test clock.
-  "@effect/vitest": 4.1.3
+  "@effect/vitest": 4.2.0
 
   # Host frameworks: the adapters' peers, and the e2e fixture apps that run on them. @next/mdx and @mdx-js/loader also
   # compile the docs site's MDX pages.
@@ -98,7 +98,7 @@ catalogs:
   # The packages keep the default catalog's effect, which the tools bundle; scripts/peer-floors.ts swaps no floor
   # into this catalog. Bump with @elmeragroup/internal.
   release:
-    effect: 4.1.7
+    effect: 4.2.0
   react19:
     "@types/react": 19.3.0
     "@types/react-dom": 19.3.0
@@ -115,9 +115,9 @@ catalogs:
     "@tanstack/react-start": 1.168.0
     # effect's floor, and the platform and test packages released with it. Equal to the catalog today; listed so the
     # job keeps installing the floor after a catalog bump.
-    "@effect/platform-node-shared": 4.1.3
-    "@effect/vitest": 4.1.3
-    effect: 4.1.3
+    "@effect/platform-node-shared": 4.2.0
+    "@effect/vitest": 4.2.0
+    effect: 4.2.0
     # In lockstep with next, as in the catalog.
     "@next/mdx": 16.4.0
     next: 16.4.0
@@ -141,4 +141,9 @@ minimumReleaseAge: 4320
 
 minimumReleaseAgeExclude:
   # Canary line of the in-house tooling package; bump this exact entry with the catalog pin.
-  - "@elmeragroup/internal@0.2.0-canary.27"
+  - "@elmeragroup/internal@0.2.0-canary.28"
+  # effect 4.2.0 and the packages released with it (2026-12-02), which @elmeragroup/internal@0.2.0-canary.28 depends on
+  # and effect/ui needs. Drop these three once they pass minimumReleaseAge (2026-12-05 04:38 UTC).
+  - "effect@4.2.0"
+  - "@effect/platform-node-shared@4.2.0"
+  - "@effect/vitest@4.2.0"
