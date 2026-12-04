@@ -176,6 +176,33 @@ describe("dry-format", () => {
     ).toBe("inner other");
   });
 
+  // `{x0, number}` beside an `<x0>` tag: one name for a value and a tag renderer, which no value satisfies. The catalog
+  // compile is the layer that catches it, at the top level and with both uses in one arm of a select on another name.
+  it.each(["{x0, number} <x0>a</x0>", "{s, select, a {{x0, number} <x0>b</x0>} other {O}}"])(
+    "fails %s, a number and a tag on one name (branch pass)",
+    (source) => {
+      expect(problems("en", [{ source, translation: "" }]).map(({ key, pass }) => [key, pass])).toEqual([
+        [source, "branch"],
+      ]);
+    }
+  );
+
+  // Out of the compiler's contract: n is a select's text and a number, an `ArgumentKindConflict` that `check` rejects.
+  // Its dry run selects `other` with text, which `{n, number}` now rejects (#121); origin/main compiled it, and a caller
+  // passing that text got `NaN`. Oracle: the stated contract, the number slot's report on n (the sample is the
+  // compiler's own).
+  it("fails a select on an argument a number also reads, where its sample is text (branch pass)", () => {
+    const source = "{n, select, 1 {one} other {{n, number}}}";
+
+    const failures = problems("en", [{ source, translation: "" }]).map(({ key, pass, reason }) => [
+      key,
+      pass,
+      reason.startsWith('Value for "n" must be of type number '),
+    ]);
+
+    expect(failures).toEqual([[source, "branch", true]]);
+  });
+
   // n = 5 is `other` in en, so it selects the outer `other` and then the inner `=5`.
   it("samples nested plurals on one argument with one value", () => {
     const source = "{n, plural, one {one} other {{n, plural, =5 {five} other {many}}}}";
