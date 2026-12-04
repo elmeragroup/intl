@@ -1,8 +1,18 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { BuildEnvironmentOptions, InlineConfig, Rolldown, ViteDevServer } from "vite";
 import { createBuilder, createServer } from "vite";
 import { expect, test } from "vitest";
@@ -201,6 +211,24 @@ export async function watchBuild(
   );
 }
 
+// How many bundles `importBundle` has imported: each import's URL query, so every call loads the file as it is then.
+let bundleImports = 0;
+
+/**
+ * Imports the bundle a build wrote at `path` afresh (never Node's cached module of an earlier build), a failed import
+ * rejecting as it is.
+ *
+ * @param path - The bundle's absolute path.
+ * @returns Its exports by name.
+ */
+export async function importBundle(path: string): Promise<ReadonlyMap<string, unknown>> {
+  bundleImports += 1;
+  const loaded: unknown = await import(/* @vite-ignore */ `${pathToFileURL(path).href}?${bundleImports}`);
+
+  // A module namespace has a null prototype, so Object() boxes nothing.
+  return new Map(Object.entries(new Object(loaded)));
+}
+
 /**
  * `elmera-intl extract` or `check` on the project, silent.
  *
@@ -393,16 +421,57 @@ export function countedServices(
   return { layer, counts: () => [counts.built, counts.disposed] };
 }
 
+// How far each save moves a file's modification time past the one it replaces, in whole seconds. Rolldown's poll
+// watcher (content hashing off) reports a file only once its mtime is strictly newer than its baseline, and a
+// filesystem stamps mtimes at its own granularity: 1 s on HFS+ and ext3, 2 s on FAT. Two saves inside one interval
+// share a stamp, and the second goes unreported; a whole step of 2 s survives the coarsest of them.
+const MTIME_STEP_S = 2;
+
 /**
- * Writes `text` to `file` (relative to the root, under every watcher's watch), again each probe interval, until each
- * watcher reports it. Rolldown registers a run's watch files after the run, with no event for it, and never reports a
- * change made before then: under load, 9 of 20 configs created after a run's END were never reported (the probe in
- * `.ref`), and one created just after another reported change was missed by the rebuild that change started. A
- * rewrite after the registration is reported, whatever the timing.
+ * Writes `text` to `file`, its modification time set a whole `MTIME_STEP_S` past `than`'s (the file itself by
+ * default; the file a temporary one is renamed over, for an atomic save), so the watcher sees the save as newer
+ * whatever the filesystem's timestamp granularity. When `than` does not exist, there is no time to pass, and the write
+ * keeps its own.
+ *
+ * @param project - The project.
+ * @param file - The file to write, relative to the root.
+ * @param text - Its text.
+ * @param than - The file whose modification time the write must pass, relative to the root.
+ */
+export function writeNewer(project: Project, file: string, text: string, than: string = file): void {
+  const before = statSync(project.path(than), { throwIfNoEntry: false });
+  project.write(file, text);
+
+  if (before !== undefined) {
+    const time = Math.floor(before.mtimeMs / 1000) + MTIME_STEP_S;
+    utimesSync(project.path(file), time, time);
+  }
+}
+
+/**
+ * Whether a watch build is at rest: its last run has ended, and that run started after every change its watcher had
+ * reported, so no reported change waits for a run.
+ *
+ * @param log - The build's log.
+ * @returns Whether it is at rest.
+ */
+export function quiet(log: WatchLog): boolean {
+  return log.settled() && log.runs.at(-1)?.after === log.changes.length;
+}
+
+/**
+ * Saves `text` to `file` (relative to the root, under every watcher's watch) with `writeNewer`, again each probe
+ * interval, until each watcher has reported a change to it since this call began, then waits until every build is at
+ * rest (`quiet`). Each probe looks for the reports before it saves, so the probe that sees them saves no more; at rest,
+ * each build's last run started after every change its watcher had reported by then. A save repeats because Rolldown
+ * registers the files a run's scan found before it renders, and its poll watcher takes their baseline on a later scan,
+ * with no event for it; a change made before that baseline is never reported: under load, 9 of 20 configs created
+ * after a run's END were never reported (the probe in `.ref`), and one created just after another reported change was
+ * missed by the rebuild that change started. A save after the baseline is reported, whatever the timing.
  *
  * @param project - The project.
  * @param builds - The watchers that must report it.
- * @param file - The file, relative to the root.
+ * @param file - The file, relative to the root, as the watchers report it.
  * @param text - Its text.
  */
 export async function untilReported(
@@ -411,16 +480,21 @@ export async function untilReported(
   file: string,
   text: string
 ): Promise<void> {
+  const marks = builds.map((log) => ({ log, from: log.changes.length }));
   await expect
     .poll(
       () => {
-        project.write(file, text);
+        if (marks.every(({ log, from }) => log.changes.slice(from).includes(file))) {
+          return true;
+        }
+        writeNewer(project, file, text);
 
-        return builds.map(({ changes }) => changes.includes(file));
+        return false;
       },
       { ...project.guard(), interval: PROBE_INTERVAL_MS }
     )
-    .toEqual(builds.map(() => true));
+    .toBe(true);
+  await expect.poll(() => builds.every((log) => quiet(log)), project.guard()).toBe(true);
 }
 
 /**

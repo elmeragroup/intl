@@ -12,7 +12,8 @@ import { intl, intlCatalogs } from "@elmeragroup/intl/vite";
 //   is (an untranslated message renders its English source). src/dev.ts runs this build into dist-dev, its own
 //   directory, and only then starts the server over it, so the two agree while a message waits for its translation, as
 //   a dev server and its browser do on the other hosts; its header says which watch sees which change and rebuilds.
-//   Not `vite build --watch`: at vite 8.3.4 it does not rebuild when only a PO file changes, so the client goes stale.
+//   Not `vite build --watch`: src/dev.ts builds the client and starts the server from the same snapshot of the app's
+//   inputs.
 //   `elmera-intl extract --watch` keeps the POs in step with the source.
 export default defineConfig(({ mode }) => ({
   plugins: mode === "development" ? [intlCatalogs()] : [...intl()],

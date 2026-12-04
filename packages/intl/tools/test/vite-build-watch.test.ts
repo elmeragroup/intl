@@ -1,10 +1,22 @@
-import { realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from "vite";
 import { build as viteBuild } from "vite";
 import { describe, expect } from "vitest";
 
-import { intl } from "../src/vite";
+import { intl, intlCatalogs } from "../src/vite";
 import type { Project } from "./project-fixture";
 import type { WatchLog } from "./vite-project";
 import {
@@ -13,46 +25,21 @@ import {
   CONFIG,
   extract,
   extractAndTranslate,
+  importBundle,
   it,
   moneyFormats,
   outsideRoot,
   PROBE_INTERVAL_MS,
+  quiet,
   untilReported,
   useMoneyFormats,
   viteConfig,
   watchBuild,
+  writeNewer,
 } from "./vite-project";
 
 // A source the extractor rejects: a call to `t` with a key it cannot read (ExtractFailed).
 const BROKEN = `import { useT } from "@elmeragroup/intl/react";\nexport const C = () => {\n  const t = useT();\n  const key = "Hello";\n  return t(key);\n};\n`;
-
-// Whether the watch build is at rest: its last run has ended, and it started after every change reported, so no change
-// waits for a run.
-function quiet(log: WatchLog): boolean {
-  return log.settled() && log.runs.at(-1)?.after === log.changes.length;
-}
-
-// Writes `text` to `file`, again each probe interval, until the watcher reports it after its first `from` changes,
-// then waits until the build is at rest.
-async function untilRewriteReported(
-  project: Project,
-  log: WatchLog,
-  file: string,
-  text: string,
-  from: number
-): Promise<void> {
-  await expect
-    .poll(
-      () => {
-        project.write(file, text);
-
-        return log.changes.slice(from).includes(file);
-      },
-      { ...project.guard(), interval: PROBE_INTERVAL_MS }
-    )
-    .toBe(true);
-  await expect.poll(() => quiet(log), project.guard()).toBe(true);
-}
 
 // `relative` under the project's canonical root: Vite resolves its root through links, so the check's sources are
 // joined to it.
@@ -458,12 +445,147 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     }
     await expect.poll(() => quiet(log), project.guard()).toBe(true);
     const inert = project.read("src/inert.ts");
-    await untilRewriteReported(project, log, "src/inert.ts", inert, 0);
-    await untilRewriteReported(project, log, "src/inert.ts", inert, log.changes.length);
+    await untilReported(project, [log], "src/inert.ts", inert);
+    await untilReported(project, [log], "src/inert.ts", inert);
 
     expect({
       outcomes: log.runs.map((run) => run.outcomes.at(-1)),
       changes: log.changes.filter((change) => change !== "src/inert.ts"),
     }).toEqual({ outcomes: log.runs.map(() => "BUNDLE_END"), changes: [] });
   });
+});
+
+// The bundle `catalogWatch`'s build writes under `dist`, named here rather than by Vite's library default, which
+// follows the nearest package.json (its name, and its type for the extension).
+const BUNDLE = "main.mjs";
+
+// The catalog the watch build's bundle exports (`C`, the re-exported PO import), as JSON.
+async function emittedCatalog(project: Project): Promise<string> {
+  return JSON.stringify((await importBundle(project.path(`dist/${BUNDLE}`))).get("C"));
+}
+
+// Whether this process is denied the read of a file with no read permission: not as root, which reads any file.
+function readsDenied(): boolean {
+  const dir = mkdtempSync(join(tmpdir(), "elmera-intl-read-probe-"));
+  try {
+    const probe = join(dir, "probe");
+    writeFileSync(probe, "");
+    chmodSync(probe, 0o000);
+    try {
+      readFileSync(probe);
+
+      return false;
+    } catch {
+      return true;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The PO every catalog import below compiles, as the watcher reports it.
+const PO = "messages/nb.po";
+
+// A `vite build --watch` with `intlCatalogs()` alone, of an entry that re-exports the PO import `specifier`, once its
+// first run has ended.
+async function catalogWatch(project: Project, specifier: string): Promise<WatchLog> {
+  project.write("src/page.tsx", `export { default as C } from ${JSON.stringify(specifier)};\n`);
+  const [log, ...others] = await watchBuild(project, { plugins: [intlCatalogs()] }, BUILD_WATCH, {
+    lib: { entry: "src/main.ts", formats: ["es"], fileName: () => BUNDLE },
+  });
+
+  if (log === undefined || others.length > 0) {
+    throw new Error(
+      `expected one environment's watch build, got ${others.length + (log === undefined ? 0 : 1)}`
+    );
+  }
+  await expect.poll(() => quiet(log), project.guard()).toBe(true);
+
+  return log;
+}
+
+// The PO with `text` as the msgid of "Hello", with an argument: the English catalog (`?source`) is the msgids, and a
+// msgid that renders as its own source is left out of it.
+function withMsgid(po: string, text: string): string {
+  return po.replace('msgid "Hello"', `msgid ${JSON.stringify(`${text} {name}`)}`);
+}
+
+// Each PO import a build watch re-exports, and the PO with `text` as the message of "Hello" its catalog holds.
+const IMPORTS = [
+  {
+    specifier: "../messages/nb.po",
+    // The translation of "Hello".
+    edit: (po: string, text: string) => po.replace('msgstr "Hei"', `msgstr ${JSON.stringify(text)}`),
+  },
+  { specifier: "../messages/nb.po?source", edit: withMsgid },
+];
+
+// Unit under test: the `*.po` load hook of `intlCatalogs()` alone (as a Vitest config or a development build uses it)
+// in `vite build --watch` (#166): its watch of the imported PO. Oracle, by hand: the text each save writes to the PO,
+// whose message (a translation for the `nb` import, a msgid for `?source`) the compiled catalog holds verbatim, so the
+// bundle holds it once a run compiled that save. Only the PO changes, so only a watch on it rebuilds.
+describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
+  it.for(IMPORTS)(
+    "rebuilds $specifier on an in-place save, a save by rename and a save after it",
+    async ({ specifier, edit }, { project }) => {
+      const po = project.read(PO);
+      const log = await catalogWatch(project, specifier);
+      expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
+      // Once: the PO saved as it is until the watcher reports it, so its watch is live before the first edit.
+      await untilReported(project, [log], PO, po);
+
+      // Each edit saved exactly once, after the previous edit's rebuild is at rest: the watch is live and no other
+      // write is pending, so the change reported next, and the run after it, are this save's alone.
+      const rebuildsOn = async (text: string, save: (contents: string) => void) => {
+        const from = log.changes.length;
+        save(edit(po, text));
+        await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
+        await expect.poll(() => quiet(log), project.guard()).toBe(true);
+        expect(await emittedCatalog(project)).toContain(text);
+      };
+      await rebuildsOn("Edited in place", (contents) => {
+        writeNewer(project, PO, contents);
+      });
+      // An editor's atomic save: the text written to a temporary file, renamed over the PO.
+      await rebuildsOn("Edited by rename", (contents) => {
+        writeNewer(project, `${PO}.next`, contents, PO);
+        renameSync(project.path(`${PO}.next`), project.path(PO));
+      });
+      // The PO is now another file at the same path.
+      await rebuildsOn("Edited after the rename", (contents) => {
+        writeNewer(project, PO, contents);
+      });
+    }
+  );
+
+  // Oracle, also: an unclosed argument is no ICU message, so the PO does not compile until the save repairs it. A
+  // `?source` id names no file, so only the hook's registration on failure rebuilds it (Rolldown watches a failed load
+  // of a plain PO path itself, so that import goes red on no regression of the hook).
+  it("rebuilds a ?source import that failed to compile on a PO-only repair", async ({ project }) => {
+    const po = project.read(PO);
+    project.write(PO, withMsgid(po, "Broken {"));
+    const log = await catalogWatch(project, "../messages/nb.po?source");
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(/catalog does not compile/u);
+
+    await untilReported(project, [log], PO, withMsgid(po, "Repaired"));
+    expect(await emittedCatalog(project)).toContain("Repaired");
+  });
+
+  // Oracle, also: a file its reader may not read fails the read (EACCES), so the compile throws at its read of the PO,
+  // and only a watch registered before the compile sees the save that restores it (a `?source` id names no file).
+  // Staged by permissions, the one way a PO the bundler resolved cannot be read (a directory or a missing file does not
+  // resolve), so skipped where they deny no read (root reads any file).
+  it.skipIf(!readsDenied())(
+    "rebuilds a ?source import whose PO was unreadable once a PO-only save restores it",
+    async ({ project }) => {
+      const po = project.read(PO);
+      chmodSync(project.path(PO), 0o000);
+      const log = await catalogWatch(project, "../messages/nb.po?source");
+      expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(/EACCES/u);
+
+      chmodSync(project.path(PO), 0o644);
+      await untilReported(project, [log], PO, withMsgid(po, "Readable again"));
+      expect(await emittedCatalog(project)).toContain("Readable again");
+    }
+  );
 });
