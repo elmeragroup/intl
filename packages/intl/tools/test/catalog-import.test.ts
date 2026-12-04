@@ -171,8 +171,8 @@ it("refuses ?source on any PO when en is configured, naming en's catalog, and co
 // file the app can import:
 // - a link before a `..` (`current -> releases/v1`, `<root>/current/../{locale}.po`): resolving it names
 //   `releases/en.po`, and collapsing the pattern lexically names `en.po` at the root; the config's path is neither;
-// - `intl/en.po` linked to a directory named `intl/english.po`: resolving it names that directory, which no host
-//   imports and `check` reports missing as `intl/en.po`.
+// - `intl/en.po` linked to a directory named `intl/english.po`: resolving it would put that directory in the hint,
+//   which no host imports as a catalog; the config's `intl/en.po` is the path to name.
 it.for([
   {
     name: "a link before a `..` in the pattern",
