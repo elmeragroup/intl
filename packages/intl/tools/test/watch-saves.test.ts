@@ -5,6 +5,8 @@ import { existsSync, linkSync, mkdirSync, readdirSync, symlinkSync } from "node:
 import { relative } from "node:path";
 
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
+import { extractCatalogs } from "../src/catalog-sync";
+import { projectServices } from "../src/project-services";
 import type { SyncResult, WatchMode } from "../src/watch";
 import type { Project } from "./project-fixture";
 import {
@@ -13,6 +15,7 @@ import {
   component,
   deliveredEvents,
   it,
+  projectConfig,
   startWatch,
   wrapped,
 } from "./watch-project";
@@ -250,7 +253,7 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
         const files = CatalogFiles.layer({
           ...NODE_CATALOG_FILES,
           read: (path) => {
-            const text = NODE_CATALOG_FILES.read(path);
+            const bytes = NODE_CATALOG_FILES.read(path);
 
             if (path === sv && nbWritten && !saved) {
               saved = true;
@@ -262,7 +265,7 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
               );
             }
 
-            return text;
+            return bytes;
           },
           write: (path, text, holds) => {
             const outcome = NODE_CATALOG_FILES.write(path, text, holds);
@@ -464,7 +467,7 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
 
   // A translator copies a catalog the watch wrote onto another: nb.po, saved with "Ready" before its source, is left
   // as it is when the source arrives, and only sv.po is written; then nb's first text is copied over sv.po. The copy is
-  // no text sv's path read back after the watch's writes, so it syncs. Oracle: the contract by hand: sv.po ends with
+  // not the bytes the watch's last sync left on sv's path, so it syncs. Oracle: the contract by hand: sv.po ends with
   // "Ready" again, written by the sync after the copy.
   it.effect("syncs a catalog another catalog's earlier text is copied onto", ({ project }) =>
     Effect.gen(function* () {
@@ -489,43 +492,82 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
     })
   );
 
-  // A translator copies one catalog onto another in the moment after the sync wrote both and before it read them back
-  // for its record (a tap on the storage's write of sv): sv.po then holds nb's new text, which this sync wrote to
-  // another path, one whose snapshot was another existing catalog. Oracle: the contract by hand: the record takes a
-  // read-back only when it is a text this sync wrote over that path's own snapshot, so the copy is a change and starts
-  // another sync. The sync that added "Ready" wrote both catalogs, and the one after the copy writes sv.po alone, which
-  // ends with its own catalog again.
-  it.effect(
-    "syncs a catalog copied onto another between the sync's writes and its read-back",
-    ({ project }) =>
+  // A translator copies one catalog onto another in the moment after the sync wrote both and before it took its record
+  // (a tap on the storage's write of sv, the sync's last catalog): sv.po then holds the bytes this sync just wrote to
+  // nb.po. The two catalogs read alike when the watch's first sync, at its start, read them: both absent, as in a new
+  // project, or both holding the same bytes. Keyed by what a catalog read as, the copy was taken for the sync's own
+  // write and never synced (#145). Native events the test delivers: only sv.po's, so nothing but the copy can start
+  // another sync. Oracle: the contract by hand: the record vouches for a path only while it holds the bytes this sync
+  // wrote to that path, so the copy is a change and starts another sync, which writes sv.po alone, with its own header;
+  // then each catalog holds the bytes a sync wrote to it, so an event for either is the watch's own and starts none.
+  it.effect.each([
+    { read: "both absent", both: undefined },
+    { read: "both holding the same bytes", both: 'msgid ""\nmsgstr ""\n' },
+  ])(
+    "syncs a catalog copied onto another between the sync's writes and its record, $read",
+    ({ both }, { project }) =>
       Effect.gen(function* () {
         project.write("elmera-intl.json", TWO_LOCALES);
+        // The catalogs' directory, made before the watch starts, so it listens to it (catalogs absent or not).
+        mkdirSync(project.path("messages"));
+        if (both !== undefined) {
+          project.write("messages/nb.po", both);
+          project.write("messages/sv.po", both);
+        }
         const reports = recorded(project);
         let copied = false;
-        // Right after the sync writes sv, its last catalog, and before it takes its record.
-        const files = afterCatalogWrite(
-          project.path("messages/sv.po"),
-          () => {
-            copied = true;
-            project.write("messages/sv.po", project.read("messages/nb.po"));
-          },
-          (text) => text.includes('msgid "Ready"')
-        );
-        yield* startWatch(project, { files, report: reports.report });
-        project.write("src/ready.tsx", component("Ready"));
-        for (let debounce = 0; debounce < 5; debounce += 1) {
-          yield* TestClock.adjust("1 second");
-        }
-
-        expect({ copied, lines: reports.lines }).toEqual({
-          copied: true,
-          lines: [
-            "wrote messages/nb.po, messages/sv.po",
-            "wrote messages/nb.po, messages/sv.po",
-            "wrote messages/sv.po",
-          ],
+        const files = afterCatalogWrite(project.path("messages/sv.po"), () => {
+          copied = true;
+          project.write("messages/sv.po", project.read("messages/nb.po"));
         });
-        expect(project.read("messages/sv.po")).toMatch(/"Language: sv\\n"[\s\S]*msgid "Ready"/u);
+        const events = deliveredEvents();
+        yield* startWatch(project, { files, mode: NATIVE, events: events.layer, report: reports.report });
+        const first = { copied, lines: [...reports.lines] };
+        events.listener(project.path("messages")).change("change", "sv.po");
+        yield* TestClock.adjust("1 second");
+        const after = reports.lines.slice(first.lines.length);
+        // Both catalogs now hold the bytes a sync wrote to them: their events start no sync.
+        events.listener(project.path("messages")).change("change", "nb.po");
+        events.listener(project.path("messages")).change("change", "sv.po");
+        yield* TestClock.adjust("1 second");
+
+        expect({ first, after, own: reports.lines.slice(first.lines.length + after.length) }).toEqual({
+          first: { copied: true, lines: ["wrote messages/nb.po, messages/sv.po"] },
+          after: ["wrote messages/sv.po"],
+          own: [],
+        });
+        expect(project.read("messages/sv.po")).toContain(String.raw`"Language: sv\n"`);
+      })
+  );
+
+  // A sync that leaves one catalog as it read it vouches for the bytes it read there. nb.po already holds exactly what
+  // the sync plans for it (an `extract` with nb alone configured wrote it), and sv.po is absent, so the watch's first
+  // sync writes sv.po alone; right after that write, before the sync takes its record, a translator copies the new sv.po
+  // over nb.po. Native events the test delivers: only nb.po's. Oracle: the contract by hand: the record holds the bytes
+  // nb.po was read as, not what it holds when the record is taken, so the copy is a change and starts another sync,
+  // which writes nb.po alone, with its own header again.
+  it.effect(
+    "syncs a catalog the sync left as it was, copied over before the sync took its record",
+    ({ project }) =>
+      Effect.gen(function* () {
+        yield* extractCatalogs(projectConfig(project)).pipe(Effect.provide(projectServices()));
+        const seeded = project.read("messages/nb.po");
+        project.write("elmera-intl.json", TWO_LOCALES);
+        const reports = recorded(project);
+        const files = afterCatalogWrite(project.path("messages/sv.po"), () => {
+          project.write("messages/nb.po", project.read("messages/sv.po"));
+        });
+        const events = deliveredEvents();
+        yield* startWatch(project, { files, mode: NATIVE, events: events.layer, report: reports.report });
+        const first = { copied: project.read("messages/nb.po") !== seeded, lines: [...reports.lines] };
+        events.listener(project.path("messages")).change("change", "nb.po");
+        yield* TestClock.adjust("1 second");
+
+        expect({ first, after: reports.lines.slice(first.lines.length) }).toEqual({
+          first: { copied: true, lines: ["wrote messages/sv.po"] },
+          after: ["wrote messages/nb.po"],
+        });
+        expect(project.read("messages/nb.po")).toBe(seeded);
       })
   );
 

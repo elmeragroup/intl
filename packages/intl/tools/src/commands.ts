@@ -17,7 +17,7 @@ import { scanProject } from "./project";
 import { catalogPath } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { ProjectFormats } from "./project-formats-service";
-import { notUtf8Problem } from "./utf8";
+import { decodeUtf8, notUtf8Problem } from "./utf8";
 
 /** What one command run found. Success has no problems. */
 export type CommandReport = {
@@ -134,7 +134,7 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
     }
 
     const file = relative(config.root, path);
-    const { text } = yield* files.readExisting(path);
+    const text = decodeUtf8(yield* files.readExisting(path));
 
     // Read again, it may have been saved in another encoding since the rules read it.
     if (text === undefined) {

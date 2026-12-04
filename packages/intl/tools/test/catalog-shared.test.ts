@@ -18,7 +18,7 @@ import {
 import { test } from "vitest";
 
 import type { CatalogFileSystem, WriteGuard } from "../src/catalog-files";
-import { CatalogFiles, NODE_CATALOG_FILES, sameBytes } from "../src/catalog-files";
+import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
 import type { CatalogWriteOps } from "../src/catalog-write";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "../src/catalog-write";
 import type { OneShotCommand } from "../src/command-run";
@@ -612,7 +612,7 @@ describe("a write whose file becomes another catalog's before its rename", () =>
   const NEW = `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`;
   const GUARDS: ReadonlyArray<readonly [string, WriteGuard]> = [
     ["Overwrite", { _tag: "Overwrite" }],
-    ["IfHolds", { _tag: "IfHolds", holds: (current) => sameBytes(current, OLD) }],
+    ["IfHolds", { _tag: "IfHolds", bytes: OLD }],
   ];
 
   // nb's write, its operations `fs`, the other catalogs `others`.
@@ -710,7 +710,7 @@ describe("a guarded write whose path is retargeted onto a file another catalog's
         files.write({
           path: project.path("versions/current/nb.po"),
           text: `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`,
-          guard: { _tag: "IfHolds", holds: (current) => sameBytes(current, OLD) },
+          guard: { _tag: "IfHolds", bytes: OLD },
           others: [project.path("versions/current/ja.po")],
         })
       ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
@@ -730,7 +730,8 @@ describe("a guarded write whose path is retargeted onto a file another catalog's
 // `../one/nb.po`, so the file nb's bytes were staged for is now ja's. Then the write the caller's guarded retry
 // re-plans, with the same guard. Oracle: the contract by hand: the path no longer lands on the staged target when the
 // rename would run, so the first write ends `Changed` and `one/nb.po`, ja's file now, keeps the bytes it held; the
-// retry lands on `two/nb.po`, which holds what the guard may replace, and writes it.
+// retry lands on `two/nb.po`, which holds what the guard may replace, and writes it, reporting the bytes it renamed in:
+// its text's UTF-8 encoding (`TextEncoder`).
 describe("a guarded write whose path is retargeted during its final peer lookup", () => {
   withProject("ends Changed, and its retry writes the file the path now lands on", async ({ project }) => {
     project.write("versions/one/nb.po", HAND_WRITTEN_NB);
@@ -757,14 +758,15 @@ describe("a guarded write whose path is retargeted during its final peer lookup"
         }),
     };
     const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
-    const NEW = `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`;
+    // Not ASCII, so the bytes the write reports are those of its UTF-8 encoding, not of any single-byte one.
+    const NEW = `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr "Klar for sjåføren"\n`;
     const write = () =>
       Effect.runPromise(
         CatalogFiles.use((files) =>
           files.write({
             path: project.path("versions/current/nb.po"),
             text: NEW,
-            guard: { _tag: "IfHolds", holds: (current) => sameBytes(current, OLD) },
+            guard: { _tag: "IfHolds", bytes: OLD },
             others: [project.path("versions/current/ja.po")],
           })
         ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
@@ -776,14 +778,15 @@ describe("a guarded write whose path is retargeted during its final peer lookup"
     expect({
       first,
       one,
-      retry,
+      // The bytes as values: `Written.bytes` is a `Uint8Array`, whatever writer encodes it.
+      retry: retry._tag === "Written" ? { _tag: retry._tag, bytes: [...retry.bytes] } : retry,
       two: project.read("versions/two/nb.po"),
       ja: project.read("versions/current/ja.po"),
       files: readdirSync(project.path("versions/one")),
     }).toEqual({
       first: { _tag: "Changed" },
       one: HAND_WRITTEN_NB,
-      retry: { _tag: "Written" },
+      retry: { _tag: "Written", bytes: [...new TextEncoder().encode(NEW)] },
       two: NEW,
       ja: HAND_WRITTEN_NB,
       files: ["nb.po"],

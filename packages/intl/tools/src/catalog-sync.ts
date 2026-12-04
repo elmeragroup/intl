@@ -4,18 +4,17 @@
 // over a translator's save, and never takes its own write for a save. What each decides from what it read is pure, in
 // `catalog-plan.ts`; its file-system edges are `catalog-files.ts`'s.
 import * as Effect from "effect/Effect";
-import { Buffer } from "node:buffer";
 import { relative } from "node:path";
 
 import type { WriteOutcome } from "./catalog-files";
 import {
   CatalogFiles,
   readCatalog,
-  readRegularText,
+  readRegularFile,
   sameBytes,
   sharedCatalogProblems,
 } from "./catalog-files";
-import type { CatalogPlan, CatalogSnapshot, CatalogRead, WrittenCatalog } from "./catalog-plan";
+import type { CatalogPlan, CatalogRead, PlannedCatalog } from "./catalog-plan";
 import { catalogShared, mergeCatalogs } from "./catalog-plan";
 import type { UnusedEntries } from "./po";
 import type { Problem } from "./problem";
@@ -34,8 +33,9 @@ export type ExtractReport = {
 /** What a watched sync left in the project's catalogs. */
 export type CatalogRecord = {
   /**
-   * Whether the catalog at `path` still reads exactly what the sync left in it: a change to it is then the sync's own.
-   * Reads the catalog when asked, without blocking (`readRegularText`).
+   * Whether the catalog at `path` still holds exactly the bytes the sync left in it: a change to it is then the sync's
+   * own. Reads the catalog when asked, synchronously (`readRegularFile`): its open never waits on a FIFO's writer, and
+   * only a regular file is read.
    */
   readonly untouched: (path: string) => boolean;
 };
@@ -106,7 +106,7 @@ export const extractCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.extractCat
 
 /**
  * One sync of a watch: keeps entries no source uses, and never writes over a catalog saved since it was read. A clean
- * sync takes its record after its last write, reading back each catalog it read (each it wrote, when superseded).
+ * sync leaves a record of the bytes it left in each catalog (`recordOf`).
  *
  * @param config - The project config.
  * @returns `Failed` with the problems, or `Synced` with the files written, whether a save superseded it, and the record
@@ -125,30 +125,25 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
 
   // Before the first write, every distinct path against its own snapshot: a save to any of them since the plan read it
   // supersedes the sync with nothing written, whichever file it names now.
-  for (const [path, snapshot] of plan.read) {
-    if (!sameBytes((yield* files.read(path))?.bytes, snapshot?.bytes)) {
+  for (const output of plan.outputs) {
+    if (!sameBytes(yield* files.read(output.path), output.read)) {
       return { _tag: "Synced", written: [], superseded: true, left: NO_RECORD } satisfies CatalogSyncResult;
     }
   }
 
-  // Filled as writes succeed: the one index the guard below and the watch's record judge a text by.
-  const own = new Map<string | undefined, Set<string>>();
-  // Each catalog written, with its text, in the order written.
-  const written = new Map<string, string>();
+  // Each catalog written, with the bytes the writer renamed onto it, in the order written; on completion, each catalog
+  // left as it was read too: what the record vouches for (`recordOf`).
+  const left = new Map<string, Uint8Array>();
 
-  // A path may hold its own snapshot, or a text of this sync's own (`isOwnWrite`); anything else is a save since,
-  // which this sync never writes over.
+  // A catalog may hold only the bytes it was read as: anything else is a save since the read, which this sync never
+  // writes over. A text this sync wrote to another catalog is a save here too (a translator copying a catalog just
+  // written onto the one being written, #145): each path is written once per sync, so no write of this sync's own can
+  // be on it yet, and a write that would reach another catalog's file is refused as `Shared`, never taken for its own.
   for (const output of plan.outputs) {
-    const snapshot = plan.read.get(output.path);
     const outcome = yield* files.write({
       path: output.path,
       text: output.text,
-      guard: {
-        _tag: "IfHolds",
-        holds: (current) =>
-          sameBytes(current, snapshot?.bytes) ||
-          isOwnWrite(own, snapshot?.text, (text) => sameBytes(current, Buffer.from(text, "utf8"))),
-      },
+      guard: { _tag: "IfHolds", bytes: output.read },
       others: otherCatalogs(config, output),
     });
 
@@ -162,33 +157,35 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
     if (outcome._tag === "Changed") {
       return {
         _tag: "Synced",
-        written: [...written.keys()],
+        written: [...left.keys()],
         superseded: true,
-        left: captureRecord({ read: plan.read, written, own, ended: "superseded" }),
+        // Only what it wrote: the other catalogs may have been saved since the read, and the retry reads them again.
+        left: recordOf(left),
       } satisfies CatalogSyncResult;
     }
 
     if (outcome._tag === "Written") {
-      written.set(output.path, output.text);
-      own.set(snapshot?.text, (own.get(snapshot?.text) ?? new Set<string>()).add(output.text));
+      left.set(output.path, outcome.bytes);
     }
   }
 
-  return {
-    _tag: "Synced",
-    written: [...written.keys()],
-    superseded: false,
-    left: captureRecord({ read: plan.read, written, own, ended: "completed" }),
-  } satisfies CatalogSyncResult;
+  const written = [...left.keys()];
+  for (const output of plan.outputs) {
+    if (!left.has(output.path) && output.read !== undefined) {
+      left.set(output.path, output.read);
+    }
+  }
+
+  return { _tag: "Synced", written, superseded: false, left: recordOf(left) } satisfies CatalogSyncResult;
 });
 
 /**
- * Scan the sources, read each PO and merge: every catalog a sync would write, and the POs it read. Its scan reuses the
+ * Scan the sources, read each PO and merge: every catalog a sync would write, with what it was read as. Its scan reuses the
  * runtime's parse cache (`SourceCaches`).
  *
  * @param config - The project config.
  * @param unused - Whether entries no source uses any more are dropped (`extract`) or kept (`extract --watch`).
- * @returns The problems (if any), the message count, the POs read and the outputs.
+ * @returns The problems (if any), the message count and the outputs.
  */
 const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
@@ -197,14 +194,13 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   const scanned = yield* scanProject(config);
 
   if (scanned._tag === "Failed") {
-    return { problems: scanned.problems, messages: 0, read: new Map(), outputs: [] } satisfies CatalogPlan;
+    return { problems: scanned.problems, messages: 0, outputs: [] } satisfies CatalogPlan;
   }
 
   if (scanned.unmatched.length > 0) {
     return {
       problems: scanned.unmatched,
       messages: scanned.messages.length,
-      read: new Map(),
       outputs: [],
     } satisfies CatalogPlan;
   }
@@ -217,7 +213,6 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
     return {
       problems: shared,
       messages: scanned.messages.length,
-      read: new Map(),
       outputs: [],
     } satisfies CatalogPlan;
   }
@@ -243,7 +238,7 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
  */
 export function otherCatalogs(
   config: ProjectConfig,
-  output: Pick<WrittenCatalog, "locale" | "path">
+  output: Pick<PlannedCatalog, "locale" | "path">
 ): ReadonlyArray<string> {
   return config.locales
     .filter((locale) => locale !== output.locale)
@@ -260,7 +255,7 @@ export function otherCatalogs(
  */
 export function sharedAtWrite(
   config: ProjectConfig,
-  output: Pick<WrittenCatalog, "locale" | "path">,
+  output: Pick<PlannedCatalog, "locale" | "path">,
   outcome: Extract<WriteOutcome, { readonly _tag: "Shared" }>
 ): Problem {
   // `outcome.other` is one of the write's `others`, each a configured locale's path; the path stands in otherwise.
@@ -273,76 +268,23 @@ export function sharedAtWrite(
   );
 }
 
-/** The texts one sync wrote, by the snapshot the path each went to held at the read (undefined: absent). */
-type OwnWrites = ReadonlyMap<string | undefined, ReadonlySet<string>>;
-
 /**
- * Whether a catalog path whose snapshot is `snapshot` holding `text` holds one of the sync's own writes: the one
- * definition the write guard and the watch's record of its own writes share. Configured catalogs that name one file
- * are refused before the sync and at each write (`CatalogShared`), so paths naming one file meet here only through a
- * link made while the sync runs. A text this sync wrote to a path with the same snapshot is its own: paths that name
- * one file (a link, a hard link) read one snapshot once the sync's check before its first write passed. So is a text
- * it wrote to a path that was absent at the read: that write may create a directory that makes a link reach a file
- * another path names, and the sync cannot know which. Anything else, a text this sync
- * wrote over another present snapshot included, is a save since: a catalog a translator copies onto another mid-sync
- * is kept when the copied catalog existed at the read. Left: when two paths' snapshots are one text, or a copied
- * catalog was just created, a copy between them cannot be told from the sync's own write through a link, since
- * content is all this knows.
+ * The record a clean sync leaves: each catalog's bytes as the sync left it, keyed by that catalog's path alone. A
+ * superseded sync's record holds the catalogs it wrote, each with the bytes the writer renamed onto it. A completed
+ * sync's also holds each catalog it did not write that existed, with the bytes it was read as: a catalog left as it
+ * was, or one that already held the planned text (`Unchanged`). A change is the sync's own only on a path the record
+ * holds and only while that path holds exactly those bytes: anything else, the bytes this sync wrote to another catalog
+ * (a copy) included, is a change.
  *
- * @param own - What the sync wrote, by snapshot.
- * @param snapshot - The path's text as the sync read it (undefined: absent).
- * @param holds - Whether the path holds a given text now: its bytes are that text's for the write guard, its text is
- *   that text for the record.
- * @returns Whether the path holds a text of the sync's own.
- */
-function isOwnWrite(own: OwnWrites, snapshot: string | undefined, holds: (text: string) => boolean): boolean {
-  return [own.get(snapshot), own.get(undefined)].some(
-    (texts) => texts !== undefined && [...texts].some((text) => holds(text))
-  );
-}
-
-/** How a sync ended: it wrote every output it had to, or a save since its read stopped it. */
-type Ending = "completed" | "superseded";
-
-/**
- * The record a clean sync leaves: each catalog path's own text, in one pass over its paths. A path's text is what it
- * reads back right after the writes, when the sync wrote anything and that is a text of the sync's own for the path
- * (`isOwnWrite`, the write guard's own definition, over the sync's own index); else the text the sync wrote to that
- * path; else, when the sync completed, its snapshot. The read-back is taken because links name one file, so an earlier
- * locale's path reads the last locale's write; no file event is classified in between. A read-back that is anything
- * else (a save, a copy that landed since the writes) leaves the path's text as it was, so it is a change. A superseded
- * sync considers only the paths it wrote: the others' snapshots may be stale, and the retry it queued reads them again.
- *
- * @param sync - What the sync read (every configured path, absent ones included, in the config's order), what it
- *   wrote, its index of its own writes, and how it ended.
+ * @param left - Each catalog's path and the bytes the sync left in it; not changed after.
  * @returns The record.
  */
-function captureRecord(sync: {
-  readonly read: ReadonlyMap<string, CatalogSnapshot | undefined>;
-  readonly written: ReadonlyMap<string, string>;
-  readonly own: OwnWrites;
-  readonly ended: Ending;
-}): CatalogRecord {
-  const { read, written, own, ended } = sync;
-  const texts = new Map<string, string>();
-  for (const path of ended === "superseded" ? written.keys() : read.keys()) {
-    const back = written.size > 0 ? readRegularText(path) : undefined;
-    const text =
-      back !== undefined && isOwnWrite(own, read.get(path)?.text, (ours) => ours === back)
-        ? back
-        : (written.get(path) ?? (ended === "completed" ? read.get(path)?.text : undefined));
-
-    if (text !== undefined) {
-      texts.set(path, text);
-    }
-  }
-
+function recordOf(left: ReadonlyMap<string, Uint8Array>): CatalogRecord {
   return {
     untouched: (path) => {
-      const ours = texts.get(path);
+      const ours = left.get(path);
 
-      // A catalog that is not UTF-8 reads as undefined, never the sync's own: the next sync reads it and refuses it.
-      return ours !== undefined && readRegularText(path) === ours;
+      return ours !== undefined && sameBytes(readRegularFile(path), ours);
     },
   };
 }

@@ -1,6 +1,7 @@
 // How a catalog's bytes land: a temporary file beside the file the path names, renamed onto it, so an interrupted
 // process leaves the old catalog or the new one, never part of either. The guarded write (`catalog-files.ts`) decides
 // whether to write; this is how.
+import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import {
   accessSync,
@@ -32,8 +33,8 @@ export type CatalogWriteOps = {
   readonly open: (path: string, mode: number) => number;
   /** Sets an open file's mode, as `fchmodSync`. */
   readonly chmod: (fd: number, mode: number) => void;
-  /** Writes all of the text to an open file, as `writeFileSync` on a descriptor. */
-  readonly write: (fd: number, text: string) => void;
+  /** Writes all of the bytes to an open file, as `writeFileSync` on a descriptor. */
+  readonly write: (fd: number, bytes: Uint8Array) => void;
   /** Flushes an open file to its device, as `fsyncSync`. */
   readonly fsync: (fd: number) => void;
   /** Closes an open file, as `closeSync`. */
@@ -57,8 +58,8 @@ export const NODE_CATALOG_WRITE_OPS: CatalogWriteOps = {
   chmod: (fd, mode) => {
     fchmodSync(fd, mode);
   },
-  write: (fd, text) => {
-    writeFileSync(fd, text);
+  write: (fd, bytes) => {
+    writeFileSync(fd, bytes);
   },
   fsync: (fd) => {
     fsyncSync(fd);
@@ -96,7 +97,10 @@ export function isCatalogTemp(path: string): boolean {
  * it had become another configured catalog's file.
  */
 export type CatalogFileWrite =
-  | { readonly _tag: "Written" }
+  | {
+      readonly _tag: "Written";
+      /** The bytes renamed onto the target: the text, encoded once as UTF-8. */ readonly bytes: Uint8Array;
+    }
   | { readonly _tag: "Changed" }
   | {
       readonly _tag: "Shared";
@@ -154,7 +158,7 @@ export type FinalCheck =
  * @param check - What is checked right before the rename: the other catalogs' paths, looked up first; under `IfHolds`,
  *   that the path still lands on the staged target; that no other catalog's path lands on the target; and under
  *   `IfHolds` that the target still holds what the write may replace.
- * @returns `Written`; `Changed` when the final check found the path retargeted or the target changed; or `Shared`
+ * @returns `Written`, with the bytes renamed in; `Changed` when the final check found the path retargeted or the target changed; or `Shared`
  *   when another catalog's path lands on the target the path still lands on.
  * @throws What the failed operation threw, as Node's synchronous call throws it: the write is a `ProjectIoFailed`.
  */
@@ -185,10 +189,12 @@ export function writeCatalogFile(
   // An existing catalog's is created 0600 and given the catalog's mode once its bytes are written, before they are
   // flushed: no other user reads a 0600 catalog's bytes from it in between, and the kernel clears the set-user-ID and
   // set-group-ID bits on a write, so a mode copied before it would lose them.
+  // Encoded once: the bytes staged are the bytes `Written` reports, which a watch's record compares a file with.
+  const bytes = Buffer.from(text, "utf8");
   const fd = ops.open(temp, existing === undefined ? 0o666 : 0o600);
   let open = true;
   try {
-    ops.write(fd, text);
+    ops.write(fd, bytes);
 
     if (existing !== undefined) {
       ops.chmod(fd, existing.mode & 0o7777);
@@ -230,7 +236,7 @@ export function writeCatalogFile(
     throw error;
   }
 
-  return { _tag: "Written" };
+  return { _tag: "Written", bytes };
 }
 
 // Whether the path, resolved again as the write first resolved it, still lands on the target its bytes were staged for.

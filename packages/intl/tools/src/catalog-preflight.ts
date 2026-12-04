@@ -12,7 +12,7 @@ import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogIdentities, ProjectIoFailed } from "./catalog-files";
 import { catalogIdentities, ioFailureReason, isUnreadable, readCatalog } from "./catalog-files";
-import type { CatalogAt, CatalogSnapshot } from "./catalog-plan";
+import type { CatalogAt } from "./catalog-plan";
 import {
   catalogMissingProblem,
   catalogShared,
@@ -33,8 +33,8 @@ import { ProjectFormats } from "./project-formats-service";
 /** A catalog the preflight passed: its entries in file order, each keyed once and by a wire key of its own. */
 export type PreflightedCatalog = {
   readonly _tag: "Ready";
-  /** The catalog as read: where it is, and the validated snapshot (UTF-8 text) a write is guarded by. */
-  readonly catalog: CatalogAt & { readonly path: string; readonly content: CatalogSnapshot };
+  /** The catalog as read: where it is, and the bytes (UTF-8, `parseCatalog` checked) a write is guarded by. */
+  readonly catalog: CatalogAt & { readonly path: string; readonly bytes: Uint8Array };
   /** Its entries in the file's order, each with its key (`keyOf(source, context)`). */
   readonly entries: ReadonlyArray<{ readonly key: string; readonly entry: PoEntry }>;
 };
@@ -265,7 +265,7 @@ export const preflightCatalogWith = /* @__PURE__ */ Effect.fn("elmera-intl.prefl
 
   return {
     _tag: "Ready",
-    catalog: { locale: catalog.locale, path: catalog.path, shown: catalog.shown, content: read.content },
+    catalog: { locale: catalog.locale, path: catalog.path, shown: catalog.shown, bytes: read.bytes },
     entries: read.file.entries.map((entry) => ({ key: keyOf(entry.source, entry.context), entry })),
   } satisfies Preflight;
 });
