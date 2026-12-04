@@ -68,9 +68,18 @@ const FACTORY_KINDS: ReadonlyMap<string, "t" | "intl"> = new Map([
   ["useIntl", "intl"],
   ["getIntl", "intl"],
   ["createIntl", "intl"],
+  // `@elmeragroup/intl/ui`: the cached translator for a config a reader reads.
+  ["intlOf", "intl"],
 ]);
 // The Effect service `yield*` reads an IntlInstance from, and the subpath it is imported from.
 const SERVICE = { imported: "CurrentIntl", source: "@elmeragroup/intl/effect" } as const;
+// The `/ui` exports that are data, not translators: a reader lists `IntlKey` in its `reads`, a Scene passes it to
+// `.shared(…)`, the root's props schema holds `IntlConfigSchema`, and `IntlProvider` is called in a view. None reaches a
+// `t`: the shared value is a config, which only `intlOf` turns into a translator, where it is used.
+const UI_DATA = {
+  names: new Set(["IntlKey", "IntlConfigSchema", "IntlProvider"]),
+  source: "@elmeragroup/intl/ui",
+};
 // A const key resolves through at most this many const aliases.
 const MAX_ALIAS_DEPTH = 16;
 
@@ -90,6 +99,18 @@ export function isPackageSpecifier(specifier: string): boolean {
 // Whether a specifier names the package at all: its runtime or its build-time subpaths.
 function isOwnSpecifier(specifier: string): boolean {
   return PACKAGE_SPECIFIER.test(unqualified(specifier));
+}
+
+/**
+ * Whether an import names one of the `/ui` exports that hold no translator (`IntlKey`, `IntlConfigSchema`,
+ * `IntlProvider`).
+ *
+ * @param source - The import's specifier.
+ * @param imported - The exported name it imports.
+ * @returns `true` for such an export of `@elmeragroup/intl/ui`, under a registry scheme too.
+ */
+export function isUiDataImport(source: string, imported: string): boolean {
+  return unqualified(source) === UI_DATA.source && UI_DATA.names.has(imported);
 }
 
 // The package a registry scheme names, without the scheme or a version: Deno imports the intl package as
@@ -289,6 +310,21 @@ export class Bindings {
       unqualified(imported.source) === SERVICE.source &&
       imported.imported === SERVICE.imported
     );
+  }
+
+  /**
+   * Whether an identifier is bound to one of the `/ui` exports that hold no translator (`IntlKey`, `IntlConfigSchema`,
+   * `IntlProvider`), imported from `@elmeragroup/intl/ui` under any local name: the import is where its spelling is
+   * checked. A namespace import's member and a local binding that shadows it are not.
+   *
+   * @param node - The expression.
+   * @param scope - The scope it is evaluated in.
+   * @returns `true` for such an export's import.
+   */
+  isUiData(node: Node | null | undefined, scope: Scope): boolean {
+    const imported = this.importOf(node, scope);
+
+    return imported !== undefined && isUiDataImport(imported.source, imported.imported);
   }
 
   /**

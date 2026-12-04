@@ -73,11 +73,19 @@ type ValuesParam<V> = keyof V extends never ? [] : [values: V];
 type FromValues<M extends string> = string extends M ? [values?: LooseValues] : ValuesParam<Args<M>>;
 
 /**
+ * `t`'s call: a string literal only, so the extractor sees every message, with the values typed from its ICU arguments.
+ * Internal: `Translate` and `/ui`'s `ReadonlyTranslate` are each this call with their own `from`.
+ */
+export type TranslateCall = <const M extends string>(
+  message: string extends M ? never : M,
+  ...values: ValuesParam<Args<M>>
+) => string;
+
+/**
  * Translate a message. Takes a string literal only, so the extractor sees every message; the values are typed from
  * the literal's ICU arguments. A message declared elsewhere goes through `t.from(msg(...))`.
  */
-export type Translate = {
-  <const M extends string>(message: string extends M ? never : M, ...values: ValuesParam<Args<M>>): string;
+export type Translate = TranslateCall & {
   /**
    * Translate a `msg()` descriptor.
    *

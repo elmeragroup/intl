@@ -15,6 +15,8 @@ const ROLE_BY_FACTORY: ReadonlyMap<string, Role> = new Map<string, Role>([
   ["createIntl", "intl"],
   ["useIntl", "intl"],
   ["getIntl", "intl"],
+  // `@elmeragroup/intl/ui`'s cached translator for a config.
+  ["intlOf", "intl"],
   ["useFormat", "format"],
   ["getFormat", "format"],
   ["createFormat", "format"],

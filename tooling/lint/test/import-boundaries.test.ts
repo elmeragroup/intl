@@ -36,8 +36,24 @@ createTester().run("import-boundaries", importBoundaries, {
       code: `import * as ManagedRuntime from "effect/ManagedRuntime";\nimport { CurrentIntl } from "@elmeragroup/intl/effect";`,
       filename: fixture("runtime/test/effect.test.ts"),
     },
+    // The /ui entry imports the optional peer and Effect's UI framework, and the runtime's own modules; the runtime's
+    // tests may import it.
+    {
+      code: `import * as Schema from "effect/Schema";\nimport { Component } from "effect/ui";\nimport type { Html } from "effect/ui/html";\nimport { createIntl } from "./intl";`,
+      filename: fixture("runtime/src/ui.ts"),
+    },
+    {
+      code: `import { Scene } from "effect/ui/testing";\nimport { IntlKey } from "@elmeragroup/intl/ui";`,
+      filename: fixture("runtime/test/ui.test.ts"),
+    },
     // A module named like the entry elsewhere in src is not it.
     { code: `import { x } from "./effect";`, filename: fixture("runtime/src/start/index.ts") },
+    { code: `import { x } from "./ui";`, filename: fixture("runtime/src/start/index.ts") },
+    // The tools' tests are not shipped: they may import Effect's UI framework.
+    {
+      code: `import * as Component from "effect/ui/Component";`,
+      filename: fixture("runtime/tools/test/extract-ui.test.ts"),
+    },
     // The runtime's tests compile their catalogs with the tools' source; the tools' tests read the runtime's corpus.
     {
       code: `import { compileCatalog } from "../tools/src/compile.ts";\nimport { describe } from "vitest";\nimport { join } from "node:path";`,
@@ -135,6 +151,33 @@ createTester().run("import-boundaries", importBoundaries, {
       filename: fixture("runtime/tools/src/vitest.ts"),
       errors: [{ messageId: "toolsEffectEntry" }],
     },
+    // Nor Effect's UI framework, by the barrel, a module under it, or types alone.
+    {
+      code: `import * as Component from "effect/ui/Component";`,
+      filename: fixture("runtime/tools/src/extract.ts"),
+      errors: [{ messageId: "toolsEffectUi", data: { specifier: "effect/ui/Component" } }],
+    },
+    {
+      code: `import type { Html } from "effect/ui/html";`,
+      filename: fixture("runtime/tools/src/vite.ts"),
+      errors: [{ messageId: "toolsEffectUi", data: { specifier: "effect/ui/html" } }],
+    },
+    {
+      code: `import { Component } from "effect/ui";`,
+      filename: fixture("runtime/tools/src/cli.ts"),
+      errors: [{ messageId: "toolsEffectUi", data: { specifier: "effect/ui" } }],
+    },
+    // Nor the runtime's `/ui` entry, by value or for types alone.
+    {
+      code: `import { IntlKey } from "@elmeragroup/intl/ui";`,
+      filename: fixture("runtime/tools/src/extract.ts"),
+      errors: [{ messageId: "toolsUiEntry", data: { specifier: "@elmeragroup/intl/ui" } }],
+    },
+    {
+      code: `import type { IntlKey } from "@elmeragroup/intl/ui";`,
+      filename: fixture("runtime/tools/src/extract.ts"),
+      errors: [{ messageId: "toolsUiEntry" }],
+    },
     // Nor for types alone: the runtime's declarations would import it, and an app without it fails to type-check.
     {
       code: `import type { NodeFileSystem } from "@effect/platform-node-shared";`,
@@ -168,6 +211,45 @@ createTester().run("import-boundaries", importBoundaries, {
       code: `import type { CurrentIntl } from "@elmeragroup/intl/effect";`,
       filename: fixture("runtime/src/server.ts"),
       errors: [{ messageId: "effectEntry", data: { specifier: "@elmeragroup/intl/effect" } }],
+    },
+    // Nor another runtime module the /ui entry, the /effect entry included: relatively, by the package's own specifier,
+    // or for its types alone. And the /ui entry stays off the /effect entry.
+    {
+      code: `import { intlOf } from "./ui";`,
+      filename: fixture("runtime/src/core.ts"),
+      errors: [{ messageId: "uiEntry", data: { specifier: "./ui" } }],
+    },
+    {
+      code: `import type { IntlKey } from "../ui.ts";`,
+      filename: fixture("runtime/src/next/server.ts"),
+      errors: [{ messageId: "uiEntry", data: { specifier: "../ui.ts" } }],
+    },
+    {
+      code: `import type { IntlKey } from "@elmeragroup/intl/ui";`,
+      filename: fixture("runtime/src/effect.ts"),
+      errors: [{ messageId: "uiEntry", data: { specifier: "@elmeragroup/intl/ui" } }],
+    },
+    {
+      code: `import { CurrentIntl } from "./effect";`,
+      filename: fixture("runtime/src/ui.ts"),
+      errors: [{ messageId: "effectEntry", data: { specifier: "./effect" } }],
+    },
+    // Only the /ui entry imports Effect's UI framework: not the /effect entry, by the barrel or a module under it.
+    {
+      code: `import { Component } from "effect/ui";`,
+      filename: fixture("runtime/src/effect.ts"),
+      errors: [{ messageId: "effectUi", data: { specifier: "effect/ui" } }],
+    },
+    {
+      code: `import type { Html } from "effect/ui/html";`,
+      filename: fixture("runtime/src/effect.ts"),
+      errors: [{ messageId: "effectUi", data: { specifier: "effect/ui/html" } }],
+    },
+    // Another runtime module importing it is off the optional peer altogether.
+    {
+      code: `import { Component } from "effect/ui";`,
+      filename: fixture("runtime/src/react.tsx"),
+      errors: [{ messageId: "effect", data: { specifier: "effect/ui" } }],
     },
     // Any other runtime module would make the optional peer required: by a module path, the root, or types alone.
     {

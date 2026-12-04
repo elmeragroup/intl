@@ -26,6 +26,7 @@
   "./next/server": ["createRequestConfig"],
   "./start": ["createCatalogReload", "loadIntlConfig", "useLocaleSwitch"],
   "./effect": ["CurrentIntl"],
+  "./ui": ["IntlConfigSchema", "IntlKey", "IntlProvider", "intlOf"],
   "./vite": ["intl", "intlCatalogs"],
   "./next/plugin": ["withIntl"],
   "./compile": ["CatalogCompileError", "compileCatalog", "loadCatalog"],

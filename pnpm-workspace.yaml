@@ -47,7 +47,7 @@ catalog:
   intl-messageformat: 12.1.5
   oxc-parser: 0.158.0
   oxc-transform: 0.158.0
-  # Bundled into @elmeragroup/intl's tools (their PO codec) and the optional peer of `@elmeragroup/intl/effect`. It is
+  # Bundled into @elmeragroup/intl's tools (their PO codec) and the optional peer of `@elmeragroup/intl/effect` and `/ui`. It is
   # also the peer range's floor: the version we promise is the version we test. The release scripts take the `release`
   # catalog's effect instead.
   effect: 4.2.0

@@ -14,8 +14,9 @@ if (!rule) {
 
 const pre = `import { T, Val, useT } from "@elmeragroup/intl/react";\n`;
 const preEffect = `import * as Effect from "effect/Effect";\nimport { CurrentIntl } from "@elmeragroup/intl/effect";\n`;
+const preUi = `import * as Component from "effect/ui/Component";\nimport { IntlKey, IntlProvider, intlOf } from "@elmeragroup/intl/ui";\n`;
 const UNTRACED_I =
-  "cannot trace `i` to useIntl(), getIntl(), createIntl() or `yield* CurrentIntl` in this file, so `.t(…)` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with `.t.from`";
+  "cannot trace `i` to useIntl(), getIntl(), createIntl(), intlOf() or `yield* CurrentIntl` in this file, so `.t(…)` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with `.t.from`";
 
 // Unit under test: the elmera-intl/extractable rule. Oracle: the extraction contract per case, with the failure's message
 // and its position in the source as written (the rule maps compiled positions back).
@@ -45,6 +46,11 @@ new RuleTester({ languageOptions: { sourceType: "module", parserOptions: { lang:
       {
         code: `${preEffect}export const f = Effect.gen(function* () { const { t } = yield* CurrentIntl; return t("Hello"); });`,
         filename: "effect.ts",
+      },
+      // An effect/ui reader as the contract allows: `IntlKey` listed in its reads, `intlOf` where it renders.
+      {
+        code: `${preUi}export const Greeting = Component.define({ name: "Greeting", reads: { intl: IntlKey } }).make({ view: (h) => { const { t } = intlOf(h.reads.intl); return h.p(t("Hello")); } });`,
+        filename: "ui.ts",
       },
       // An IntlInstance's own members may be passed on (#40).
       {
@@ -81,6 +87,54 @@ new RuleTester({ languageOptions: { sourceType: "module", parserOptions: { lang:
           },
         ],
       },
+      // A member read on the effect/ui provider, at its position in the source.
+      {
+        code: `${preUi}export const shares = IntlProvider.definition;\n`,
+        filename: "ui-member.ts",
+        errors: [
+          {
+            message:
+              "`IntlProvider` is read, stored or exported; only call it, pass it to a call or give it as a property's value, as it is",
+            line: 3,
+            // oxlint columns are 0-based: `IntlProvider` after "export const shares = ".
+            column: 22,
+          },
+        ],
+      },
+      // A renamed `/ui` import that is never used, which no reference to it reports: the import itself fails.
+      {
+        code: `import { IntlProvider as P } from "@elmeragroup/intl/ui";\nexport const x = 1;\n`,
+        filename: "ui-renamed.ts",
+        errors: [
+          {
+            message:
+              "`P` is `IntlProvider` from the intl package under another name, which hides its uses; import it as `IntlProvider`",
+            line: 1,
+            // oxlint columns are 0-based: the specifier after "import { ".
+            column: 9,
+          },
+        ],
+      },
+      // A `/ui` namespace import that is used: the import fails once, at its specifier, and the namespace read as a value
+      // fails where it is read.
+      {
+        code: `import * as Ui from "@elmeragroup/intl/ui";\nexport const reads = { intl: Ui.IntlKey };\n`,
+        filename: "ui-namespace.ts",
+        errors: [
+          {
+            message: "`import * as` the intl package is not extractable; use named imports",
+            line: 1,
+            // oxlint columns are 0-based: the specifier after "import ".
+            column: 7,
+          },
+          {
+            message: "`Ui` is passed or stored; call it with a literal message where it is used",
+            line: 2,
+            // `Ui` after "export const reads = { intl: ".
+            column: 29,
+          },
+        ],
+      },
       // Lint and extraction agree on every file: no text filter may skip a file extraction rejects.
       ...[`return i./* c */t("X");`, `return i.// c\n    t("X");`, `return i["\\u0074"]("X");`].map(
         (body, index) => ({
@@ -96,7 +150,7 @@ new RuleTester({ languageOptions: { sourceType: "module", parserOptions: { lang:
         errors: [
           {
             message:
-              "cannot trace `intl` to useIntl(), getIntl(), createIntl() or `yield* CurrentIntl` in this file, so `.t(…)` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with `.t.from`",
+              "cannot trace `intl` to useIntl(), getIntl(), createIntl(), intlOf() or `yield* CurrentIntl` in this file, so `.t(…)` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with `.t.from`",
             line: 2,
             column: 9,
           },
@@ -109,7 +163,7 @@ new RuleTester({ languageOptions: { sourceType: "module", parserOptions: { lang:
         errors: [
           {
             message:
-              "cannot trace `t` to useT() or getT(), or to the `.t` of an IntlInstance from useIntl(), getIntl(), createIntl() or `yield* CurrentIntl`, in this file; it comes from `../shared/wrap`, so `t(…)` is not extracted; bind it here (`const t = useT()`, `const t = await getT()`, or an instance's `const { t } = await getIntl()`), or translate `msg()` descriptors with `t.from(descriptor)` / `.t.from`. If this `t` is another library's translator (an app module wrapping it while the app migrates), rename it in this file, or, if this file's only i18n is this legacy translator, list this file in `exclude` and turn `elmera-intl/extractable` off for it (see the README's migration section)",
+              "cannot trace `t` to useT() or getT(), or to the `.t` of an IntlInstance from useIntl(), getIntl(), createIntl(), intlOf() or `yield* CurrentIntl`, in this file; it comes from `../shared/wrap`, so `t(…)` is not extracted; bind it here (`const t = useT()`, `const t = await getT()`, or an instance's `const { t } = await getIntl()`), or translate `msg()` descriptors with `t.from(descriptor)` / `.t.from`. If this `t` is another library's translator (an app module wrapping it while the app migrates), rename it in this file, or, if this file's only i18n is this legacy translator, list this file in `exclude` and turn `elmera-intl/extractable` off for it (see the README's migration section)",
             line: 4,
             column: 9,
           },

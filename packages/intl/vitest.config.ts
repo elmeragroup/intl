@@ -13,6 +13,7 @@ const runtimeAliases = [
   { find: /^@elmeragroup\/intl\/(react|internal\/react-client)$/u, replacement: path("src/react.tsx") },
   { find: /^@elmeragroup\/intl\/server$/u, replacement: path("src/server.ts") },
   { find: /^@elmeragroup\/intl\/effect$/u, replacement: path("src/effect.ts") },
+  { find: /^@elmeragroup\/intl\/ui$/u, replacement: path("src/ui.ts") },
 ];
 
 export default defineConfig({

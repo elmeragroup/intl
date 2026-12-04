@@ -1,5 +1,5 @@
-// `@elmeragroup/intl/effect`: the translator as an Effect service, for servers and jobs written with Effect. The only
-// runtime module that imports `effect`, an optional peer (elmera-workspace/import-boundaries). Resolving the options is
+// `@elmeragroup/intl/effect`: the translator as an Effect service, for servers and jobs written with Effect. With
+// src/ui.ts the only runtime modules that import `effect`, an optional peer (elmera-workspace/import-boundaries). Resolving the options is
 // the app's effect; `createIntl` builds the translator, as on every host.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

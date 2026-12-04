@@ -136,7 +136,10 @@ it.each([
 // outside this one, with its source under `src/`, reaching this package through its own `node_modules` and the export
 // map, without the `elmera-source` condition. From inside this package, or from sources next to `node_modules`, the
 // checker names the chunk by a relative path and passes whatever the declarations say.
-it("a consumer's inferred wrappers around /next's and /start's useLocaleSwitch each emit their own host's LocaleSwitch", () => {
+// A consumer package of that shape with one source file, `src/<name>.ts`, and the packages it imports linked into its
+// `node_modules`: this package, and each of `links` from this package's own install. Returns the compiler's exit and
+// output, and the emitted declarations.
+function emitConsumerDeclarations(name: string, source: string, links: ReadonlyArray<string> = []) {
   const consumer = mkdtempSync(join(tmpdir(), "intl-declaration-emit-"));
   onTestFinished(() => {
     rmSync(consumer, { recursive: true, force: true });
@@ -148,6 +151,13 @@ it("a consumer's inferred wrappers around /next's and /start's useLocaleSwitch e
     join(consumer, "node_modules", manifest.name),
     "dir"
   );
+  links.forEach((link) => {
+    symlinkSync(
+      fileURLToPath(new URL(`../node_modules/${link}`, import.meta.url)),
+      join(consumer, "node_modules", link),
+      "dir"
+    );
+  });
   writeFileSync(join(consumer, "package.json"), JSON.stringify({ type: "module" }));
   writeFileSync(
     join(consumer, "tsconfig.json"),
@@ -166,14 +176,7 @@ it("a consumer's inferred wrappers around /next's and /start's useLocaleSwitch e
       include: ["src"],
     })
   );
-  writeFileSync(
-    join(consumer, "src", "hooks.ts"),
-    `import { useLocaleSwitch as useNextLocaleSwitch } from "${manifest.name}/next";
-import { useLocaleSwitch as useStartLocaleSwitch } from "${manifest.name}/start";
-export const useAppNextLocaleSwitch = () => useNextLocaleSwitch(async (_locale: string): Promise<void> => {});
-export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale: string): Promise<void> => {});
-`
-  );
+  writeFileSync(join(consumer, "src", `${name}.ts`), source);
 
   // The installed compiler's own launcher, run on this Node: no `node_modules/.bin` on PATH is needed, so the test
   // runs the same under turbo, pnpm or Vitest started directly.
@@ -183,9 +186,50 @@ export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale
     // A hang guard only: the compiler exits once it has emitted.
     timeout: 30_000,
   });
+  const out = join(consumer, "out", `${name}.d.ts`);
 
-  expect({ status, stdout, error }).toEqual({ status: 0, stdout: "", error: undefined });
-  const emitted = readFileSync(join(consumer, "out", "hooks.d.ts"), "utf8");
+  return { status, stdout, error, emitted: status === 0 ? readFileSync(out, "utf8") : "" };
+}
+
+it("a consumer's inferred wrappers around /next's and /start's useLocaleSwitch each emit their own host's LocaleSwitch", () => {
+  const { emitted, ...compiled } = emitConsumerDeclarations(
+    "hooks",
+    `import { useLocaleSwitch as useNextLocaleSwitch } from "${manifest.name}/next";
+import { useLocaleSwitch as useStartLocaleSwitch } from "${manifest.name}/start";
+export const useAppNextLocaleSwitch = () => useNextLocaleSwitch(async (_locale: string): Promise<void> => {});
+export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale: string): Promise<void> => {});
+`
+  );
+
+  expect(compiled).toEqual({ status: 0, stdout: "", error: undefined });
   expect(emitted).toContain(`useAppNextLocaleSwitch: () => import("${manifest.name}/next").LocaleSwitch;`);
   expect(emitted).toContain(`useAppStartLocaleSwitch: () => import("${manifest.name}/start").LocaleSwitch;`);
+});
+
+// Unit under test: the built declarations of `/ui`, as a consumer's declaration emit reads them. Oracle: TypeScript's
+// declaration emit, as above, for the README's app root (its props hold `IntlConfigSchema`, so its inferred type holds
+// the config) and helpers that return `intlOf`'s instance and its `t`: each type is named through a public subpath,
+// never the private chunk `IntlConfig` and `IntlInstance` are declared in (TS2883). A program of its own: a consumer that
+// also imports `/core` names the chunk's types through it, which would hide a `/ui` that does not.
+it("a consumer's exported effect/ui app root and intlOf helpers emit their types through public subpaths", () => {
+  const { emitted, ...compiled } = emitConsumerDeclarations(
+    "app",
+    `import * as Schema from "effect/Schema";
+import * as Html from "effect/ui/html/Html";
+import { IntlConfigSchema, IntlProvider, intlOf } from "${manifest.name}/ui";
+export const App = Html.component({ name: "App", props: Schema.Struct({ intl: IntlConfigSchema }), model: Schema.Null, message: Schema.Never }).make({
+  init: () => null,
+  update: ($) => $.model,
+  view: (h) => IntlProvider(h, { props: h.props.intl, view: () => h.p(intlOf(h.props.intl).t("Hi")) }),
+});
+export const translatorOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config);
+export const translateOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).t;
+`,
+    ["effect"]
+  );
+
+  expect(compiled).toEqual({ status: 0, stdout: "", error: undefined });
+  expect(emitted).toContain(`readonly intl: import("${manifest.name}/core").IntlConfig;`);
+  expect(emitted).toContain(`=> import("${manifest.name}/ui").ReadonlyIntlInstance;`);
+  expect(emitted).toContain(`=> import("${manifest.name}/ui").ReadonlyTranslate;`);
 });

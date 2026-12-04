@@ -82,6 +82,11 @@
       "types": "./dist/effect.d.ts",
       "import": "./dist/effect.js"
     },
+    "./ui": {
+      "elmera-source": "./src/ui.ts",
+      "types": "./dist/ui.d.ts",
+      "import": "./dist/ui.js"
+    },
     "./vite": {
       "elmera-source": "./tools/src/vite.ts",
       "types": "./dist/tools/vite.d.ts",

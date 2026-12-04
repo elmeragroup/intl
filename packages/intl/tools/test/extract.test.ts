@@ -15,6 +15,7 @@ import {
   UNTRACED_INTL,
   UNTRACED_T,
 } from "./extract-expectations";
+import { failure, keys } from "./extract-outcome";
 
 // The tools part of the package's export map: each subpath whose `types` target is a build of tools/src (dist/tools) or
 // the `*.po` declarations. Every other subpath is the runtime's.
@@ -41,22 +42,6 @@ describe("the package's build-time subpaths", () => {
     ).toEqual(["Client"]);
   });
 });
-
-function keys(code: string, file = "x.tsx"): Array<string> {
-  const outcome = extractMessages(file, code);
-
-  if (outcome._tag === "Failed") {
-    throw new Error(outcome.failures.map((f) => f.message).join("\n"));
-  }
-
-  return outcome.messages.map((m) => m.key);
-}
-
-function failure(code: string): string {
-  const outcome = extractMessages("e.tsx", code);
-
-  return outcome._tag === "Failed" ? outcome.failures.map((f) => f.message).join("\n") : "no error";
-}
 
 describe("fixtures", () => {
   // oxlint-disable-next-line tests/no-source-reading-tests -- the extractor's input is source text: reading the fixture file is the contract under test, cross-checked against the runtime keys in runtime.test.tsx.
@@ -438,6 +423,38 @@ describe("package specifiers", () => {
   it("resolves an import specifier written with an escape by its value", () => {
     expect(keys(`import { T } from "@elmeragroup/\\x69ntl/react";\nexport const x = <T>Hi</T>;`)).toEqual([
       "Hi",
+    ]);
+  });
+});
+
+// Unit under test: the rule that `import * as` the package fails (README, extraction contract: package imports).
+// Oracle: the rule's hand-written message, at the namespace specifier, line 1, column 7 after "import ", where an
+// editor shows it: once per import, whichever subpath it names, and whether or not it is used, though the compiler
+// erases an import never used.
+describe("namespace imports", () => {
+  const NAMESPACE = "`import * as` the intl package is not extractable; use named imports";
+  const failures = (code: string) => {
+    const outcome = extractMessages("n.ts", code);
+
+    return outcome._tag === "Failed"
+      ? outcome.failures.map(({ message, position }) => ({ message, position }))
+      : outcome._tag;
+  };
+
+  it.each(["core", "react"] as const)("rejects an unused namespace import of /%s", (subpath) => {
+    expect(failures(`import * as intl from "${PKG}/${subpath}";\nexport const x = 1;`)).toEqual([
+      { message: NAMESPACE, position: { line: 1, column: 7 } },
+    ]);
+  });
+
+  // The namespace read as a value fails too, where it is read: line 2, column 17 after "export const d = ".
+  it("rejects a used namespace import once, at the import, beside its use", () => {
+    expect(failures(`import * as intl from "${PKG}/core";\nexport const d = intl.msg("Due");`)).toEqual([
+      { message: NAMESPACE, position: { line: 1, column: 7 } },
+      {
+        message: "`intl` is passed or stored; call it with a literal message where it is used",
+        position: { line: 2, column: 17 },
+      },
     ]);
   });
 });

@@ -27,6 +27,7 @@ export default defineConfig([
       "next-server": "src/next-server.ts",
       start: "src/start.tsx",
       effect: "src/effect.ts",
+      ui: "src/ui.ts",
       "internal/catalog": "src/catalog.ts",
       "internal/icu": "src/icu.ts",
       "internal/message": "src/message.ts",
@@ -39,8 +40,8 @@ export default defineConfig([
   },
   {
     ...shared,
-    // The build-time tools, for Node only. Effect and its Node platform services are bundled, so an app that never
-    // imports `/effect` installs no `effect`, and `/effect`'s optional peer stays the app's own copy. The JS source maps
+    // The build-time tools, for Node only. Effect and its Node platform services are bundled, so an app that imports
+    // neither `/effect` nor `/ui` installs no `effect`, and their optional peer stays the app's own copy. The JS source maps
     // stay, without the text of their sources: tools/test/load-graph.test.ts reads their `sources` to see what each built
     // file holds, and the bundled Effect's text would otherwise ship a second time inside them.
     entry: {

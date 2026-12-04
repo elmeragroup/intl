@@ -12,12 +12,13 @@ import manifest from "../package.json" with { type: "json" };
 
 const SELF = `${manifest.name}/`;
 const EFFECT = /^effect(?:\/|$)/u;
+const EFFECT_UI = /^effect\/ui(?:\/|$)/u;
 
 // The tools' own dependencies, which no runtime entry may reach: the extractor's parser and transform, the source map
 // reader, every `@effect/*` package (Effect's Node platform among them; no runtime module needs one, and a consumer
 // installs none), and Node's built-ins, with or without `node:` (every `node:` id counts, since `isBuiltin` reports an
 // experimental one such as `node:stream/iter` only under its flag). `effect` itself is the tools' (bundled) and the
-// optional peer of `/effect` only.
+// optional peer of `/effect` and `/ui` only.
 const TOOLS_DEPENDENCIES = [/^oxc-/u, /^@oxc-/u, /^@jridgewell\//u, /^@effect\//u];
 const isToolsDependency = (id: string): boolean =>
   id.startsWith("node:") || isBuiltin(id) || TOOLS_DEPENDENCIES.some((pattern) => pattern.test(id));
@@ -35,6 +36,7 @@ const RUNTIME_SUBPATHS = [
   "./next/server",
   "./start",
   "./effect",
+  "./ui",
   "./internal/catalog",
   "./internal/icu",
   "./internal/message",
@@ -106,6 +108,7 @@ it.each([
   ["dist/core.js", []],
   ["dist/start.js", []],
   ["dist/effect.js", []],
+  ["dist/ui.js", []],
 ] as const)("bundles %s with parser error codes %j", async (entry, expected) => {
   const code = await bundledCode(fileURLToPath(new URL(`../${entry}`, import.meta.url)));
   expect(PARSER_ERROR_CODES.filter((codeName) => code.includes(codeName))).toEqual(expected);
@@ -274,13 +277,16 @@ const REQUEST_CONFIG = `${SELF}internal/request-config`;
 const REQUEST_MODULE = `${SELF}internal/request-module`;
 
 // The subpaths, by condition, that may reach each server-only module; every other must not. `effect` is the optional
-// peer of `/effect` alone, so an app that never imports `/effect` never needs it installed. The request config is read
+// peer of `/effect` and `/ui` alone, so an app that imports neither never needs it installed; each entry is reached by
+// its own subpath only, and `effect/ui`, Effect's unstable UI framework, by `/ui` only. The request config is read
 // by `/server` and the server `/react`. The request module, which the host aliases to the app's request module (holding
 // the app's adapter), and the react-server request config that imports it are reached under `react-server` only:
 // client and SSR code that reached them would bundle the app's adapter, and `next/headers` with it. `next/headers`
 // throws outside a request scope and belongs to `/next/server` alone.
 const ALLOWED = {
-  effect: new Set(["./effect default", "./effect react-server"]),
+  effect: new Set(["./effect default", "./effect react-server", "./ui default", "./ui react-server"]),
+  effectEntry: new Set(["./effect default", "./effect react-server"]),
+  ui: new Set(["./ui default", "./ui react-server"]),
   requestConfig: new Set(["./server default", "./server react-server", "./react react-server"]),
   requestModule: new Set([
     "./server react-server",
@@ -290,9 +296,10 @@ const ALLOWED = {
   nextHeaders: new Set(["./next/server default", "./next/server react-server"]),
 };
 
-// The modules ALLOWED names by what their specifiers resolve to, never by a file name: the `/effect` entry, and the
-// request config that `react-server` resolves `internal/request-config` to.
+// The modules ALLOWED names by what their specifiers resolve to, never by a file name: the `/effect` and `/ui` entries,
+// and the request config that `react-server` resolves `internal/request-config` to.
 const EFFECT_ENTRY = reachOf("./effect", "default").entry;
+const UI_ENTRY = reachOf("./ui", "default").entry;
 const REQUEST_CONFIG_SERVER = reachOf("./internal/request-config", "react-server").entry;
 
 // Control: the condition sets take effect. Under `react-server` the request config resolves to a module of its own,
@@ -309,7 +316,7 @@ it("resolves the request config to its own module under react-server", () => {
 // Oracle: the server-only contracts above, as ALLOWED states them by hand per subpath and condition; the allowed cases
 // are the positive controls, so a walk that stopped seeing a module, or stopped following a condition, would fail them.
 it.each(CASES)(
-  "%s under %s reaches effect, the request config and module, and next/headers only where allowed",
+  "%s under %s reaches effect, effect/ui, the request config and module, and next/headers only where allowed",
   (subpath, condition) => {
     const { modules, external, specifiers } = reachOf(subpath, condition);
     const allowed = (contract: ReadonlySet<string>) => contract.has(`${subpath} ${condition}`);
@@ -317,13 +324,17 @@ it.each(CASES)(
     expect({
       effect: [...external].some((id) => EFFECT.test(id)),
       effectEntry: EFFECT_ENTRY !== undefined && modules.has(EFFECT_ENTRY),
+      effectUi: [...external].some((id) => EFFECT_UI.test(id)),
+      uiEntry: UI_ENTRY !== undefined && modules.has(UI_ENTRY),
       requestConfig: specifiers.has(REQUEST_CONFIG),
       requestModule: specifiers.has(REQUEST_MODULE),
       requestConfigServer: REQUEST_CONFIG_SERVER !== undefined && modules.has(REQUEST_CONFIG_SERVER),
       nextHeaders: external.has("next/headers"),
     }).toEqual({
       effect: allowed(ALLOWED.effect),
-      effectEntry: allowed(ALLOWED.effect),
+      effectEntry: allowed(ALLOWED.effectEntry),
+      effectUi: allowed(ALLOWED.ui),
+      uiEntry: allowed(ALLOWED.ui),
       requestConfig: allowed(ALLOWED.requestConfig),
       requestModule: allowed(ALLOWED.requestModule),
       requestConfigServer: allowed(ALLOWED.requestModule),
