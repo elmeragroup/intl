@@ -457,13 +457,13 @@ async function emittedCatalog(project: Project): Promise<string> {
 
 // Waits, under the project's hang guard, until the emitted bundle's catalog holds `text`. A build at rest (`quiet`) can
 // still have a run queued (Rolldown ends a run before it drains the changes reported meanwhile), and a run empties
-// `dist` before it writes the bundle, so the bundle is read until it holds the text, a failed import (no bundle yet)
-// counting as not yet. A run compiles the PO as it is when the run loads it, so the text appears once any run that
-// started after its save has written the bundle, whichever report started that run.
+// `dist` before it writes the bundle, so the bundle is read until it holds the text. A failed import (no bundle yet)
+// is retried as a miss: `expect.poll` retries a callback that rejects and, at the hang guard, fails with its last
+// error (vitest 5.0.5, `createExpectPoll`), so a bundle that never imports names its own failure. A run compiles the
+// PO as it is when the run loads it, so the text appears once any run that started after its save has written the
+// bundle, whichever report started that run.
 async function untilEmitted(project: Project, text: string): Promise<void> {
-  await expect
-    .poll(() => emittedCatalog(project).catch(() => "(no bundle)"), project.guard())
-    .toContain(text);
+  await expect.poll(() => emittedCatalog(project), project.guard()).toContain(text);
 }
 
 // Whether this process is denied the read of a file with no read permission: not as root, which reads any file.
@@ -488,13 +488,25 @@ function readsDenied(): boolean {
 // The PO every catalog import below compiles, as the watcher reports it.
 const PO = "messages/nb.po";
 
+// How far ahead of its own modification time a PO is dated before a watch build takes it: an hour, past the test's
+// timeout with every 2 s step a save adds, so no write's own time (the clock's) reaches it while the test runs.
+const SEED_AHEAD_S = 3600;
+
 // A `vite build --watch` with `intlCatalogs()` alone, of an entry that re-exports the PO import `specifier`, once its
-// first run has ended.
+// first run has ended. One bundle, so one poll watcher: without `sharedConfigBuild`, Vite 8.3.4's builder resolves the
+// inline config again for each environment (`createBuilder`), and that resolution doubles `build.lib.formats` to
+// `["es", "es"]`, so Rolldown runs two identical tasks, each on a poll watcher of its own that reports each save once,
+// at its own time: a report of one save could then land after the next save's mark.
 async function catalogWatch(project: Project, specifier: string): Promise<WatchLog> {
   project.write("src/page.tsx", `export { default as C } from ${JSON.stringify(specifier)};\n`);
-  const builds = await watchBuild(project, { plugins: [intlCatalogs()] }, BUILD_WATCH, {
-    lib: { entry: "src/main.ts", formats: ["es"], fileName: () => BUNDLE },
-  });
+  const builds = await watchBuild(
+    project,
+    { plugins: [intlCatalogs()], builder: { sharedConfigBuild: true } },
+    BUILD_WATCH,
+    {
+      lib: { entry: "src/main.ts", formats: ["es"], fileName: () => BUNDLE },
+    }
+  );
   const [log] = builds;
 
   if (log === undefined || builds.length > 1) {
@@ -532,15 +544,29 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
     "rebuilds $specifier on an in-place save, a save by rename and a save after it",
     async ({ specifier, edit }, { project }) => {
       const po = project.read(PO);
+      // Dated ahead of the clock before the watch takes its baseline, so each save below is one report from the one
+      // poll watcher: it reports a file only when a scan finds its modification time newer than the last scan's
+      // (rolldown-notify 11.0.0, src/poll.rs:287-296 and 493-504; content comparison is off), and every save is
+      // `writeNewer`'s, whose write stamps the clock's time, older than the PO's, and whose `utimesSync` then dates
+      // it 2 s past it. A scan between the two lowers the baseline without a report, and the final date is newer
+      // either way: one advance.
+      const seeded = Math.floor(statSync(project.path(PO)).mtimeMs / 1000) + SEED_AHEAD_S;
+      utimesSync(project.path(PO), seeded, seeded);
       const log = await catalogWatch(project, specifier);
       expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
-      // Once: the PO saved as it is until the watcher reports it, so its watch is live before the first edit.
-      await untilReported(project, [log], PO, po);
+      // Once: the entry, not the PO, saved as it is until the watcher reports it, so no save of the PO is pending when
+      // the first edit's mark is taken, and a report of the entry proves the PO's watch is live. At rolldown 1.2.19,
+      // the first run's scan collects the modules it read from disk (crates/rolldown/src/module_loader/module_task.rs:
+      // 266-269) and each load hook's `addWatchFile` (crates/rolldown_plugin/src/plugin_context/
+      // native_plugin_context.rs:205-206) into one set, registered after the scan in one call (crates/rolldown_watcher/
+      // src/watch_task.rs:113-119) and one commit (crates/rolldown_fs_watcher/src/watcher.rs:58-70), which the poll
+      // watcher adds as one batch and takes the baseline of on its next scan (rolldown-notify 11.0.0, src/poll.rs:
+      // 243-257 and 729-731). The entry and the PO share that scan, so the entry's report comes from a later one.
+      await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
 
-      // Each edit saved exactly once, after the previous edit's text reached the bundle and the build came to rest, on
-      // a watch that is live (every run's load registers the PO again). The PO's report is awaited first, so a watch
-      // that misses the save fails there; the bundle's text is the oracle, not the report, which may be a late one of
-      // an earlier save.
+      // Each edit saved exactly once, after the previous edit's text reached the bundle and the build came to rest. The
+      // PO's report is awaited first, and with no other save of the PO it is this save's, so a watch that misses the
+      // save fails there; the bundle's text is then the oracle that a run compiled it.
       const rebuildsOn = async (text: string, save: (contents: string) => void) => {
         const from = log.changes.length;
         save(edit(po, text));
