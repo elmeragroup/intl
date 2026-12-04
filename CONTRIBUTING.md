@@ -165,6 +165,13 @@ hold that:
   argument serialization is covered only by the Start example's settings and locale saves
   (`.validator(...)` in `apps/start-example/src`), on the catalog's versions, not the floors.
 
+  The top of `effect`'s range is tested daily, since `effect/ui` is unstable: **the effect drift job**
+  ([effect-drift.yml](.github/workflows/effect-drift.yml), `scripts/effect-drift.ts`) runs the `/effect` and `/ui`
+  source tests, the consumer declaration emit, and the packed package in the Effect consumer and a copy of the
+  `effect/ui` fixture, on the newest `effect` the range allows that clears `minimumReleaseAge` (or the pin, when none
+  is newer). It is no merge or publish gate: a red run opens or updates one issue labelled `effect-drift`, and the next
+  green run closes it.
+
 - **The manifest test** (`tooling/lint/test/workspace.test.ts`) fails when a range has another
   shape, when its floor is not the `floors` entry, or when the version the package tests the peer
   on, the catalog its own dev dependency on the peer takes (`catalog:` or `catalog:react19`), falls

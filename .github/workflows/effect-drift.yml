@@ -1,0 +1,238 @@
+name: Effect drift
+
+# `/effect` and `/ui` on the newest `effect` the peer range allows (#170): `/ui` sits on `effect/ui`, which effect marks
+# `@stability unstable`, so a release inside the range can break it while the workspace pins one version and the floors
+# job tests the bottom. scripts/effect-drift.ts selects the newest `effect` (with `@effect/platform-node-shared` and
+# `@effect/vitest`) that clears minimumReleaseAge, or the pin when none is newer, and runs every probe on it; its header
+# names each step. Not a merge or publish gate: a red run opens or updates one tracking issue (label `effect-drift`), and
+# the next green run closes it. The pull_request trigger runs the probe on a change to the job itself, which is its only
+# test before it reaches main.
+on:
+  schedule:
+    # Daily, at an unremarkable minute to stay clear of the top of the hour's load on the runners.
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    # The probe's direct inputs: the job and its scripts, the package's manifest (the peer range and its effect
+    # dependencies), the catalog it reads the pin from, the Vitest config and test files it selects, and the effect/ui
+    # fixture, the Effect consumer, the spec, its helper and the config the probes run. Not pnpm-lock.yaml or
+    # packages/intl/src: the merge workflow already runs both on the pin, and every change to either would run a probe
+    # of up to 90 minutes that the daily run makes anyway.
+    paths:
+      - .github/workflows/effect-drift.yml
+      - scripts/catalog-swap.ts
+      - scripts/effect-drift.ts
+      - scripts/effect-drift-target.ts
+      - scripts/effect-drift-vitest.ts
+      - pnpm-workspace.yaml
+      - packages/intl/package.json
+      - packages/intl/vitest.config.ts
+      - packages/intl/test/effect.test.ts
+      - packages/intl/test/ui.test.ts
+      - packages/intl/test/public-surface.test.ts
+      - packages/intl-e2e/effect/**
+      - packages/intl-e2e/fixtures/ui/**
+      - packages/intl-e2e/tests/ui.spec.ts
+      - packages/intl-e2e/tests/fixture-mode.ts
+      - packages/intl-e2e/playwright.config.ts
+      - packages/intl-e2e/scripts/effect-drift-probe.ts
+      - packages/intl-e2e/scripts/fixtures-lib.ts
+
+# One run at a time per ref, so two scheduled or dispatched runs never report over each other; a pull request's newer
+# push replaces its older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The probe runs dependency code at versions no lockfile holds, so it gets a read-only token; only the reporting job,
+# which runs no repository code, writes issues.
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    # Every step has a bound, and the job's is their sum with margin: checkout, pnpm and Node (3 each, 9), the frozen
+    # install (10), Chromium (10), the drift script (47: its children's bounds add up to 43, TIMEOUTS in
+    # scripts/effect-drift.ts, so a hang there fails the step it hung in, by name) and the upload (5), 81 in all, under
+    # 90. The script writes the step it is in to the outputs as each starts, so a bound that cancels it still names it.
+    timeout-minutes: 90
+    # No cache restored or saved by anything in this job, whatever a step or action asks: it runs dependency code at
+    # versions no lockfile holds, which must reach no cache another workflow restores (setup-node's and the Playwright
+    # action's are left out below too).
+    cache-mode: none
+    outputs:
+      target: ${{ steps.drift.outputs.target }}
+      pin: ${{ steps.drift.outputs.pin }}
+      active-step: ${{ steps.drift.outputs.active-step }}
+      failing-step: ${{ steps.drift.outputs.failing-step }}
+    steps:
+      - name: Checkout
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        timeout-minutes: 3
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node
+        timeout-minutes: 3
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: package.json
+          # No pnpm store cache: setup-node restores and saves in one, with no restore-only mode, and this job installs
+          # dependency code at versions no lockfile holds, which the post-job save would then write into the cache
+          # every other workflow restores. The frozen install fetches from the registry instead.
+          package-manager-cache: false
+
+      # The frozen install the package is built and packed on; the drift script then swaps effect in this disposable
+      # checkout and installs again, unlocked.
+      - name: Install
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile --no-runtime
+
+      # tests/ui.spec.ts runs in Desktop Chrome only, headless, which Playwright runs on Chromium's headless shell, so
+      # only the shell is installed (`--only-shell`), not the full browser as well. Installed here, uncached, rather
+      # than by .github/actions/setup-playwright: that action's browser cache saves at the end of the job on a miss,
+      # after the probe has run dependency code at versions no lockfile holds, and the merge workflow's e2e job restores
+      # it. This is the action's own pair of steps (`playwright install`, then `install-deps` from the Ubuntu mirror) in
+      # one command, on the Playwright the frozen install resolved. The step's bound stands in for the action's
+      # bounded download: the mirror has stalled runs for 40 minutes.
+      - name: Install Playwright's Chromium
+        timeout-minutes: 10
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+
+      - name: Probe the newest effect
+        id: drift
+        timeout-minutes: 47
+        # `exec`: a cancel's SIGTERM reaches Node, not the shell, so the script kills its children and removes its
+        # scratch directories.
+        run: exec node scripts/effect-drift.ts --step-summary="$GITHUB_STEP_SUMMARY" --outputs="$GITHUB_OUTPUT" --no-runtime
+
+      - name: Upload Playwright output
+        if: ${{ failure() }}
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-effect-drift-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            packages/intl-e2e/test-results/
+            packages/intl-e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # One open issue labelled `effect-drift` tracks a red drift: created on the first red run, updated on each red run
+  # after, and closed with a comment by the next green one. A probe that ended any other way than success is red, a
+  # cancelled one included: a job past its timeout ends cancelled, and a hang is a drift to report. Only runs on the
+  # default branch report, so a pull request's probe (the job's own test) or a dispatch on a branch never opens or
+  # closes the issue.
+  report:
+    needs: probe
+    if: ${{ always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      # gh run list, to find whether a newer run exists.
+      actions: read
+    steps:
+      # Every value reaches the script through the environment, never interpolated into it. The probe's outputs are
+      # written by a job that runs dependency code at versions no lockfile holds, so none reaches an issue as written:
+      # the target and the pin only as exact versions, the step only as the name the list below gives its id.
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.probe.result }}
+          TARGET: ${{ needs.probe.outputs.target }}
+          PIN: ${{ needs.probe.outputs.pin }}
+          FAILING_STEP: ${{ needs.probe.outputs.failing-step }}
+          ACTIVE_STEP: ${{ needs.probe.outputs.active-step }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          label="effect-drift"
+
+          # Only the newest reporting run on the default branch reports: an older run, or a rerun of one, finishing later
+          # must not close or overwrite what a newer run reported. Only the events that report count, each asked for on
+          # its own: a pull request's run, whose head branch (a fork's) can be named like the default branch, never
+          # reports, so it never holds a report back.
+          newest="$RUN_ID"
+          for event in schedule workflow_dispatch; do
+            latest="$(gh run list --workflow effect-drift.yml --branch "$DEFAULT_BRANCH" --event "$event" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [[ "$latest" =~ ^[0-9]+$ ]] && (( latest > newest )); then
+              newest="$latest"
+            fi
+          done
+          if [[ "$newest" != "$RUN_ID" ]]; then
+            echo "Run $newest is newer than this run ($RUN_ID); it reports, so this run leaves the issue as it is."
+            exit 0
+          fi
+
+          # An exact version, as the drift script writes it, or a fixed word.
+          version() {
+            if [[ -z "$1" ]]; then
+              printf '%s' "$2"
+            elif [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              printf '%s' "$1"
+            else
+              printf 'unknown'
+            fi
+          }
+          # The name of a step id the drift script writes, from STEPS in scripts/effect-drift.ts; an id the list does not
+          # hold reads as unknown, so a step added there and not here is reported, without its name.
+          step_name() {
+            case "$1" in
+              target) printf 'Select the target' ;;
+              pack) printf 'Build and pack on the frozen catalog' ;;
+              install) printf 'Swap the effect entries and install' ;;
+              source) printf 'Source tests: effect.test.ts, ui.test.ts' ;;
+              emit) printf 'Consumer declaration emit (public-surface.test.ts)' ;;
+              effectConsumer) printf 'Effect consumer of the packed package' ;;
+              ui) printf 'effect/ui fixture copy on the packed package' ;;
+              frozen) printf 'The frozen build is unchanged' ;;
+              *) printf 'unknown step' ;;
+            esac
+          }
+          target="$(version "$TARGET" "not selected")"
+          pin="$(version "$PIN" "unknown")"
+
+          gh label create "$label" --color B60205 \
+            --description "The daily effect drift job is red: /effect or /ui fails on the newest effect the peer range allows" \
+            --force
+          issue="$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')"
+
+          if [[ "$RESULT" == "success" ]]; then
+            if [[ -n "$issue" ]]; then
+              gh issue close "$issue" --comment "Green again on effect $target (pin $pin): $RUN_URL"
+            fi
+            exit 0
+          fi
+
+          if [[ -n "$FAILING_STEP" ]]; then
+            step="$(step_name "$FAILING_STEP")"
+          elif [[ -n "$ACTIVE_STEP" ]]; then
+            step="$(step_name "$ACTIVE_STEP") (the probe job ended $RESULT while it ran)"
+          else
+            step="none reported: the probe job ended $RESULT before the drift script started (setup, the frozen install or Chromium)"
+          fi
+          body="$(printf '%s\n' \
+            "The daily effect drift job is red (#170)." \
+            "" \
+            "- Target: effect $target" \
+            "- Pin: effect $pin" \
+            "- Failing step: $step" \
+            "- Run: $RUN_URL" \
+            "" \
+            "The run's summary lists every step. A break ships as an intl patch or minor (packages/intl/README.md, Effect UI).")"
+
+          if [[ -n "$issue" ]]; then
+            gh issue edit "$issue" --body "$body"
+            gh issue comment "$issue" --body "Still red on effect $target, at: $step. $RUN_URL"
+          else
+            gh issue create --title "Effect drift: /effect or /ui fails on the newest effect" --label "$label" --body "$body"
+          fi

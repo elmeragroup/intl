@@ -14,7 +14,13 @@
     "e2e": {
       "cache": false,
       "dependsOn": ["^build"],
-      "passThroughEnv": ["PLAYWRIGHT_BROWSERS_PATH", "CI", "INTL_FIXTURE_RUNTIME", "INTL_FIXTURE_SERVER"]
+      "passThroughEnv": [
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "CI",
+        "INTL_FIXTURE_RUNTIME",
+        "INTL_FIXTURE_SERVER",
+        "INTL_UI_FIXTURE_DIR"
+      ]
     }
   }
 }

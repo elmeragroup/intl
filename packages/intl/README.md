@@ -205,7 +205,8 @@ A program with one locale (a worker, a CLI, a test) provides a fixed translator 
 
 `@elmeragroup/intl/ui` is the package on `effect/ui`, Effect's UI framework. It is experimental: `effect/ui` is
 `@stability unstable`, and while it is, so is this subpath, outside the package's semver. It needs the optional peer
-`effect` (`^4.2.0`) and imports nothing from React.
+`effect` (`^4.2.0`) and imports nothing from React. `/ui` tracks effect's latest minor: a daily drift job tests it on
+the newest `effect` the peer range allows, and a break ships as an intl patch or minor.
 
 It exports four values and two types:
 
