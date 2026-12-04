@@ -43,6 +43,9 @@ export default defineConfig({
           : "../../node_modules/.bin/next start -p 3020",
       cwd: "fixtures/next",
       url: `${NEXT_URL}/parser-only`,
+      // Next's compile output and request lines go to the run's log, so a repeat of #164's timed-out route handler
+      // request leaves the server's side of it.
+      stdout: "pipe",
       reuseExistingServer: false,
       timeout: 120_000,
     },
