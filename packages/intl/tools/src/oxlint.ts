@@ -6,6 +6,27 @@ import type { Plugin, Rule } from "@oxlint/plugins";
 
 import { extractMessages } from "./extract.ts";
 
+// The types the plugin's declaration names, which tsdown inlines from `@oxlint/plugins` into ours: exported, so a
+// consumer's declarations that infer one can name it through `/oxlint` (TS4023 otherwise). Supported is the `Rule` type
+// tree: the plugin, its rules (a spread or a narrowing of one: `CreateRule`, `CreateOnceRule`), each rule's `meta` and
+// its fields (`RuleDocs`, `RuleDeprecatedInfo`, `RuleOptionsSchema`, `Options`), and `create` and `createOnce` with
+// `Context`, `Visitor` and `VisitorWithHooks`. Not supported is what a `Context` or a visitor handler holds, oxlint's
+// inlined AST and source representation (test/public-surface.test.ts).
+export type {
+  Context,
+  CreateOnceRule,
+  CreateRule,
+  Options,
+  Plugin,
+  Rule,
+  RuleDeprecatedInfo,
+  RuleDocs,
+  RuleMeta,
+  RuleOptionsSchema,
+  Visitor,
+  VisitorWithHooks,
+} from "@oxlint/plugins";
+
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/u;
 const DECLARATION_FILE = /\.d\.[cm]?ts$/u;
 

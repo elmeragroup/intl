@@ -5,7 +5,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import type { CreateIntlOptions, IntlInstance } from "./intl";
+// Public types through `/core` (tsdown.config.ts, SELF).
+import type { CreateIntlOptions, IntlInstance } from "@elmeragroup/intl/core";
+
 import { createIntl } from "./intl";
 
 /**
