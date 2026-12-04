@@ -211,8 +211,8 @@ const readPreflighted = /* @__PURE__ */ Effect.fnUntraced(function* (config: Pro
  * The catalog preflight `todo` and `apply` share, for one locale: it is exactly a configured locale and not `en`, its
  * PO is a file no other configured locale's path reaches (`CatalogShared`, judged on `identities`), and it exists, can
  * be read (a directory at its path, a file the user cannot read, or bytes that are not UTF-8, `parseCatalog`'s refusal,
- * are `CatalogUnreadable`), parses, carries this package's serializer header, and holds each entry once, under a wire key of its own. Reads the
- * one catalog; writes nothing.
+ * are `CatalogUnreadable`), parses, carries this package's serializer header, and holds each entry once, under a wire
+ * key of its own. Reads the one catalog; writes nothing.
  *
  * @param config - The project config.
  * @param locale - The locale as given.

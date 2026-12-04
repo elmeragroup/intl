@@ -216,25 +216,18 @@ const missingBeforeClimb = /* @__PURE__ */ Effect.fnUntraced(function* (
   return prefix(end);
 });
 
-// A catalog as a watched sync's record reads it (`readRegularText`): a regular file's UTF-8 text; a regular file whose
-// bytes are not UTF-8, never a text a sync wrote, whatever a lenient decoding would read (an isolated 0xE9 and a
-// literal U+FFFD read alike), so a change to it is always a change; or `Absent`: no file there, something other than a
-// regular file (a directory, a FIFO), or an existing path that cannot be opened or read.
-type RegularTextRead =
-  | { readonly _tag: "Text"; readonly text: string }
-  | { readonly _tag: "NotUtf8" }
-  | { readonly _tag: "Absent" };
-
 /**
- * A catalog as a watched sync's record is captured and compared with, decoded strictly (`decodeUtf8`). Synchronous: it
- * opens the path without waiting for a FIFO's writer, and reads it only when it is a regular file.
+ * A catalog's text as a watched sync's record is captured and compared with, decoded strictly (`decodeUtf8`): undefined
+ * for a catalog deleted, replaced by a directory, or saved as bytes that are not UTF-8, never a text a sync wrote
+ * (whatever a lenient decoding would read: an isolated 0xE9 and a literal U+FFFD read alike), so a change to it is
+ * always a change. Synchronous: it opens the path without waiting for a FIFO's writer, and reads it only when it is a
+ * regular file.
  *
  * @param path - The catalog.
- * @returns What it holds (`RegularTextRead`).
+ * @returns Its text; undefined when it is absent, not a regular file, cannot be opened or read, or is not UTF-8.
  * @throws When closing the file's descriptor fails (`closeSync`), a defect of whatever step read it.
  */
-export function readRegularText(path: string): RegularTextRead {
-  const absent = { _tag: "Absent" } as const;
+export function readRegularText(path: string): string | undefined {
   let fd: number;
   try {
     // Opened without blocking and read only when a regular file: a FIFO put where a catalog goes is the sync's to read
@@ -242,19 +235,13 @@ export function readRegularText(path: string): RegularTextRead {
     // reads as 0 there.
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
-    return absent;
+    return undefined;
   }
 
   try {
-    if (!fstatSync(fd).isFile()) {
-      return absent;
-    }
-
-    const text = decodeUtf8(readFileSync(fd));
-
-    return text === undefined ? { _tag: "NotUtf8" } : { _tag: "Text", text };
+    return fstatSync(fd).isFile() ? decodeUtf8(readFileSync(fd)) : undefined;
   } catch {
-    return absent;
+    return undefined;
   } finally {
     closeSync(fd);
   }
@@ -439,9 +426,10 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
     return read;
   }
 
-  // On the bytes as decoded leniently: the plan read only UTF-8 catalogs (`parseCatalog`), but one saved since, under
-  // `Overwrite`, need not be, and its bytes are not the text's either way.
-  if (read.current !== undefined && Buffer.from(read.current).toString("utf8") === text) {
+  // On the bytes, not a decoding of them: the plan read only UTF-8 catalogs (`parseCatalog`), but one saved since,
+  // under `Overwrite`, need not be, and a lenient decoding reads a lone 0xE9 and a literal U+FFFD alike, so only the
+  // bytes tell a catalog that holds the text from one the write must replace.
+  if (sameBytes(read.current, Buffer.from(text, "utf8"))) {
     return { _tag: "Unchanged" };
   }
 
