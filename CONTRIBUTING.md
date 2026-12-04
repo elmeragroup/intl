@@ -209,7 +209,7 @@ requests never publish.
     `x.y.z-canary.<n>`, targeting `canary`. A re-run reuses its recorded version. A new one takes
     `x.y.z` from the pending changesets' plan, or the next patch when they plan no bump, and `n`
     counting from `.0`, one past the highest canary of that base on npm or reserved by a release
-    record. A commit that is not superseded (below) skips (`regressed-base`) when a canary of a
+    record. A new one that is not superseded (below) skips (`regressed-base`) when a canary of a
     higher base is on npm or reserved. A canary is superseded once a canary or stable from a
     descendant commit, or a stable at or past its base, is on npm: it skips, with a log line,
     unless npm already holds its archive (see Recovery).
@@ -259,18 +259,17 @@ required checks
 
 **Recovery.** Re-run the failed `release` job of the Merge run from its Actions page; GitHub allows a
 re-run for 30 days. The engine resumes from its record: it never repacks an archive it already
-attached, skips an upload npm already has, and finishes the promotion and the record. A re-run
-first finishes preparing its archive. Then a superseded canary skips if npm lacks it, its draft
-record still reserved; if npm holds its archive, the engine completes the record without moving
-`canary`. There is no retry dispatch.
+attached, skips an upload npm already has, and finishes the promotion and the record. With a
+record, a re-run first finishes preparing its archive. Then a superseded canary skips if npm lacks
+it, its draft record still reserved; if npm holds its archive, the engine completes the record
+without moving `canary`. There is no retry dispatch.
 
 - **The stable gate fails after a release PR merged.** A stale PR that left changesets behind, or
   a version commit that did not come from the release PR, cannot be fixed by a re-run. A changelog
-  or changeset repair alone keeps the version, so it takes the canary path. If `main` has no
-  pending changeset that bumps the package, add one, then squash-merge the Version Packages PR the
-  next checked push regenerates. To undo a
-  release, revert its code in an ordinary PR with a changeset, never the version commit: npm never
-  takes a version twice.
+  or changeset repair alone keeps the version, so it takes the canary path. Land the repair on
+  `main`, with a changeset that bumps the package if none is pending, and squash-merge the Version
+  Packages PR once the job regenerates it. To undo a release, revert its code in an ordinary PR
+  with a changeset, never the version commit: npm never takes a version twice.
 - **A re-run fails with a GitHub permission error while completing the draft release.** GitHub
   may refuse that update to `GITHUB_TOKEN` when workflow files changed on `main` since the run.
   Once npm shows the version, a maintainer can publish the draft release by hand with
@@ -298,7 +297,7 @@ Done once by an owner. No npm token is stored anywhere.
    ([about protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)).
    A Version Packages PR made stale by a new commit on `main` cannot merge until it is up to date
    again; regenerate it (see [Releases](#releases)). `pnpm release check-pr` and the engine's stable
-   gate catch a changeset an update brought in that its version did not count.
+   gate catch a changeset file an update left unconsumed.
 4. The package name exists: a maintainer reserved it through npm's staged publishing, which set
    `latest` to `0.0.0-stage` (a public placeholder) and left one staged `0.0.0`. Leave that staged
    version alone while it is the package's only version: rejecting it then deletes the name. When
@@ -319,12 +318,13 @@ Then activate publishing, in this order:
 2. Record `npm view @elmeragroup/intl dist-tags`, then set the repository variable
    `RELEASE_ENABLED` to `true` (Settings, Secrets and variables, Actions, Variables).
 3. After a push's checks pass, read Publish Release's log. Its `Released … Record:` line names the
-   version and its record tag: check that npm has the version, that the record's GitHub release is
-   published, not a draft, and that `canary` names that version or a newer canary (`latest`
-   changes only for a stable). A skipped run prints no such line; check the next publication. If
+   version and its record tag: check that npm has the version and that the record's GitHub release
+   is published, not a draft. When the run moved a dist-tag, npm's `dist-tag` output in the log
+   names it; check with `npm view @elmeragroup/intl dist-tags` that the tag names that version or a
+   later one. A skipped run prints no `Released` line; check the next publication. If
    `npm dist-tag add` failed with E403 after the upload reached `pending`, check
-   **Allow npm dist-tag** on the trusted publisher, then re-run the failed `release` job of the
-   newest failed run; re-running an older one completes its record without moving the tag.
+   **Allow npm dist-tag** on the trusted publisher, then re-run the failed `release` job, starting
+   with the newest failed run.
 4. Once a real version exists on npm, reject the staged `0.0.0` (`npm stage reject <stage-id>`, with
    2FA; `npm stage list` shows the ids). The package now holds real versions, so the reject cannot
    remove it.
