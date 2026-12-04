@@ -529,7 +529,7 @@ function describeChildExit(result: SpawnSyncReturns<string>): string {
 // bundling, which starts a line with that file's path and CatalogMissing. A bundler's unresolved import of the PO would
 // name the file too, without the check.
 function viteMissingCatalog(path: string): FixtureBuild["missingCatalog"] {
-  return { path, diagnostic: new RegExp(`^\\s*${RegExp.escape(path)}: CatalogMissing\\b`, "mu") };
+  return { path, diagnostic: new RegExp(`^[ \\t]*${RegExp.escape(path)}: CatalogMissing\\b`, "mu") };
 }
 
 // Each fixture's production build: the command the pass runs in it, what its directory needs first if anything (in the
