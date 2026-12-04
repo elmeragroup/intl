@@ -2,7 +2,7 @@
 // currently holds them.
 import { cookies, headers } from "next/headers";
 
-// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+// Public types through `/core` (tsdown.config.ts, SELF).
 import type { RequestConfig, RequestLike, ServerAdapter } from "@elmeragroup/intl/core";
 
 import { resolveIntlConfig } from "./adapter";

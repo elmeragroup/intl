@@ -18,6 +18,8 @@ import PUBLIC_SURFACE from "./public-surface.json" with { type: "json" };
 // (elmera-workspace/public-surface). Nothing is published yet, so every export added, renamed or dropped there is a
 // semver decision to make on purpose.
 const REACT = PUBLIC_SURFACE["./react"];
+// This package's directory: where Node resolves it by name from, and what each consumer below links and scans.
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 // `./po` ships only declarations (the `*.po` module types), so it has no runtime module to import.
 const RUNTIME_SURFACE = Object.entries(PUBLIC_SURFACE).filter(([subpath]) => subpath !== "./po");
 
@@ -48,7 +50,7 @@ function resolveExport(subpath: string, conditions: ReadonlyArray<string> = []):
       "--eval",
       `console.log(import.meta.resolve(${JSON.stringify(specifier)}))`,
     ],
-    { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", ...SPAWN_GUARD }
+    { cwd: PACKAGE_ROOT, encoding: "utf8", ...SPAWN_GUARD }
   ).trim();
 }
 
@@ -110,7 +112,7 @@ it.each([
        await getIntl().then(() => console.log("resolved"), (error) => console.log(error.message));`,
       ],
       {
-        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        cwd: PACKAGE_ROOT,
         encoding: "utf8",
         // An empty environment: no NODE_OPTIONS (Vitest's, or the source condition the lint script sets) reaches it.
         env: {},
@@ -158,18 +160,10 @@ function emitConsumerDeclarations(
   });
   mkdirSync(join(consumer, "src"));
   mkdirSync(join(consumer, "node_modules", ...manifest.name.split("/").slice(0, -1)), { recursive: true });
-  symlinkSync(
-    fileURLToPath(new URL("..", import.meta.url)),
-    join(consumer, "node_modules", manifest.name),
-    "dir"
-  );
+  symlinkSync(PACKAGE_ROOT, join(consumer, "node_modules", manifest.name), "dir");
   links.forEach((link) => {
     mkdirSync(dirname(join(consumer, "node_modules", link)), { recursive: true });
-    symlinkSync(
-      fileURLToPath(new URL(`../node_modules/${link}`, import.meta.url)),
-      join(consumer, "node_modules", link),
-      "dir"
-    );
+    symlinkSync(join(PACKAGE_ROOT, "node_modules", link), join(consumer, "node_modules", link), "dir");
   });
   writeFileSync(join(consumer, "package.json"), JSON.stringify({ type: "module" }));
   writeFileSync(
@@ -197,30 +191,21 @@ function emitConsumerDeclarations(
   const { status, stdout, error } = spawnSync(
     process.execPath,
     [TSRS, "-p", "tsconfig.json", "--listFiles"],
-    {
-      cwd: consumer,
-      encoding: "utf8",
-      // A hang guard only: the compiler exits once it has emitted.
-      timeout: 30_000,
-    }
+    // A hang guard only: the compiler exits once it has emitted.
+    { cwd: consumer, encoding: "utf8", ...SPAWN_GUARD }
   );
   const out = join(consumer, "out", `${name}.d.ts`);
 
   // `--listFiles` prints each file of the program as an absolute path, one per line; every other line is a diagnostic.
   const lines = stdout.split("\n").filter((line) => line !== "");
-  const files = lines.filter((line) => isAbsolute(line));
   const diagnostics = lines.filter((line) => !isAbsolute(line)).join("\n");
 
   return {
-    status,
-    stdout: diagnostics,
-    error,
-    files,
+    compiled: { status, diagnostics, error },
+    files: lines.filter((line) => isAbsolute(line)),
     emitted: status === 0 ? readFileSync(out, "utf8") : "",
   };
 }
-
-const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 // A `/// <reference … />` directive, as a line comment's text, and each of its attributes, in any order, either quote:
 // its `types` and `path` name what the compiler loads, whatever else (`preserve`) stands beside them.
@@ -260,6 +245,15 @@ function specifiersOf(file: string, text: string): ReadonlyArray<string> {
   }).visit(program);
 
   return specifiers;
+}
+
+// Whether a file of this package ships in its archive, by the manifest's `files` allowlist: each entry a directory
+// (`dist`) or a file (`po.d.ts`). The consumer here reaches the workspace copy, which holds `src` too, so a declaration
+// that references a file outside the allowlist resolves here and fails a consumer of the packed archive (TS6053).
+function isPublished(file: string): boolean {
+  const path = relative(PACKAGE_ROOT, file);
+
+  return manifest.files.some((entry) => path === entry || path.startsWith(`${entry}/`));
 }
 
 // A specifier that names this package through a public subpath, or another package. Never a relative path (a chunk the
@@ -365,11 +359,7 @@ function named(subpath: string, name: string): string {
 }
 
 it("a consumer's inferred wrappers around /next's and /start's useLocaleSwitch each emit their own host's LocaleSwitch", () => {
-  const {
-    emitted,
-    files: _files,
-    ...compiled
-  } = emitConsumerDeclarations(
+  const { compiled, emitted } = emitConsumerDeclarations(
     "hooks",
     `import { useLocaleSwitch as useNextLocaleSwitch } from "${manifest.name}/next";
 import { useLocaleSwitch as useStartLocaleSwitch } from "${manifest.name}/start";
@@ -378,7 +368,7 @@ export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale
 `
   );
 
-  expect(compiled).toEqual({ status: 0, stdout: "", error: undefined });
+  expect(compiled).toEqual({ status: 0, diagnostics: "", error: undefined });
   expect(wrappersOf(emitted)).toEqual(
     expectedWrappers({
       useAppNextLocaleSwitch: [named("/next", "LocaleSwitch")],
@@ -388,10 +378,11 @@ export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale
 });
 
 // A consumer of one public subpath: a source file of inferred wrappers, each projecting a type the subpath's
-// declarations reach (the translator and each part of it, the options and config, the adapter and request, the switch
-// and its outcome, the catalog and its named styles, the lint plugin and its rules), and the `import("…").Name`
-// references each wrapper's emitted declaration must hold: those, through those subpaths, and nothing else, and no
-// `any`. Run under each set of `conditions`, once without any by default.
+// declarations reach (the translator, a spread of it and each part of it, the options and config, the adapter and
+// request, the switch and its outcome, the catalog and its named styles, the lint plugin, its rules and each rule's
+// `meta` and `create`), and the `import("…").Name` references each wrapper's emitted declaration must hold: those,
+// through those subpaths, and nothing else, and no `any`. Run under each set of `conditions`, once without any by
+// default.
 type Fixture = {
   readonly source: string;
   readonly references: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -403,10 +394,12 @@ type Fixture = {
 const FIXTURES = {
   "./core": {
     // It stops at `Catalog`: the compiled table it holds (`Catalog["m"]`, the wire entries) is the runtime's private
-    // representation, not a projection the package supports.
+    // representation, not a projection the package supports. A spread of the translator keeps its type's members, never
+    // the hooks only `<T>` reads.
     source: `import { createIntl, createLocaleSwitcher, msg, negotiateLocale, resolveIntlConfig, serialize } from "${manifest.name}/core";
 type Options = Parameters<typeof createIntl>[0];
 export const intlOf = (options: Options) => createIntl(options);
+export const spreadOf = (options: Options) => ({ ...createIntl(options) });
 export const translateOf = (options: Options) => createIntl(options).t;
 export const fromOf = (options: Options) => createIntl(options).t.from;
 export const formatOf = (options: Options) => createIntl(options).format;
@@ -425,6 +418,12 @@ export const nodeOf = (nodes: Parameters<typeof serialize>[0]) => nodes[0];
 `,
     references: {
       intlOf: [named("/core", "IntlInstance")],
+      spreadOf: [
+        named("/core", "Catalog"),
+        named("/core", "Format"),
+        named("/core", "Formats"),
+        named("/core", "Translate"),
+      ],
       translateOf: [named("/core", "Translate")],
       fromOf: [named("/core", "TranslateFrom")],
       formatOf: [named("/core", "Format")],
@@ -445,6 +444,7 @@ export const nodeOf = (nodes: Parameters<typeof serialize>[0]) => nodes[0];
   "./react": {
     source: `import { IntlProvider, Plural, T, createIntl, msg, useFormat, useIntl, useT } from "${manifest.name}/react";
 export const useApp = () => useIntl();
+export const useAppSpread = () => ({ ...useIntl() });
 export const useAppT = () => useT();
 export const useAppFrom = () => useT().from;
 export const useAppFormat = () => useFormat();
@@ -457,6 +457,12 @@ export const greeting = msg("Hello");
 `,
     references: {
       useApp: [named("/core", "IntlInstance")],
+      useAppSpread: [
+        named("/core", "Catalog"),
+        named("/core", "Format"),
+        named("/core", "Formats"),
+        named("/core", "Translate"),
+      ],
       useAppT: [named("/core", "Translate")],
       useAppFrom: [named("/core", "TranslateFrom")],
       useAppFormat: [named("/core", "Format")],
@@ -474,12 +480,19 @@ export const greeting = msg("Hello");
   "./server": {
     source: `import { getFormat, getIntl, getT } from "${manifest.name}/server";
 export const intl = () => getIntl();
+export const spread = async () => ({ ...(await getIntl()) });
 export const translate = () => getT();
 export const format = () => getFormat();
 export const number = async () => (await getFormat()).number;
 `,
     references: {
       intl: [named("/core", "IntlInstance")],
+      spread: [
+        named("/core", "Catalog"),
+        named("/core", "Format"),
+        named("/core", "Formats"),
+        named("/core", "Translate"),
+      ],
       translate: [named("/core", "Translate")],
       format: [named("/core", "Format")],
       number: [named("/core", "NumberStyle")],
@@ -541,6 +554,7 @@ export const onOf = (hot: NonNullable<Parameters<typeof createCatalogReload>[0]>
     source: `import * as Effect from "effect/Effect";
 import { CurrentIntl } from "${manifest.name}/effect";
 export const intl = Effect.gen(function* () { return yield* CurrentIntl; });
+export const spread = Effect.gen(function* () { return { ...(yield* CurrentIntl) }; });
 export const translate = Effect.gen(function* () { return (yield* CurrentIntl).t; });
 export const number = Effect.gen(function* () { return (yield* CurrentIntl).format.number; });
 export const layerOf = (options: Parameters<typeof CurrentIntl.layer>[0]) => CurrentIntl.layer(options);
@@ -548,6 +562,12 @@ export const optionsOf = (options: Parameters<typeof CurrentIntl.layer>[0]) => o
 `,
     references: {
       intl: [named("/core", "IntlInstance")],
+      spread: [
+        named("/core", "Catalog"),
+        named("/core", "Format"),
+        named("/core", "Formats"),
+        named("/core", "Translate"),
+      ],
       translate: [named("/core", "Translate")],
       number: [named("/core", "NumberStyle")],
       layerOf: [reference("effect/Layer", "Layer")],
@@ -566,6 +586,7 @@ export const App = Html.component({ name: "App", props: Schema.Struct({ intl: In
   view: (h) => IntlProvider(h, { props: h.props.intl, view: () => h.p(intlOf(h.props.intl).t("Hi")) }),
 });
 export const translatorOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config);
+export const spreadOf = (config: Parameters<typeof intlOf>[0]) => ({ ...intlOf(config) });
 export const translateOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).t;
 export const fromOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).t.from;
 export const formatOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).format;
@@ -575,6 +596,12 @@ export const catalogOf = (config: Parameters<typeof intlOf>[0]) => config.catalo
     references: {
       App: [reference("effect/ui/Component", "Component"), named("/core", "IntlConfig")],
       translatorOf: [named("/ui", "ReadonlyIntlInstance")],
+      spreadOf: [
+        named("/core", "Catalog"),
+        named("/core", "Format"),
+        named("/core", "Formats"),
+        named("/ui", "ReadonlyTranslate"),
+      ],
       translateOf: [named("/ui", "ReadonlyTranslate")],
       fromOf: [named("/core", "TranslateFrom")],
       formatOf: [named("/core", "Format")],
@@ -641,15 +668,22 @@ export const catalog = () => nb;
     },
   },
   "./oxlint": {
+    // It stops at a rule's `meta` and `create`: what the `Context` and a `Visitor` hold (`context.sourceCode`, a
+    // handler's node, a report's descriptor) is oxlint's own AST and representation, inlined from `@oxlint/plugins`,
+    // not a projection the package supports.
     source: `import plugin from "${manifest.name}/oxlint";
 export const pluginOf = () => plugin;
 export const rulesOf = () => plugin.rules;
 export const extractableOf = () => plugin.rules["extractable"];
+export const metaOf = () => plugin.rules["extractable"]?.meta;
+export const createOf = () => plugin.rules["extractable"]?.create;
 `,
     references: {
       pluginOf: [named("/oxlint", "Plugin")],
       rulesOf: [named("/oxlint", "Rule")],
       extractableOf: [named("/oxlint", "Rule")],
+      metaOf: [named("/oxlint", "RuleMeta")],
+      createOf: [named("/oxlint", "Context"), named("/oxlint", "Visitor")],
     },
   },
   "./vitest": {
@@ -673,29 +707,31 @@ const CONSUMERS = Object.entries<Fixture>(FIXTURES).flatMap(([subpath, fixture])
 // subpath for one that subpath declares, which the consumer's declarations then depend on without a semver promise.
 // Every type a public declaration names is reachable through a public subpath. The declarations of this package the
 // program read, the entry, each chunk and each file they reference, are checked too: `skipLibCheck` lets an import of a
-// subpath that does not exist, or one the consumer's emit never surfaces, through. One program per subpath, `/react`
+// subpath that does not exist, or one the consumer's emit never surfaces, through, and each must be a file the package
+// publishes, which a relative specifier between chunks may not name. One program per subpath, `/react`
 // under each condition: a consumer that also imports `/core` or `/ui` names the chunk's types through them, which would
 // hide a subpath that does not.
 it.each(CONSUMERS)(
   "a consumer's inferred wrappers around %s (conditions %j) emit their types through public subpaths",
   RESOLVES,
   (subpath, conditions, { source, references, links = [] }) => {
-    const { emitted, files, ...compiled } = emitConsumerDeclarations("wrappers", source, {
-      links,
-      conditions,
-    });
+    const { compiled, emitted, files } = emitConsumerDeclarations("wrappers", source, { links, conditions });
 
-    expect(compiled).toEqual({ status: 0, stdout: "", error: undefined });
+    expect(compiled).toEqual({ status: 0, diagnostics: "", error: undefined });
     // The subpath's own declarations under the consumer's conditions: `/react`'s server build under `react-server`.
     expect(files).toContain(join(PACKAGE_ROOT, declarationEntry(subpath, conditions)));
+    const packageFiles = files.filter(
+      (file) => file.startsWith(PACKAGE_ROOT) && !file.includes("/node_modules/")
+    );
     expect(
-      files
-        .filter((file) => file.startsWith(PACKAGE_ROOT) && !file.includes("/node_modules/"))
-        .flatMap((file) =>
-          specifiersOf(file, readFileSync(file, "utf8"))
-            .filter((specifier) => !specifier.startsWith(".") && !isPublicSpecifier(specifier))
-            .map((specifier) => `${relative(PACKAGE_ROOT, file)}: ${specifier}`)
-        )
+      packageFiles.filter((file) => !isPublished(file)).map((file) => relative(PACKAGE_ROOT, file))
+    ).toEqual([]);
+    expect(
+      packageFiles.flatMap((file) =>
+        specifiersOf(file, readFileSync(file, "utf8"))
+          .filter((specifier) => !specifier.startsWith(".") && !isPublicSpecifier(specifier))
+          .map((specifier) => `${relative(PACKAGE_ROOT, file)}: ${specifier}`)
+      )
     ).toEqual([]);
     expect(
       specifiersOf("wrappers.d.ts", emitted).filter((specifier) => !isPublicSpecifier(specifier))

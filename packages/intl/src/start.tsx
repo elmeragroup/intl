@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 // when a PO is saved in dev.
 import { useRouter } from "@tanstack/react-router";
 
-// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+// Public types through `/core` (tsdown.config.ts, SELF).
 import type { IntlConfig, RequestLike, ServerAdapter } from "@elmeragroup/intl/core";
 
 import { resolveIntlConfig } from "./adapter";

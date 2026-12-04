@@ -5,7 +5,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+// Public types through `/core` (tsdown.config.ts, SELF).
 import type { CreateIntlOptions, IntlInstance } from "@elmeragroup/intl/core";
 
 import { createIntl } from "./intl";
