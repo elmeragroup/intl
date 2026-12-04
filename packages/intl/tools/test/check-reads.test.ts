@@ -215,6 +215,15 @@ describe("extract writes over a catalog saved while it runs", () => {
       const replacement = Buffer.from([0xef, 0xbf, 0xbd]);
       const at = planned.indexOf(replacement);
       const saved = Buffer.concat([planned.subarray(0, at), Buffer.from([0xe9]), planned.subarray(at + 3)]);
+
+      // The collision this test depends on: decoded leniently, the save is the planned text, though its bytes differ.
+      expect({
+        lenient: saved.toString("utf8") === planned.toString("utf8"),
+        sameBytes: saved.equals(planned),
+      }).toEqual({
+        lenient: true,
+        sameBytes: false,
+      });
       const { exit, output } = yield* run(
         project,
         "extract",
@@ -223,7 +232,6 @@ describe("extract writes over a catalog saved while it runs", () => {
         })
       );
 
-      expect(saved.includes(replacement)).toBe(false);
       expect({ exit, output, nb: readFileSync(path) }).toEqual({
         exit: Exit.succeed("ok"),
         output: "1 messages; wrote 1 file(s)\n",
