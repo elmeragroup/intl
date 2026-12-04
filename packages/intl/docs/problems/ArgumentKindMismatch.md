@@ -8,7 +8,7 @@ The source uses `{name}` as one kind of value and the msgstr as another: `{name}
 
 ## Why it fails
 
-The caller passes the value the source asks for. A text value formatted as a number renders `NaN`; a number or date shown as plain `{x}` fails at runtime, because plain `{x}` takes text only.
+The caller passes the value the source asks for. A text value that is no number, formatted as a number, fails at runtime, because a number argument takes a number; a number or date shown as plain `{x}` fails too, because plain `{x}` takes text only.
 
 ## Fix
 

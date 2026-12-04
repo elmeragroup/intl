@@ -40,6 +40,14 @@ The other test files there (`useNow`, `useLocale`, `useTimeZone`, `useMessages`,
 | useTranslations performance "caches message formats for component instances"            | `Hello #1`               | D1, as above                                           |
 | useTranslations performance "reuses message formats across component instances"         | `Value 1Value 2Value 3`  | D1, as above                                           |
 
+Outside the ported cases (no source case passes these values, so the counts above are unchanged), a value of another kind in a number or date argument (#121). use-intl 4.15.1, with intl-messageformat 12.1.5:
+
+- A number, `plural` or `selectordinal` argument renders the coerced value, unreported: `null`, `false` and `""` as `0`, `true` as `1`, `undefined`, non-numeric text and a plain object as `NaN`, an object whose `valueOf` returns a number as that number (`{ valueOf: () => 5 }` as `5`), a `Date` as its milliseconds.
+- A `date` or `time` argument renders the coerced instant, unreported: `null`, `false` and `""` as the 1970 epoch, `true` as 1 ms after it (`00.001` seconds), numeric text as that many milliseconds after it (`"3"` as `00.003`), an object whose `valueOf` returns a number as that instant, `undefined` as the current date or time.
+- A `date` or `time` argument given non-numeric text or a plain object reports an `IntlError` with code `FORMATTING_ERROR`, its message carrying the `RangeError`'s (`Invalid time value`), and renders the key. A bigint (`12n`) does too, with the `TypeError`'s (`Cannot convert a BigInt value to a number`): Intl's own error, not an invented value.
+
+Ours reports `InvalidValueTypeError` in every one of these cells, then `t` throws it and `<T>` renders its children. `test/argument-kind.test.tsx` holds representative cases, not one per input listed (`false`, for one, has no row).
+
 ## Excluded
 
 | Category                                                                   | Cases | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |

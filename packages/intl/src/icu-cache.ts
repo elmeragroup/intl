@@ -427,17 +427,14 @@ function defaultNumberFormat(loc: LocaleCache): Intl.NumberFormat {
 
 /**
  * Format a number with the locale's default `Intl.NumberFormat`, using a bounded memo of actual `Intl.NumberFormat`
- * outputs for finite integers (excluding `-0`). Any other value (a fraction, `-0`, a bigint, a decimal string, an untyped
- * caller's `null` or boxed string) goes to `Intl.NumberFormat.format` as given, which converts it itself.
+ * outputs for finite integers (excluding `-0`). Any other value (a fraction, `-0`, a bigint, a decimal string, or what
+ * an untyped `format.number` caller passes) goes to `Intl.NumberFormat.format` as given, which converts it itself.
  *
  * @param loc - The locale's cache.
  * @param value - The value to format.
  * @returns The formatted string.
  */
-export function formatDefaultNumber(
-  loc: LocaleCache,
-  value: string | number | bigint | Date | null | undefined
-): string {
+export function formatDefaultNumber(loc: LocaleCache, value: string | number | bigint): string {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only a primitive number takes the integer memo; the discriminant for integer memoization
   if (typeof value === "number" && Number.isInteger(value) && (value !== 0 || 1 / value > 0)) {
     if (value >= 0 && value <= SMALL_NUM_LIMIT) {
@@ -458,7 +455,7 @@ export function formatDefaultNumber(
   }
 
   // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
-  // converts any value itself, a decimal string (boxed or not) without float64 precision loss.
+  // converts any value itself, a decimal string without float64 precision loss.
   return defaultNumberFormat(loc).format(value as number | bigint);
 }
 
