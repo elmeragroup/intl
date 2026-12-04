@@ -10,8 +10,9 @@ import { fileURLToPath } from "node:url";
 import { catalogPath, realPath } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE, loadConfig } from "./project-config";
+import { canonical } from "./real-path";
 import type { TurbopackRoot, TurbopackRoots } from "./turbopack-roots";
-import { canonical, isBelow } from "./turbopack-roots";
+import { isBelow } from "./turbopack-roots";
 
 /** Options for `withIntl`. */
 export type WithIntlOptions = {
@@ -56,7 +57,7 @@ export type IntlNextConfig = {
 export type PoLoaderOptions = {
   /** Absolute path of `elmera-intl.json`. */
   readonly config: string;
-  /** Compile the msgids as the English catalog (`?source`). */
+  /** Compile the msgids as the English catalog (`?source`), when `en` is not configured. */
   readonly source: boolean;
   /**
    * Turbopack's roots, outside which the loader registers no dependency and fails the import with the fix; absent when
@@ -76,9 +77,9 @@ const DEFAULT_REQUEST = "./intl/request.ts";
  * Add `@elmeragroup/intl` to a Next config, in every layer, dev and build:
  *
  * - A Turbopack rule: `import catalog from "./intl/no.po"` compiles the `no` catalog and `"./intl/no.po?source"` the
- *   English one. The rule matches only the configured catalogs' paths below Turbopack's root (as Next determines it), so
- *   another library's `*.po` rule (next-intl's) keeps its files; an existing `*.po` key becomes an array with this rule
- *   appended.
+ *   English one while `en` is not configured (with `en` configured, `?source` fails naming `en`'s PO). The rule
+ *   matches only the configured catalogs' paths below Turbopack's root (as Next determines it), so another library's
+ *   `*.po` rule (next-intl's) keeps its files; an existing `*.po` key becomes an array with this rule appended.
  * - A Turbopack alias from the runtime's request module to the app's, so `getIntl`, `getT`, `getFormat` and the server
  *   `<T>`/`useT` read the request without any page, layout, action or route importing setup code. Only the runtime's
  *   react-server request config imports that specifier, so a Client Component that imports `/server` by mistake gets

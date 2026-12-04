@@ -11,7 +11,7 @@ declare module "*.po" {
 declare module "*.po?source" {
   import type { Catalog } from "@elmeragroup/intl/core";
 
-  /** The compiled English catalog: the PO's msgids. */
+  /** The compiled English catalog: the PO's msgids, while `en` is not configured (a configured `en` imports its PO). */
   const catalog: Catalog;
   export default catalog;
 }

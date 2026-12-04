@@ -8,7 +8,6 @@ import type { CatalogText } from "./catalog-plan";
 import {
   catalogMissingProblem,
   duplicateEntryProblem,
-  isSourceLocale,
   missingMessageProblem,
   parseCatalog,
   RUN_EXTRACT,
@@ -29,6 +28,7 @@ import { judgePluralPaths } from "./plural-paths";
 import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectMessage } from "./project";
+import { isSourceLocale } from "./project-catalogs";
 
 /** Weblate's flag for its "unchanged translation" check: the English is correct in this locale as it stands. */
 export const IGNORE_SAME = "ignore-same";
