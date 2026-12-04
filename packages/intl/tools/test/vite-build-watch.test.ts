@@ -29,7 +29,6 @@ import {
   it,
   moneyFormats,
   outsideRoot,
-  PROBE_INTERVAL_MS,
   quiet,
   untilReported,
   useMoneyFormats,
@@ -198,10 +197,10 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
 
       // Created, then rewritten until each watcher reports it: the root's watch (its nearest existing ancestor) is
       // the only one that can see it, so a report means the plugin watched the ancestor.
+      // At rest, each build's last run started after the config's report, and every save wrote the same config, so
+      // that run read it.
       await untilReported(project, builds, "elmera-intl.json", config);
-      await expect
-        .poll(() => builds.map(({ outcomes, settled }) => [outcomes.at(-1), settled()]), project.guard())
-        .toEqual(builds.map(() => ["BUNDLE_END", true]));
+      expect(last()).toEqual(builds.map(() => "BUNDLE_END"));
 
       // Idle: the repaired build's outputs are written before the entry below is touched, and a poll watcher reports
       // every change it has seen by the time it reports a later one, so once each watcher has reported the touch, any
@@ -381,9 +380,9 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
   // matches every registration against it, so a directory registration would be dropped; the catalog is admitted for
   // the plugin's own inputs). Oracle: Rolldown's poll watcher reports a change only to a file the build watches, and
   // a run it starts checks again; by hand, the repaired source holds a translated message. The registration is
-  // asserted first. Then the only file written is the source: its repair, again each probe interval (Rolldown never
-  // reports a write made before its poll watcher takes the new watch's baseline), until a run ends with the bundle.
-  // Nothing else changes, so that run was started by the source's report.
+  // asserted first. Then the only file written is the source: its repair, saved until the watcher reports it (Rolldown
+  // never reports a write made before its poll watcher takes the new watch's baseline), and the run at rest ends with
+  // the bundle. Nothing else changes, so that run was started by the source's report.
   it("rebuilds on a source-only repair after a failed check, under a file-only build.watch.include", async ({
     project,
   }) => {
@@ -401,16 +400,8 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     ]);
 
     const from = log.changes.length;
-    await expect
-      .poll(
-        () => {
-          project.write("src/page.tsx", component("Hello"));
-
-          return quiet(log) && log.runs.at(-1)?.outcomes.at(-1);
-        },
-        { ...project.guard(), interval: PROBE_INTERVAL_MS }
-      )
-      .toBe("BUNDLE_END");
+    await untilReported(project, [log], "src/page.tsx", component("Hello"));
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
     expect(new Set(log.changes.slice(from))).toEqual(new Set(["src/page.tsx"]));
   });
 
@@ -464,6 +455,17 @@ async function emittedCatalog(project: Project): Promise<string> {
   return JSON.stringify((await importBundle(project.path(`dist/${BUNDLE}`))).get("C"));
 }
 
+// Waits, under the project's hang guard, until the emitted bundle's catalog holds `text`. A build at rest (`quiet`) can
+// still have a run queued (Rolldown ends a run before it drains the changes reported meanwhile), and a run empties
+// `dist` before it writes the bundle, so the bundle is read until it holds the text, a failed import (no bundle yet)
+// counting as not yet. A run compiles the PO as it is when the run loads it, so the text appears once any run that
+// started after its save has written the bundle, whichever report started that run.
+async function untilEmitted(project: Project, text: string): Promise<void> {
+  await expect
+    .poll(() => emittedCatalog(project).catch(() => "(no bundle)"), project.guard())
+    .toContain(text);
+}
+
 // Whether this process is denied the read of a file with no read permission: not as root, which reads any file.
 function readsDenied(): boolean {
   const dir = mkdtempSync(join(tmpdir(), "elmera-intl-read-probe-"));
@@ -490,14 +492,13 @@ const PO = "messages/nb.po";
 // first run has ended.
 async function catalogWatch(project: Project, specifier: string): Promise<WatchLog> {
   project.write("src/page.tsx", `export { default as C } from ${JSON.stringify(specifier)};\n`);
-  const [log, ...others] = await watchBuild(project, { plugins: [intlCatalogs()] }, BUILD_WATCH, {
+  const builds = await watchBuild(project, { plugins: [intlCatalogs()] }, BUILD_WATCH, {
     lib: { entry: "src/main.ts", formats: ["es"], fileName: () => BUNDLE },
   });
+  const [log] = builds;
 
-  if (log === undefined || others.length > 0) {
-    throw new Error(
-      `expected one environment's watch build, got ${others.length + (log === undefined ? 0 : 1)}`
-    );
+  if (log === undefined || builds.length > 1) {
+    throw new Error(`expected one environment's watch build, got ${builds.length}`);
   }
   await expect.poll(() => quiet(log), project.guard()).toBe(true);
 
@@ -523,7 +524,9 @@ const IMPORTS = [
 // Unit under test: the `*.po` load hook of `intlCatalogs()` alone (as a Vitest config or a development build uses it)
 // in `vite build --watch` (#166): its watch of the imported PO. Oracle, by hand: the text each save writes to the PO,
 // whose message (a translation for the `nb` import, a msgid for `?source`) the compiled catalog holds verbatim, so the
-// bundle holds it once a run compiled that save. Only the PO changes, so only a watch on it rebuilds.
+// bundle holds it once a run compiled that save (`untilEmitted`). Only the PO changes, so only a watch on it rebuilds:
+// without one (main's plugin before #166), the watcher never reports the PO and no run writes the text, so each test
+// goes red at its hang guard, at its first wait for the PO's report.
 describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
   it.for(IMPORTS)(
     "rebuilds $specifier on an in-place save, a save by rename and a save after it",
@@ -534,27 +537,28 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
       // Once: the PO saved as it is until the watcher reports it, so its watch is live before the first edit.
       await untilReported(project, [log], PO, po);
 
-      // Each edit saved exactly once, after the previous edit's rebuild is at rest: the watch is live and no other
-      // write is pending, so the change reported next, and the run after it, are this save's alone.
+      // Each edit saved exactly once, after the previous edit's text reached the bundle and the build came to rest, on
+      // a watch that is live (every run's load registers the PO again). The PO's report is awaited first, so a watch
+      // that misses the save fails there; the bundle's text is the oracle, not the report, which may be a late one of
+      // an earlier save.
       const rebuildsOn = async (text: string, save: (contents: string) => void) => {
         const from = log.changes.length;
         save(edit(po, text));
         await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
+        await untilEmitted(project, text);
         await expect.poll(() => quiet(log), project.guard()).toBe(true);
-        expect(await emittedCatalog(project)).toContain(text);
       };
-      await rebuildsOn("Edited in place", (contents) => {
+      const inPlace = (contents: string) => {
         writeNewer(project, PO, contents);
-      });
+      };
+      await rebuildsOn("Edited in place", inPlace);
       // An editor's atomic save: the text written to a temporary file, renamed over the PO.
       await rebuildsOn("Edited by rename", (contents) => {
         writeNewer(project, `${PO}.next`, contents, PO);
         renameSync(project.path(`${PO}.next`), project.path(PO));
       });
       // The PO is now another file at the same path.
-      await rebuildsOn("Edited after the rename", (contents) => {
-        writeNewer(project, PO, contents);
-      });
+      await rebuildsOn("Edited after the rename", inPlace);
     }
   );
 
@@ -568,7 +572,7 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
     expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(/catalog does not compile/u);
 
     await untilReported(project, [log], PO, withMsgid(po, "Repaired"));
-    expect(await emittedCatalog(project)).toContain("Repaired");
+    await untilEmitted(project, "Repaired");
   });
 
   // Oracle, also: a file its reader may not read fails the read (EACCES), so the compile throws at its read of the PO,
@@ -585,7 +589,7 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
 
       chmodSync(project.path(PO), 0o644);
       await untilReported(project, [log], PO, withMsgid(po, "Readable again"));
-      expect(await emittedCatalog(project)).toContain("Readable again");
+      await untilEmitted(project, "Readable again");
     }
   );
 });
