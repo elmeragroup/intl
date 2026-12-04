@@ -197,16 +197,52 @@ function assertDeclarations(what: string, project: string, effect: EffectPackage
 // Every module specifier a declaration file names, in either quote style: `from` clauses (imports, type imports and
 // re-exports alike), side-effect imports (`import "…";`), `import("…")` types, `require("…")` in an `import … =`,
 // module augmentations (`declare module "…"`, at the top level or inside `declare global` or a namespace), and
-// `/// <reference path|types="…" />`. The literal runs to the quote that opened it, so a specifier may hold the other
-// quote, and an escaped character is read as part of it. TypeScript 7's package has no JS API to read them with
-// (`ts.preProcessFile`), so this reads the text: a string literal type that reads as one of these is checked as a
-// specifier too, a false alarm at worst, and no specifier is missed.
+// `/// <reference path|types="…" />`. Each is the literal's text as written: it runs to the quote that opened it, so a
+// specifier may hold the other quote, and an escape (a line continuation too) is read as part of it, to be decoded
+// (specifierName). TypeScript 7's package has no JS API to read them with (`ts.preProcessFile`), so this reads the
+// text: a string literal type that reads as one of these is checked as a specifier too, a false alarm at worst, and no
+// specifier is missed.
 const SPECIFIER =
-  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\bdeclare\s+module\s+|<reference\s+(?:path|types)\s*=\s*)(["'])((?:(?!\1)[^\n\\]|\\.)+)\1/gu;
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\bdeclare\s+module\s+|<reference\s+(?:path|types)\s*=\s*)(["'])((?:(?!\1)[^\n\\]|\\(?:\r\n|[\s\S]))+)\1/gu;
 
 function declarationSpecifiers(text: string): ReadonlyArray<string> {
   return [...text.matchAll(SPECIFIER)].flatMap(([, , specifier]) =>
     specifier === undefined ? [] : [specifier]
+  );
+}
+
+// A string literal's escapes, as JavaScript reads them: `\u{…}`, `\uXXXX`, `\xXX`, a line continuation (which reads as
+// nothing), the single-character escapes, and any other escaped character as itself (`\'`, `\"`, `\\`).
+const ESCAPE =
+  /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|\r\n|[\n\r\u2028\u2029]|([\s\S]))/gu;
+
+const SINGLE_ESCAPES = new Map([
+  ["0", "\0"],
+  ["b", "\b"],
+  ["f", "\f"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+  ["v", "\v"],
+]);
+
+// The module name a specifier's literal text spells, the one TypeScript resolves: tsrs may write a module path's
+// characters as escapes, and a source may spell its own that way. A `\u{…}` past the last code point is no escape
+// JavaScript reads, and stays as written, so the name matches no file.
+function specifierName(literal: string): string {
+  return literal.replaceAll(
+    ESCAPE,
+    (escape, codePoint?: string, unit?: string, byte?: string, other?: string) => {
+      const hex = codePoint ?? unit ?? byte;
+
+      if (hex !== undefined) {
+        const value = Number.parseInt(hex, 16);
+
+        return value <= 0x10_ff_ff ? String.fromCodePoint(value) : escape;
+      }
+
+      return other === undefined ? "" : (SINGLE_ESCAPES.get(other) ?? other);
+    }
   );
 }
 
@@ -216,24 +252,25 @@ const PUBLIC_SUBPATHS = new Set(
     .map((subpath) => `${manifest.name}${subpath.slice(1)}`)
 );
 
-// Why a specifier in an emitted declaration file is no portable one, or `undefined` when it is. Install paths are
-// refused first, relative ones included (a `../node_modules/…/dist/<chunk>` is relative): any `node_modules` or
-// `.pnpm` segment, an absolute path, the package by anything but a public subpath, or any package's `dist/` by path. A
-// relative specifier left over must name another of the consumer's own emitted declarations, the one TypeScript
-// resolves it to (declarationsOf): `./shape.mjs` names `shape.d.mts` and no other, and `./formats.ts` names
-// `formats.d.ts`.
+// Why a specifier in an emitted declaration file is no portable one, or `undefined` when it is, judged on the name it
+// spells (specifierName). Install paths are refused first, relative ones included (a `../node_modules/…/dist/<chunk>`
+// is relative): any `node_modules` or `.pnpm` segment, an absolute path, the package by anything but a public subpath,
+// or any package's `dist/` by path. A relative specifier left over must name another of the consumer's own emitted
+// declarations, one TypeScript resolves it to (declarationsOf).
 function strayReason(specifier: string, file: string, emitted: ReadonlySet<string>): string | undefined {
-  if (/(?:^|\/)(?:node_modules|\.pnpm)(?:\/|$)/u.test(specifier) || isAbsolute(specifier)) {
+  const name = specifierName(specifier);
+
+  if (/(?:^|\/)(?:node_modules|\.pnpm)(?:\/|$)/u.test(name) || isAbsolute(name)) {
     return "a path into an install";
   }
-  if (specifier === manifest.name || specifier.startsWith(`${manifest.name}/`)) {
-    return PUBLIC_SUBPATHS.has(specifier) ? undefined : "not a public subpath of the package";
+  if (name === manifest.name || name.startsWith(`${manifest.name}/`)) {
+    return PUBLIC_SUBPATHS.has(name) ? undefined : "not a public subpath of the package";
   }
-  if (!specifier.startsWith(".")) {
-    return /(?:^|\/)dist(?:\/|$)/u.test(specifier) ? "a package's dist by path" : undefined;
+  if (!name.startsWith(".")) {
+    return /(?:^|\/)dist(?:\/|$)/u.test(name) ? "a package's dist by path" : undefined;
   }
 
-  return declarationsOf(resolve(dirname(file), specifier)).some((path) => emitted.has(path))
+  return declarationsOf(name, dirname(file)).some((path) => emitted.has(path))
     ? undefined
     : "not one of the consumer's own emitted declarations";
 }
@@ -241,11 +278,22 @@ function strayReason(specifier: string, file: string, emitted: ReadonlySet<strin
 // A module file's extension, with its module kind (`m`, `c` or none) when the extension carries one.
 const MODULE_EXTENSION = /\.(?:([cm]?)[jt]s|[jt]sx)$/u;
 
-// The declaration files a relative specifier's path can resolve to, as TypeScript resolves one: a declaration path as
-// written; a module path to the one declaration kind its extension maps to (`.js`, `.jsx`, `.ts` and `.tsx` to `.d.ts`,
-// `.mjs` and `.mts` to `.d.mts`, `.cjs` and `.cts` to `.d.cts`); a path without an extension to its `.d.ts`, or its
-// directory's `index.d.ts`.
-function declarationsOf(path: string): ReadonlyArray<string> {
+// A relative specifier that names a directory: one ending in `/`, or whose last segment is `.` or `..`.
+const DIRECTORY = /(?:^|\/)\.{0,2}$/u;
+
+// The declaration files a relative specifier can resolve to from a file in `from`, as TypeScript resolves one under the
+// fixture's Bundler resolution: a directory to its `index.d.ts` only (`resolve` drops a trailing `/`, so this reads the
+// specifier as written); a declaration path as written; a module path to the one declaration kind its extension maps
+// to (`.js`, `.jsx`, `.ts` and `.tsx` to `.d.ts`, `.mjs` and `.mts` to `.d.mts`, `.cjs` and `.cts` to `.d.cts`), so
+// `./shape.mjs` names `shape.d.mts` and never `shape.d.ts`, then, as TypeScript tries next, the path as a directory's
+// `index.d.ts` (`shape.mjs/index.d.ts`); a path without an extension to its `.d.ts`, or its directory's `index.d.ts`.
+function declarationsOf(specifier: string, from: string): ReadonlyArray<string> {
+  const path = resolve(from, specifier);
+  const index = join(path, "index.d.ts");
+
+  if (DIRECTORY.test(specifier)) {
+    return [index];
+  }
   if (DECLARATION.test(path)) {
     return [path];
   }
@@ -253,8 +301,8 @@ function declarationsOf(path: string): ReadonlyArray<string> {
   const extension = MODULE_EXTENSION.exec(path);
 
   return extension === null
-    ? [`${path}.d.ts`, join(path, "index.d.ts")]
-    : [`${path.slice(0, extension.index)}.d.${extension[1] ?? ""}ts`];
+    ? [`${path}.d.ts`, index]
+    : [`${path.slice(0, extension.index)}.d.${extension[1] ?? ""}ts`, index];
 }
 
 // The declarations an emitted file must hold: each line as the compiler writes it, naming the public type the export's
