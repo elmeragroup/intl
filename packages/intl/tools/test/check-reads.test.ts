@@ -199,16 +199,47 @@ describe("extract writes over a catalog saved while it runs", () => {
       expect(nb).toMatch(/msgid "Hello"\nmsgstr ""\n[\s\S]*msgid "Ready"\nmsgstr ""/u);
     })
   );
+
+  // A save after the planning read that is not UTF-8 is overwritten too, as the changeset documents, not refused: its
+  // bytes are not the planned text's, even where a lenient decoding reads them alike (a lone 0xE9 and the planned
+  // U+FFFD, EF BF BD, both decode to U+FFFD), so the write is never reported unchanged while the bytes differ.
+  it.effect("writes its planned catalog over a save after its read that is not UTF-8", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      const path = project.path("messages/nb.po");
+      const planned = Buffer.from(
+        readFileSync(path, "utf8").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "Caf\uFFFD"`),
+        "utf8"
+      );
+      writeFileSync(path, planned);
+      const replacement = Buffer.from([0xef, 0xbf, 0xbd]);
+      const at = planned.indexOf(replacement);
+      const saved = Buffer.concat([planned.subarray(0, at), Buffer.from([0xe9]), planned.subarray(at + 3)]);
+      const { exit, output } = yield* run(
+        project,
+        "extract",
+        afterFirst(project, "read", () => {
+          writeFileSync(path, saved);
+        })
+      );
+
+      expect(saved.includes(replacement)).toBe(false);
+      expect({ exit, output, nb: readFileSync(path) }).toEqual({
+        exit: Exit.succeed("ok"),
+        output: "1 messages; wrote 1 file(s)\n",
+        nb: planned,
+      });
+    })
+  );
 });
 
 // A catalog whose bytes are not all UTF-8: a translator's editor saved "Hello"'s msgstr in Windows-1252, its `é` the
 // byte 0xE9, isolated: it would start a three-byte UTF-8 sequence, but the ASCII `"` after it ends that sequence.
-// Decoded leniently, that byte reads as U+FFFD, and a write of that text
-// would put U+FFFD in its place for good (#146). Unit under test: `oneShot("extract")` and `oneShot("check")` on the
-// project's services on Node. Oracle: the contract by hand: the catalog is refused as `CatalogUnreadable` "not UTF-8
-// text", naming the file, with the fix to save it as UTF-8 (the problem's printed form, problem.ts), and before
-// anything is written, so every catalog keeps its bytes; a correctly encoded U+FFFD (EF BF BD) is UTF-8 like any
-// other character, and reads as it is.
+// Decoded leniently, that byte reads as U+FFFD, and a write of that text would put U+FFFD in its place for good (#146).
+// Unit under test: `oneShot("extract")` and `oneShot("check")` on the project's services on Node. Oracle: the contract
+// by hand: the catalog is refused as `CatalogUnreadable` "not UTF-8 text", naming the file, with the fix to save it as
+// UTF-8 (the problem's printed form, problem.ts), and before anything is written, so every catalog keeps its bytes; a
+// correctly encoded U+FFFD (EF BF BD) is UTF-8 like any other character, and reads as it is.
 describe("a catalog that is not UTF-8", () => {
   const unreadable = (file: string) =>
     `${file}: CatalogUnreadable: ${file} cannot be read: not UTF-8 text\n  fix: save ${file} as UTF-8\n`;
@@ -269,13 +300,29 @@ describe("a catalog that is not UTF-8", () => {
     })
   );
 
+  // Saved as UTF-8 again right after the rules read it, so the refusal is the rules read's own: a compile's read of
+  // the PO would find it valid.
   it.effect("check reports it", ({ project }) =>
     Effect.gen(function* () {
       yield* run(project, "extract", CatalogFiles.layer());
+      const path = project.path("messages/nb.po");
+      const valid = readFileSync(path, "utf8").replace(
+        `msgid "Hello"\nmsgstr ""`,
+        `msgid "Hello"\nmsgstr "Caf\u00E9"`
+      );
       translated(project, "nb", "Caf\u00E9", "latin1");
-      const { exit, output } = yield* run(project, "check", CatalogFiles.layer());
+      let restored = false;
+      const { exit, output } = yield* run(
+        project,
+        "check",
+        afterFirst(project, "read", () => {
+          writeFileSync(path, valid, "utf8");
+          restored = true;
+        })
+      );
 
-      expect({ exit, output }).toEqual({
+      expect({ restored, exit, output }).toEqual({
+        restored: true,
         exit: Exit.succeed("problems"),
         output: `${unreadable("messages/nb.po")}1 messages; 1 problem(s)\n`,
       });

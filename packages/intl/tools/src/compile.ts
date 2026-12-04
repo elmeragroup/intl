@@ -219,22 +219,16 @@ export function loadCatalog(
   locale: string = basename(path, ".po"),
   options: CompileOptions = {}
 ): Compiled | CatalogCompileError {
-  let bytes: Uint8Array;
+  const unreadable = (reason: string) =>
+    new CatalogCompileError(locale, [{ key: "", pass: "po", reason, english: false }]);
+  let po: string | undefined;
   try {
-    bytes = readFileSync(path);
+    po = decodeUtf8(readFileSync(path));
   } catch (error) {
-    return new CatalogCompileError(locale, [
-      { key: "", pass: "po", reason: error instanceof Error ? error.message : String(error), english: false },
-    ]);
+    return unreadable(error instanceof Error ? error.message : String(error));
   }
 
-  const po = decodeUtf8(bytes);
-
-  if (po === undefined) {
-    return new CatalogCompileError(locale, [
-      { key: "", pass: "po", reason: notUtf8Problem({ file: path, locale }).message, english: false },
-    ]);
-  }
-
-  return compileCatalog(po, locale, options);
+  return po === undefined
+    ? unreadable(notUtf8Problem({ file: path, locale }).message)
+    : compileCatalog(po, locale, options);
 }

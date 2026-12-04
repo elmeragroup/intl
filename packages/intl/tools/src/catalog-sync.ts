@@ -328,8 +328,8 @@ function captureRecord(sync: {
   for (const path of ended === "superseded" ? written.keys() : read.keys()) {
     const back = written.size > 0 ? readRegularText(path) : undefined;
     const text =
-      back?._tag === "Text" && isOwnWrite(own, read.get(path)?.text, (ours) => ours === back.text)
-        ? back.text
+      back !== undefined && isOwnWrite(own, read.get(path)?.text, (ours) => ours === back)
+        ? back
         : (written.get(path) ?? (ended === "completed" ? read.get(path)?.text : undefined));
 
     if (text !== undefined) {
@@ -341,14 +341,8 @@ function captureRecord(sync: {
     untouched: (path) => {
       const ours = texts.get(path);
 
-      if (ours === undefined) {
-        return false;
-      }
-
-      // A catalog that is not UTF-8 is never the sync's own: the next sync reads it and refuses it.
-      const now = readRegularText(path);
-
-      return now._tag === "Text" && now.text === ours;
+      // A catalog that is not UTF-8 reads as undefined, never the sync's own: the next sync reads it and refuses it.
+      return ours !== undefined && readRegularText(path) === ours;
     },
   };
 }
