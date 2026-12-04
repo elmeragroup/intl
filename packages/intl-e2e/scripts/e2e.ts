@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 
@@ -399,25 +399,23 @@ const UI_MESSAGES = [
 
 // The files of a fixture's project as git selects them, relative to the fixture: tracked and untracked alike, but
 // nothing .gitignore excludes (what an install, a build, a type-check or a test run wrote, and local files such as
-// .env). No git fails the run: a guessed selection could copy what a build wrote, or miss source.
+// .env). Git lists from the workspace root, with the fixture as its pathspec: run in the fixture under a GIT_DIR with
+// no GIT_WORK_TREE (as in a git hook), git takes the fixture for the work tree's root and skips the .gitignore files
+// above it, which ignore the fixtures' build output. It prints each path from the workspace root, so the fixture's
+// prefix is cut. No git fails the run (execFileSync throws, with git's stderr passed through): a guessed selection
+// could copy what a build wrote, or miss source.
 function listFixtureFiles(fixture: Fixture): ReadonlyArray<string> {
-  const listed = spawnSync(
+  const prefix = `${relative(workspaceRoot, fixtureDir(fixture))}/`;
+  const listed = execFileSync(
     "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
-    {
-      cwd: fixtureDir(fixture),
-      encoding: "utf8",
-    }
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", prefix],
+    { cwd: workspaceRoot, encoding: "utf8" }
   );
 
-  if (listed.error !== undefined || listed.status !== 0) {
-    process.stderr.write(
-      `${fixture}: git cannot list the fixture's files (${describeChildExit(listed)})\n${listed.stderr}`
-    );
-    process.exit(1);
-  }
-
-  return listed.stdout.split("\0").filter((file) => file !== "");
+  return listed
+    .split("\0")
+    .filter((file) => file !== "")
+    .map((file) => file.slice(prefix.length));
 }
 
 // A copy of a fixture's project in a new directory, exactly the files listFixtureFiles selects as the working tree
@@ -433,10 +431,11 @@ function copyFixture(fixture: Fixture, prefix: string): string {
   const dir = tempDir(prefix, join(root, ".cache"));
   listFixtureFiles(fixture).forEach((file) => {
     const source = join(fixtureDir(fixture), file);
+    const target = join(dir, file);
 
     if (statSync(source, { throwIfNoEntry: false })?.isFile() === true) {
-      mkdirSync(dirname(join(dir, file)), { recursive: true });
-      copyFileSync(source, join(dir, file));
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(source, target);
     }
   });
 
@@ -591,26 +590,29 @@ function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): 
 
     if (control.error !== undefined || control.status !== 0) {
       process.stderr.write(
-        `${fixture}: the fixture's copy does not build with its PO (${describeChildExit(control)})\n${control.stdout}${control.stderr}`
+        `${fixture}: the fixture's copy does not build with its PO (${describeChildExit(control)})\n${control.stdout}\n${control.stderr}`
       );
       process.exit(1);
     }
 
     rmSync(join(dir, missingCatalog.path));
     const result = build();
-    const output = `${result.stdout}${result.stderr}`;
     const failedOnIt =
       result.error === undefined &&
       result.signal === null &&
       result.status !== null &&
       result.status !== 0 &&
-      // Matched without colour: a build that colours its output (FORCE_COLOR, which Next honours even when piped)
-      // splits the diagnostic's words with escape codes.
-      missingCatalog.diagnostic.test(stripVTControlCharacters(output));
+      // Matched in each stream on its own, as the build printed it: joined, a stdout with no final newline takes the
+      // line start from a diagnostic opening stderr, and a diagnostic split across the two would match though neither
+      // printed it. Matched without colour: a build that colours its output (FORCE_COLOR, which Next honours even when
+      // piped) splits the diagnostic's words with escape codes.
+      [result.stdout, result.stderr].some((stream) =>
+        missingCatalog.diagnostic.test(stripVTControlCharacters(stream))
+      );
 
     if (!failedOnIt) {
       process.stderr.write(
-        `${fixture}: a build without ${missingCatalog.path} did not fail on it (${describeChildExit(result)})\n${output}`
+        `${fixture}: a build without ${missingCatalog.path} did not fail on it (${describeChildExit(result)})\n${result.stdout}\n${result.stderr}`
       );
       process.exit(1);
     }
@@ -618,6 +620,8 @@ function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): 
     process.stdout.write(
       `${fixture}: a build without ${missingCatalog.path} fails (${describeChildExit(result)})\n`
     );
+    // Its check done, the copy goes now rather than at exit, so it is not held through the packed pass.
+    rmSync(dir, { recursive: true, force: true });
   });
 }
 
