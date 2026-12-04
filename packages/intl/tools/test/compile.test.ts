@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -325,6 +326,35 @@ describe("loadCatalog", () => {
         _tag: "CatalogCompileError",
         locale: "missing",
       });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Oracle: the contract by hand (#146): bytes that are not UTF-8 (a Windows-1252 `é`, an isolated 0xE9) are refused,
+  // naming the file, where a lenient decoding would compile U+FFFD in the byte's place; a correctly encoded U+FFFD
+  // (EF BF BD) is UTF-8 like any other character, and renders as it is.
+  it("refuses a PO file that is not UTF-8, and compiles a U+FFFD encoded as UTF-8", () => {
+    const dir = mkdtempSync(join(tmpdir(), "elmera-intl-load-"));
+    try {
+      const path = join(dir, "nb.po");
+      const write = (translation: string, encoding: "latin1" | "utf8") => {
+        writeFileSync(path, Buffer.from(po("nb", [{ source: "Hello", translation }]), encoding));
+      };
+      write("Caf\u00E9", "latin1");
+      const refused = loadCatalog(path);
+      write("Caf\uFFFD", "utf8");
+      const compiled = loadCatalog(path);
+
+      expect(refused).toMatchObject({
+        _tag: "CatalogCompileError",
+        problems: [{ key: "", pass: "po", reason: `${path} cannot be read: not UTF-8 text` }],
+      });
+      expect(
+        compiled._tag === "Compiled"
+          ? createIntl({ locale: "nb", catalog: compiled.catalog, timeZone: "UTC" }).t("Hello")
+          : compiled.message
+      ).toBe("Caf\uFFFD");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

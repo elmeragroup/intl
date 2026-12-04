@@ -422,7 +422,7 @@ type Attempt =
   | { readonly _tag: "Done"; readonly report: ApplyReport }
   | { readonly _tag: "Changed"; readonly judged: Judgement; readonly shown: string };
 
-// Preflight the catalog, judge the patch against it, and write what passes, guarded on the text the preflight read.
+// Preflight the catalog, judge the patch against it, and write what passes, guarded on the bytes the preflight read.
 const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
   patch: Patch,
@@ -446,7 +446,7 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
 
   const files = yield* CatalogFiles;
   // The bytes the preflight read: a save since, even of bytes that decode to the same text, is never written over.
-  const read = catalog.content?.bytes;
+  const read = catalog.content.bytes;
   const outcome = yield* files.write({
     path: catalog.path,
     text: judged.text,

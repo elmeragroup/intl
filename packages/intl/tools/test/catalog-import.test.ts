@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -41,7 +42,7 @@ it.for([
   const { outcome } = compileCatalogImport({
     config: project.path("elmera-intl.json"),
     file: join(realpathSync(project.path(".")), file),
-    readPo: () => PO,
+    readPo: () => Buffer.from(PO),
     source: false,
   });
 
@@ -66,7 +67,7 @@ it("refuses a file that several locales' catalogs link to, given at its real pat
   const { outcome } = compileCatalogImport({
     config: join(real, "elmera-intl.json"),
     file: join(real, "shared/en.po"),
-    readPo: () => PO,
+    readPo: () => Buffer.from(PO),
     source: false,
   });
 
@@ -93,7 +94,7 @@ it("refuses a file one locale names and another's catalog directory links to, gi
   const { outcome } = compileCatalogImport({
     config: project.path("elmera-intl.json"),
     file: project.path("intl/nb/messages.po"),
-    readPo: () => PO,
+    readPo: () => Buffer.from(PO),
     source: false,
   });
 
@@ -119,7 +120,7 @@ it("refuses a file an absolute catalog pattern reaches only by collapsing a `..`
   const { outcome } = compileCatalogImport({
     config: project.path("app/elmera-intl.json"),
     file: project.path("messages/nb.po"),
-    readPo: () => PO,
+    readPo: () => Buffer.from(PO),
     source: false,
   });
 

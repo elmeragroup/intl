@@ -23,6 +23,7 @@ import type { UnreachableReason } from "./compile-message";
 import { compileMessage } from "./compile-message";
 import { parseIcu } from "./icu-parse";
 import { parsePo } from "./po";
+import { decodeUtf8, notUtf8Problem } from "./utf8";
 
 /** Options of `compileCatalog`. */
 export type CompileOptions = {
@@ -211,19 +212,27 @@ export function compileCatalog(
  * @param locale - The locale to compile for; defaults to the file's basename (`no.po` is `no`). Pass `en` for the
  *   source catalog.
  * @param options - The app's `formats`.
- * @returns The catalog, or why the file does not compile (unreadable included).
+ * @returns The catalog, or why the file does not compile (unreadable included: bytes that are not UTF-8 too).
  */
 export function loadCatalog(
   path: string,
   locale: string = basename(path, ".po"),
   options: CompileOptions = {}
 ): Compiled | CatalogCompileError {
-  let po: string;
+  let bytes: Uint8Array;
   try {
-    po = readFileSync(path, "utf8");
+    bytes = readFileSync(path);
   } catch (error) {
     return new CatalogCompileError(locale, [
       { key: "", pass: "po", reason: error instanceof Error ? error.message : String(error), english: false },
+    ]);
+  }
+
+  const po = decodeUtf8(bytes);
+
+  if (po === undefined) {
+    return new CatalogCompileError(locale, [
+      { key: "", pass: "po", reason: notUtf8Problem({ file: path, locale }).message, english: false },
     ]);
   }
 

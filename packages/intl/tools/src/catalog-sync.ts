@@ -15,7 +15,7 @@ import {
   sameBytes,
   sharedCatalogProblems,
 } from "./catalog-files";
-import type { CatalogContent, CatalogPlan, CatalogText, WrittenCatalog } from "./catalog-plan";
+import type { CatalogPlan, CatalogSnapshot, CatalogRead, WrittenCatalog } from "./catalog-plan";
 import { catalogShared, mergeCatalogs } from "./catalog-plan";
 import type { UnusedEntries } from "./po";
 import type { Problem } from "./problem";
@@ -226,7 +226,7 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   // is a string of its own, which the config guarantees (`sharedCatalogPath`: unique locale identifiers, no `..` after
   // `{locale}`), and no two name one file (`sharedCatalogProblems`), so each is read once with no dedupe. A write can
   // still make a path reach another's file (a directory it creates completes a link), which each write checks itself.
-  const catalogs: Array<CatalogText> = [];
+  const catalogs: Array<CatalogRead> = [];
   for (const locale of config.locales) {
     catalogs.push(yield* readCatalog(config, locale));
   }
@@ -318,7 +318,7 @@ type Ending = "completed" | "superseded";
  * @returns The record.
  */
 function captureRecord(sync: {
-  readonly read: ReadonlyMap<string, CatalogContent | undefined>;
+  readonly read: ReadonlyMap<string, CatalogSnapshot | undefined>;
   readonly written: ReadonlyMap<string, string>;
   readonly own: OwnWrites;
   readonly ended: Ending;
@@ -328,8 +328,8 @@ function captureRecord(sync: {
   for (const path of ended === "superseded" ? written.keys() : read.keys()) {
     const back = written.size > 0 ? readRegularText(path) : undefined;
     const text =
-      back !== undefined && isOwnWrite(own, read.get(path)?.text, (ours) => ours === back)
-        ? back
+      back?._tag === "Text" && isOwnWrite(own, read.get(path)?.text, (ours) => ours === back.text)
+        ? back.text
         : (written.get(path) ?? (ended === "completed" ? read.get(path)?.text : undefined));
 
     if (text !== undefined) {
@@ -341,7 +341,14 @@ function captureRecord(sync: {
     untouched: (path) => {
       const ours = texts.get(path);
 
-      return ours !== undefined && readRegularText(path) === ours;
+      if (ours === undefined) {
+        return false;
+      }
+
+      // A catalog that is not UTF-8 is never the sync's own: the next sync reads it and refuses it.
+      const now = readRegularText(path);
+
+      return now._tag === "Text" && now.text === ours;
     },
   };
 }

@@ -1,8 +1,10 @@
 # CatalogUnreadable
 
-A PO file holds something the catalog reader does not read, or, for `todo` and `apply`, a locale's catalog path holds
-something that is not a PO file they can read: a directory, a file you have no permission to read, or a file that is
-not UTF-8 text.
+A PO file holds something the catalog reader does not read, or is not UTF-8 text, which every command (`extract`, its
+watch, `check`, `todo`, `apply`) refuses, and every catalog import (the Vite and Next loaders) fails the build with;
+`loadCatalog` returns a `CatalogCompileError` with the same message. For `todo`
+and `apply`, a locale's catalog path may also hold something that is not a PO file they can read: a directory, or a
+file you have no permission to read.
 
 ## What it means
 
@@ -11,9 +13,12 @@ Catalogs hold entries of `msgctxt`, `msgid` and `msgstr` with `#.`, `#:` and `#,
 ## Why it fails
 
 `extract` rewrites the whole catalog, so it would drop what it cannot read; it refuses to overwrite the file instead.
-`apply` writes the catalog too, and a byte that is not UTF-8 (a Windows-1252 `é` an editor saved) reads as U+FFFD, the
-replacement character, which its write would put in the byte's place for good, so `todo` and `apply` refuse such a
-catalog before they list or write anything.
+A byte that is not UTF-8 (a Windows-1252 `é` an editor saved) would read as U+FFFD, the replacement character, which a
+write of the catalog (`extract`'s, its watch's, `apply`'s) would put in the byte's place for good, and which a build
+would ship in the byte's place. So every command refuses a catalog that is not UTF-8 when it reads it to plan, before
+it lists or writes anything, and every catalog import fails the build, naming the file. A save that lands after a
+one-shot `extract` read the catalog can still be overwritten by the catalog it planned (`extract --watch` never writes
+over a save). A correctly encoded U+FFFD is UTF-8 like any other character.
 
 ## Fix
 

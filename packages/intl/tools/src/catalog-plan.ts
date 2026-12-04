@@ -6,24 +6,35 @@ import type { PoFile, UnusedEntries } from "./po";
 import { formatPo, mergeEntries, parsePo, SERIALIZER_HEADER } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectMessage } from "./project";
+import { notUtf8Problem } from "./utf8";
 
 /** The fix every catalog drifted from its sources names. */
 export const RUN_EXTRACT = "run `elmera-intl extract`";
 
 /**
- * A file's content as read: its bytes, and its text as `readFileSync(path, "utf8")` decodes them. A guarded write
- * compares the bytes, since the decoding is lossy: every byte that is not UTF-8 becomes U+FFFD, as a literal U+FFFD
- * does.
+ * A catalog's content as read: its bytes, and its text decoded strictly (`decodeUtf8`). A guarded write compares the
+ * bytes, which a save since the read may have changed into anything.
  */
 export type CatalogContent = {
   /** The file's bytes, exactly as read. */
   readonly bytes: Uint8Array;
-  /** Its text, decoded leniently, a byte order mark kept. */
+  /**
+   * Its text, a byte order mark kept; undefined when the bytes are not UTF-8, a catalog every command refuses
+   * (`notUtf8Problem`, utf8.ts) rather than read each bad byte as U+FFFD and write that over it.
+   */
+  readonly text: string | undefined;
+};
+
+/** A catalog's content once parsed: its bytes, and their text, which is UTF-8 (`parseCatalog` refused any other). */
+export type CatalogSnapshot = {
+  /** The file's bytes, exactly as read. */
+  readonly bytes: Uint8Array;
+  /** Its text, a byte order mark kept. */
   readonly text: string;
 };
 
-/** One locale's PO as read. */
-export type CatalogText = {
+/** One locale's PO as read, before parsing: it may be absent, or its bytes not UTF-8 (`parseCatalog` decides). */
+export type CatalogRead = {
   readonly locale: string;
   /** The PO's absolute path, as configured. */
   readonly path: string;
@@ -98,7 +109,7 @@ export type CatalogPlan = {
    * resolved: `<link>/..` leads where the kernel says, not where the string does): the snapshot the outputs to that
    * path were merged from.
    */
-  readonly read: ReadonlyMap<string, CatalogContent | undefined>;
+  readonly read: ReadonlyMap<string, CatalogSnapshot | undefined>;
   /**
    * In the config's order of locales, each at its configured path. A plan with problems has none, so it writes
    * nothing.
@@ -106,25 +117,35 @@ export type CatalogPlan = {
   readonly outputs: ReadonlyArray<WrittenCatalog>;
 };
 
-/** A PO as parsed: its entries (undefined when it does not exist), or the problem that it cannot be read. */
+/** A PO as parsed: its entries and its content (both undefined when it does not exist), or the problem that it cannot be read. */
 export type ParsedCatalog =
-  | { readonly _tag: "Read"; readonly file: PoFile | undefined }
+  | { readonly _tag: "Read"; readonly file: undefined; readonly content: undefined }
+  | { readonly _tag: "Read"; readonly file: PoFile; readonly content: CatalogSnapshot }
   | { readonly _tag: "Problem"; readonly problem: Problem };
 
 /**
- * Parse a PO as read.
+ * Parse a PO as read: the planning parse every command shares (`extract`, the watch's sync, `check`'s rules, the
+ * `todo`/`apply` preflight), which refuses a catalog whose bytes are not UTF-8 before anything is planned or written
+ * from it. `check` also refuses one at its compile rereads (commands.ts).
  *
- * @param catalog - The PO's text and where it is.
- * @returns Its entries, or a `CatalogUnreadable` or `CatalogClimbsMissing` problem naming the PO.
+ * @param catalog - The PO's content and where it is.
+ * @returns Its entries, or a `CatalogUnreadable` (not UTF-8, or not a PO this package reads) or `CatalogClimbsMissing`
+ *   problem naming the PO.
  */
-export function parseCatalog(catalog: CatalogText): ParsedCatalog {
+export function parseCatalog(catalog: CatalogRead): ParsedCatalog {
   if (catalog.content === undefined) {
     return catalog.climbsOutOf === undefined
-      ? { _tag: "Read", file: undefined }
+      ? { _tag: "Read", file: undefined, content: undefined }
       : { _tag: "Problem", problem: climbsMissing(catalog.climbsOutOf, catalog) };
   }
 
-  const parsed = parsePo(catalog.content.text);
+  const { bytes, text } = catalog.content;
+
+  if (text === undefined) {
+    return { _tag: "Problem", problem: notUtf8Problem({ file: catalog.shown, locale: catalog.locale }) };
+  }
+
+  const parsed = parsePo(text);
 
   if (parsed._tag === "PoParseError") {
     return {
@@ -139,7 +160,7 @@ export function parseCatalog(catalog: CatalogText): ParsedCatalog {
     };
   }
 
-  return { _tag: "Read", file: parsed.file };
+  return { _tag: "Read", file: parsed.file, content: { bytes, text } };
 }
 
 /**
@@ -151,7 +172,7 @@ export function parseCatalog(catalog: CatalogText): ParsedCatalog {
  * @param at - The catalog.
  * @returns A `CatalogClimbsMissing` problem naming both fixes.
  */
-function climbsMissing(missing: string, at: CatalogText): Problem {
+function climbsMissing(missing: string, at: CatalogRead): Problem {
   return {
     code: "CatalogClimbsMissing",
     message: `the catalogs pattern climbs out of ${missing}, which does not exist, so what the path reaches would change once the write created it`,
@@ -243,11 +264,11 @@ export function serializerHeaderProblem(
  *   read and the outputs.
  */
 export function mergeCatalogs(
-  catalogs: ReadonlyArray<CatalogText>,
+  catalogs: ReadonlyArray<CatalogRead>,
   messages: ReadonlyArray<ProjectMessage>,
   unused: UnusedEntries
 ): CatalogPlan {
-  const read = new Map<string, CatalogContent | undefined>();
+  const read = new Map<string, CatalogSnapshot | undefined>();
   const outputs: Array<WrittenCatalog> = [];
   const problems: Array<Problem> = [];
   for (const catalog of catalogs) {
@@ -258,7 +279,7 @@ export function mergeCatalogs(
       continue;
     }
 
-    read.set(catalog.path, catalog.content);
+    read.set(catalog.path, existing.content);
     const version = existing.file?.meta[SERIALIZER_HEADER];
 
     if (version !== undefined && version !== SERIALIZER_VERSION) {
