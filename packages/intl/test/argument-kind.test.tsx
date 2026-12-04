@@ -115,7 +115,6 @@ describe("a value of another kind in a number, date or tag argument", () => {
     ["a null time", time, { n: null }, takesDate, "null"],
     ["an undefined time", time, { n: undefined }, takesDate, "undefined"],
     ["a null number in the branch shown", branch, { state: "done", n: null }, takesNumber, "null"],
-    ["text for a tag", tagged, { b: "bold" }, takesRenderer, "string"],
   ] as const)("reports %s by its kind, then throws it", (_label, source, values, message, received) => {
     const { intl, reports } = recording();
     const untyped: Descriptor = msg(source);
@@ -179,7 +178,7 @@ describe("a value of another kind in a number, date or tag argument", () => {
     expect(() => intl.t.from(untyped, values)).toThrow(takesRenderer);
     expect([reads, reports]).toMatchObject([
       1,
-      [[{ _tag: "InvalidValueTypeError", received: "string" }, tagged]],
+      [[{ _tag: "InvalidValueTypeError", message: takesRenderer, received: "string" }, tagged]],
     ]);
   });
 });
