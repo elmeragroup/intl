@@ -43,11 +43,11 @@ export default defineConfig({
           : "../../node_modules/.bin/next start -p 3020",
       cwd: "fixtures/next",
       url: `${NEXT_URL}/parser-only`,
-      // `next dev`'s log goes to the run's, for a repeat of #164's timed-out route handler request. Next writes a
-      // matched request's line when its response closes, a client's disconnect included, so its status does not mean
-      // a response went out; its time splits into `next.js` (routing and compile) and `application-code` once the
-      // handler is entered. No line: the request closed before Next matched it to a route. A compile logs `Compiling`
-      // only past 3 s.
+      // `next dev`'s output goes to the run's log, for a repeat of #164's timed-out route handler request. Next writes
+      // a matched request's line when the response closes, a client's disconnect included: its status does not mean a
+      // response went out, and a server stopped first leaves no line, whatever stage the request reached. Its time
+      // starts after the route's first compile, which shows only as `Compiling <route> ...` past 3 s;
+      // `application-code` starts when Next's route wrapper is entered, before the route module loads.
       stdout: "pipe",
       reuseExistingServer: false,
       timeout: 120_000,
