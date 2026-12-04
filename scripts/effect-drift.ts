@@ -34,10 +34,12 @@
  * 8. **Frozen build.** `dist` is still, byte for byte, the build of step 2 (also checked before each Vitest run).
  *
  * Every step runs through one runner: a thrown error is recorded as that step's failure, and every child process has a
- * bound (`TIMEOUTS`), past which it and every process it started are killed (`scripts/catalog-swap.ts`'s `run`), so a
- * hang fails its own step and leaves nothing running. After a timeout no further step runs. The scratch directories
- * (the tarball, Vitest's reports, the probes' consumers and fixture copy) are this process's, created before the first
- * step and removed after the last, so a probe killed at its bound leaks none.
+ * bound (`TIMEOUTS`), past which it and every process the kill's scan finds in its tree are killed
+ * (`scripts/catalog-swap.ts`'s `run`), so a hang fails its own step within about a second of its bound. A process that
+ * left the tree before the scan may still be running then; the workflow step's bound and the runner's teardown end it.
+ * After a timeout no further step runs. The scratch directories (the tarball, Vitest's reports, the probes' consumers
+ * and fixture copy) are this process's, created before the first step and removed after the last, so a probe killed at
+ * its bound leaks none.
  *
  * A step whose prerequisite failed does not run, and a step that did not run fails the run as surely as one that
  * failed: the job passes only when every step ran and passed. The summary goes to stdout and, in Actions, to the job
