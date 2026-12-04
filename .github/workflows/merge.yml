@@ -62,7 +62,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: pnpm release check-pr
 
-  # The fixture apps (Next.js and TanStack Start) built and served on the workspace-linked packages,
+  # The fixture apps (Next.js, TanStack Start and effect/ui) built and served on the workspace-linked packages,
   # then on their packed archives installed as real copies, with the Playwright gates over each
   # pass. A job of its own, so a unit or type failure does not wait on the builds.
   e2e:
@@ -113,7 +113,7 @@ jobs:
           retention-days: 14
 
   # The bottom of every declared peer range: the packages' unit tests and the fixture gate (@elmeragroup/intl-e2e: its
-  # linked and packed passes over the Next and Start fixtures) on the `floors` catalog of pnpm-workspace.yaml (the
+  # linked and packed passes over the Next, Start and effect/ui fixtures) on the `floors` catalog of pnpm-workspace.yaml (the
   # lowest Next, Vite, Vitest, router, React and Effect the manifests accept), after scripts/peer-floors.ts put each in
   # place of its catalog entry and checked every package resolved it. The effect example's unit tests run too, because
   # its Vitest config registers @elmeragroup/intl/vitest, so Vitest itself loads and calls the public global

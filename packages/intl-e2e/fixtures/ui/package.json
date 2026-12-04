@@ -1,0 +1,7 @@
+{
+  "name": "intl-fixture-ui",
+  "private": true,
+  "description": "The effect/ui fixture app. Not a workspace package: dependencies resolve through @elmeragroup/intl-e2e, and scripts/e2e.ts links effect into its node_modules from @elmeragroup/intl's own install.",
+  "type": "module",
+  "sideEffects": true
+}

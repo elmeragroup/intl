@@ -543,6 +543,9 @@ importers:
       react-dom:
         specifier: catalog:react19
         version: 19.3.1(react@19.3.1)
+      srvx:
+        specifier: 'catalog:'
+        version: 1.0.8
       tsrs:
         specifier: 'catalog:'
         version: 0.25.0-ts7.1.0-beta
