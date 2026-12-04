@@ -74,18 +74,16 @@ type FromValues<M extends string> = string extends M ? [values?: LooseValues] : 
 
 /**
  * `t`'s call: a string literal only, so the extractor sees every message, with the values typed from its ICU arguments.
- * Internal: `Translate` and `/ui`'s `ReadonlyTranslate` are each this call with their own `from`.
+ * `Translate` and `/ui`'s `ReadonlyTranslate` are each this call with their own `from`.
  */
 export type TranslateCall = <const M extends string>(
   message: string extends M ? never : M,
   ...values: ValuesParam<Args<M>>
 ) => string;
 
-/**
- * Translate a message. Takes a string literal only, so the extractor sees every message; the values are typed from
- * the literal's ICU arguments. A message declared elsewhere goes through `t.from(msg(...))`.
- */
-export type Translate = TranslateCall & {
+// `from` as a method, so the property keeps a method's bivariant parameters (a consumer's decorator typed for its own
+// branded descriptor is assignable to it, as on every release before `TranslateFrom` had a name).
+type TranslateFromMethod = {
   /**
    * Translate a `msg()` descriptor.
    *
@@ -95,6 +93,23 @@ export type Translate = TranslateCall & {
    * @returns The translated text, or the source when no valid translation exists.
    */
   from<const M extends string>(descriptor: Descriptor<M>, ...values: FromValues<M>): string;
+};
+
+/**
+ * `t.from`: translate a `msg()` descriptor. A type of its own, so a consumer's declarations that infer `t.from` name it
+ * instead of expanding its values' types, which cannot be serialized (TS5088). The intersection keeps the alias: an
+ * indexed access alone resolves to the method's type and loses it.
+ */
+export type TranslateFrom = TranslateFromMethod["from"] & Record<never, never>;
+
+/**
+ * Translate a message. Takes a string literal only, so the extractor sees every message; the values are typed from
+ * the literal's ICU arguments. A message declared elsewhere goes through `t.from(msg(...))`. `from` stays writable, so
+ * a consumer can wrap it (tracing).
+ */
+export type Translate = TranslateCall & {
+  /** Translate a `msg()` descriptor (`TranslateFrom`). */
+  from: TranslateFrom;
 };
 
 /** A message as `<T>` and `t` hand it to the formatter. */

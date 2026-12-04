@@ -61,6 +61,11 @@ export default defineConfig([
     // The tools' Node floor: RegExp.escape and Promise.try are Node 24 built-ins.
     target: "node24.14.0",
     outputOptions: { sourcemapExcludeSources: true },
+    // The package is `sideEffects: false`, its own subpaths included. Said here too, so the declaration bundle drops an
+    // import whose names it erased instead of keeping it bare (`import "@elmeragroup/intl/internal/catalog"` in
+    // `compile.d.ts`), which would load an `/internal/*` subpath into a consumer's program. The JS is the same: every
+    // self import it keeps has a binding.
+    treeshake: { moduleSideEffects: [{ test: SELF, external: true, sideEffects: false }] },
     deps: { neverBundle: [SELF], alwaysBundle: ["effect", /^effect\//u, /^@effect\//u] },
   },
 ]);

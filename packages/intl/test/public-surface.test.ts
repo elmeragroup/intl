@@ -2,8 +2,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { TSAnyKeyword, TSImportTypeQualifier } from "oxc-parser";
+import { parseSync, Visitor } from "oxc-parser";
 import tsrsManifest from "tsrs/package.json" with { type: "json" };
 import { expect, it, onTestFinished } from "vitest";
 
@@ -137,9 +139,19 @@ it.each([
 // map, without the `elmera-source` condition. From inside this package, or from sources next to `node_modules`, the
 // checker names the chunk by a relative path and passes whatever the declarations say.
 // A consumer package of that shape with one source file, `src/<name>.ts`, and the packages it imports linked into its
-// `node_modules`: this package, and each of `links` from this package's own install. Returns the compiler's exit and
-// output, and the emitted declarations.
-function emitConsumerDeclarations(name: string, source: string, links: ReadonlyArray<string> = []) {
+// `node_modules`: this package, and each of `links` from this package's own install. `conditions` are the consumer's
+// `customConditions`, which its export map lookups honour as a bundler's do. Returns the compiler's exit and its
+// diagnostics, the emitted declarations, and the files its program read.
+type ConsumerOptions = {
+  readonly links?: ReadonlyArray<string>;
+  readonly conditions?: ReadonlyArray<string>;
+};
+
+function emitConsumerDeclarations(
+  name: string,
+  source: string,
+  { links = [], conditions = [] }: ConsumerOptions = {}
+) {
   const consumer = mkdtempSync(join(tmpdir(), "intl-declaration-emit-"));
   onTestFinished(() => {
     rmSync(consumer, { recursive: true, force: true });
@@ -152,6 +164,7 @@ function emitConsumerDeclarations(name: string, source: string, links: ReadonlyA
     "dir"
   );
   links.forEach((link) => {
+    mkdirSync(dirname(join(consumer, "node_modules", link)), { recursive: true });
     symlinkSync(
       fileURLToPath(new URL(`../node_modules/${link}`, import.meta.url)),
       join(consumer, "node_modules", link),
@@ -165,6 +178,7 @@ function emitConsumerDeclarations(name: string, source: string, links: ReadonlyA
       compilerOptions: {
         target: "ES2022",
         module: "NodeNext",
+        customConditions: conditions,
         strict: true,
         declaration: true,
         emitDeclarationOnly: true,
@@ -180,19 +194,182 @@ function emitConsumerDeclarations(name: string, source: string, links: ReadonlyA
 
   // The installed compiler's own launcher, run on this Node: no `node_modules/.bin` on PATH is needed, so the test
   // runs the same under turbo, pnpm or Vitest started directly.
-  const { status, stdout, error } = spawnSync(process.execPath, [TSRS, "-p", "tsconfig.json"], {
-    cwd: consumer,
-    encoding: "utf8",
-    // A hang guard only: the compiler exits once it has emitted.
-    timeout: 30_000,
-  });
+  const { status, stdout, error } = spawnSync(
+    process.execPath,
+    [TSRS, "-p", "tsconfig.json", "--listFiles"],
+    {
+      cwd: consumer,
+      encoding: "utf8",
+      // A hang guard only: the compiler exits once it has emitted.
+      timeout: 30_000,
+    }
+  );
   const out = join(consumer, "out", `${name}.d.ts`);
 
-  return { status, stdout, error, emitted: status === 0 ? readFileSync(out, "utf8") : "" };
+  // `--listFiles` prints each file of the program as an absolute path, one per line; every other line is a diagnostic.
+  const lines = stdout.split("\n").filter((line) => line !== "");
+  const files = lines.filter((line) => isAbsolute(line));
+  const diagnostics = lines.filter((line) => !isAbsolute(line)).join("\n");
+
+  return {
+    status,
+    stdout: diagnostics,
+    error,
+    files,
+    emitted: status === 0 ? readFileSync(out, "utf8") : "",
+  };
+}
+
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+// A `/// <reference … />` directive, as a line comment's text, and each of its attributes, in any order, either quote:
+// its `types` and `path` name what the compiler loads, whatever else (`preserve`) stands beside them.
+const REFERENCE = /^\/\s*<reference\b(?<attributes>[^>]*)>/u;
+const ATTRIBUTE = /(?<name>[\w-]+)\s*=\s*(?<quote>["'])(?<value>.*?)\k<quote>/gu;
+
+function referencesOf(comment: string): ReadonlyArray<string> {
+  const attributes = REFERENCE.exec(comment)?.groups?.attributes ?? "";
+
+  return [...attributes.matchAll(ATTRIBUTE)].flatMap(({ groups }) =>
+    groups?.name === "types" || groups?.name === "path" ? (groups.value ?? []) : []
+  );
+}
+
+// Every module specifier a declaration file names, as the compiler follows them: imports and re-exports,
+// `import X = require("…")`, `import("…")` types, those in an ambient `declare module` block (`/po`), the module a
+// `declare module "…"` names (an augmentation reaches into it), and triple-slash references, either quote. A parser
+// reads them, so an import in a comment, such as a JSDoc example, is none.
+function specifiersOf(file: string, text: string): ReadonlyArray<string> {
+  const { program, comments } = parseSync(file, text);
+  const specifiers = comments.flatMap(({ type, value }) => (type === "Line" ? referencesOf(value) : []));
+  const record = (source: { readonly value: string } | null): void => {
+    if (source !== null) {
+      specifiers.push(source.value);
+    }
+  };
+  new Visitor({
+    ImportDeclaration: (node) => record(node.source),
+    ExportNamedDeclaration: (node) => record(node.source),
+    ExportAllDeclaration: (node) => record(node.source),
+    TSImportType: (node) => record(node.source),
+    TSModuleDeclaration: (node) => record(node.id.type === "Literal" ? node.id : null),
+    TSImportEqualsDeclaration: (node) =>
+      record(
+        node.moduleReference.type === "TSExternalModuleReference" ? node.moduleReference.expression : null
+      ),
+  }).visit(program);
+
+  return specifiers;
+}
+
+// A specifier that names this package through a public subpath, or another package. Never a relative path (a chunk the
+// checker reached by its file), an absolute path or a `file:` URL (the file where this machine installed it, which
+// breaks once installed elsewhere), or another of this package's specifiers: an `/internal/*` subpath, which carries
+// no semver promise, a path into `dist`, or a subpath the export map does not have.
+function isPublicSpecifier(specifier: string): boolean {
+  if (specifier.startsWith(".") || isAbsolute(specifier) || /^file:/iu.test(specifier)) {
+    return false;
+  }
+  if (specifier === manifest.name || specifier.startsWith(`${manifest.name}/`)) {
+    return Object.hasOwn(PUBLIC_SURFACE, `.${specifier.slice(manifest.name.length)}`);
+  }
+
+  return true;
+}
+
+// A subpath's entry in the export map, as far as declarations go: its `types`, and those under `react-server` for the
+// subpath that has its own build there (`/react`).
+type DeclarationEntry = { readonly types: string; readonly "react-server"?: { readonly types: string } };
+
+// The declaration file a consumer with these conditions reads for a public subpath, by the export map.
+function declarationEntry(subpath: string, conditions: ReadonlyArray<string>): string {
+  const entry = Object.entries<DeclarationEntry>(manifest.exports).find(([key]) => key === subpath)?.[1];
+  const serverEntry = conditions.includes("react-server") ? entry?.["react-server"] : undefined;
+
+  return (serverEntry ?? entry)?.types ?? `no declarations for ${subpath}`;
+}
+
+// What each `export declare const` of a consumer's emitted declarations names: its `import("…").Name` references, as
+// the parser reads each one's module specifier and qualifier, and whether it holds an `any` of its own, such as a type
+// of this package that did not resolve. One `any` is Vite's own: the argument of `Plugin<any>`, which vite's
+// `Plugin[]` types carry.
+type EmittedWrapper = { readonly references: ReadonlyArray<string>; readonly any: boolean };
+
+function qualifiedName(qualifier: TSImportTypeQualifier): string {
+  return qualifier.type === "Identifier"
+    ? qualifier.name
+    : `${qualifiedName(qualifier.left)}.${qualifier.right.name}`;
+}
+
+function wrappersOf(declarations: string): Readonly<Record<string, EmittedWrapper>> {
+  const { program } = parseSync("wrappers.d.ts", declarations);
+
+  return Object.fromEntries(
+    program.body.flatMap((statement) => {
+      const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : null;
+      if (declaration?.type !== "VariableDeclaration") {
+        return [];
+      }
+
+      return declaration.declarations.flatMap((declarator) => {
+        if (declarator.id.type !== "Identifier") {
+          return [];
+        }
+        const references = new Set<string>();
+        const vitePluginArguments = new Set<TSAnyKeyword>();
+        let any = false;
+        new Visitor({
+          TSImportType: (node) => {
+            references.add(
+              reference(node.source.value, node.qualifier === null ? "" : qualifiedName(node.qualifier))
+            );
+            const [argument, ...rest] = node.typeArguments?.params ?? [];
+            if (
+              node.source.value === "vite" &&
+              node.qualifier?.type === "Identifier" &&
+              node.qualifier.name === "Plugin" &&
+              argument?.type === "TSAnyKeyword" &&
+              rest.length === 0
+            ) {
+              vitePluginArguments.add(argument);
+            }
+          },
+          TSAnyKeyword: (node) => {
+            any ||= !vitePluginArguments.has(node);
+          },
+        }).visit({ ...program, body: [{ ...declaration, declarations: [declarator] }] });
+
+        return [[declarator.id.name, { references: [...references].toSorted(), any }]];
+      });
+    })
+  );
+}
+
+// The wrappers a consumer must emit: each one's references, and no `any` of its own.
+function expectedWrappers(
+  references: Readonly<Record<string, ReadonlyArray<string>>>
+): Readonly<Record<string, EmittedWrapper>> {
+  return Object.fromEntries(
+    Object.entries(references).map(([name, names]) => [name, { references: names.toSorted(), any: false }])
+  );
+}
+
+// `import("<specifier>").<name>`, a reference as `wrappersOf` labels it.
+function reference(specifier: string, name: string): string {
+  return `import("${specifier}").${name}`;
+}
+
+// A reference through one of this package's subpaths.
+function named(subpath: string, name: string): string {
+  return reference(`${manifest.name}${subpath}`, name);
 }
 
 it("a consumer's inferred wrappers around /next's and /start's useLocaleSwitch each emit their own host's LocaleSwitch", () => {
-  const { emitted, ...compiled } = emitConsumerDeclarations(
+  const {
+    emitted,
+    files: _files,
+    ...compiled
+  } = emitConsumerDeclarations(
     "hooks",
     `import { useLocaleSwitch as useNextLocaleSwitch } from "${manifest.name}/next";
 import { useLocaleSwitch as useStartLocaleSwitch } from "${manifest.name}/start";
@@ -202,19 +379,185 @@ export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale
   );
 
   expect(compiled).toEqual({ status: 0, stdout: "", error: undefined });
-  expect(emitted).toContain(`useAppNextLocaleSwitch: () => import("${manifest.name}/next").LocaleSwitch;`);
-  expect(emitted).toContain(`useAppStartLocaleSwitch: () => import("${manifest.name}/start").LocaleSwitch;`);
+  expect(wrappersOf(emitted)).toEqual(
+    expectedWrappers({
+      useAppNextLocaleSwitch: [named("/next", "LocaleSwitch")],
+      useAppStartLocaleSwitch: [named("/start", "LocaleSwitch")],
+    })
+  );
 });
 
-// Unit under test: the built declarations of `/ui`, as a consumer's declaration emit reads them. Oracle: TypeScript's
-// declaration emit, as above, for the README's app root (its props hold `IntlConfigSchema`, so its inferred type holds
-// the config) and helpers that return `intlOf`'s instance and its `t`: each type is named through a public subpath,
-// never the private chunk `IntlConfig` and `IntlInstance` are declared in (TS2883). A program of its own: a consumer that
-// also imports `/core` names the chunk's types through it, which would hide a `/ui` that does not.
-it("a consumer's exported effect/ui app root and intlOf helpers emit their types through public subpaths", () => {
-  const { emitted, ...compiled } = emitConsumerDeclarations(
-    "app",
-    `import * as Schema from "effect/Schema";
+// A consumer of one public subpath: a source file of inferred wrappers, each projecting a type the subpath's
+// declarations reach (the translator and each part of it, the options and config, the adapter and request, the switch
+// and its outcome, the catalog and its named styles, the lint plugin and its rules), and the `import("…").Name`
+// references each wrapper's emitted declaration must hold: those, through those subpaths, and nothing else, and no
+// `any`. Run under each set of `conditions`, once without any by default.
+type Fixture = {
+  readonly source: string;
+  readonly references: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly links?: ReadonlyArray<string>;
+  readonly conditions?: ReadonlyArray<ReadonlyArray<string>>;
+};
+
+// Keyed by the public surface, so a public subpath without a fixture fails the type-check.
+const FIXTURES = {
+  "./core": {
+    // It stops at `Catalog`: the compiled table it holds (`Catalog["m"]`, the wire entries) is the runtime's private
+    // representation, not a projection the package supports.
+    source: `import { createIntl, createLocaleSwitcher, msg, negotiateLocale, resolveIntlConfig, serialize } from "${manifest.name}/core";
+type Options = Parameters<typeof createIntl>[0];
+export const intlOf = (options: Options) => createIntl(options);
+export const translateOf = (options: Options) => createIntl(options).t;
+export const fromOf = (options: Options) => createIntl(options).t.from;
+export const formatOf = (options: Options) => createIntl(options).format;
+export const numberOf = (options: Options) => createIntl(options).format.number;
+export const relativeTimeOf = (options: Options) => createIntl(options).format.relativeTime;
+export const catalogOf = (options: Options) => options.catalog;
+export const numberStylesOf = (options: Options) => options.formats?.number;
+export const greeting = msg("Hello");
+export const configOf = (...args: Parameters<typeof resolveIntlConfig>) => resolveIntlConfig(...args);
+export const adapterOf = (...args: Parameters<typeof resolveIntlConfig>) => args[0];
+export const requestOf = (...args: Parameters<typeof resolveIntlConfig>) => args[1];
+export const switcherOf = (port: Parameters<typeof createLocaleSwitcher>[0]) => createLocaleSwitcher(port);
+export const portOf = (port: Parameters<typeof createLocaleSwitcher>[0]) => port;
+export const negotiateOptionsOf = (options: NonNullable<Parameters<typeof negotiateLocale>[2]>) => options;
+export const nodeOf = (nodes: Parameters<typeof serialize>[0]) => nodes[0];
+`,
+    references: {
+      intlOf: [named("/core", "IntlInstance")],
+      translateOf: [named("/core", "Translate")],
+      fromOf: [named("/core", "TranslateFrom")],
+      formatOf: [named("/core", "Format")],
+      numberOf: [named("/core", "NumberStyle")],
+      relativeTimeOf: [named("/core", "RelativeTimeOptions")],
+      catalogOf: [named("/core", "Catalog")],
+      numberStylesOf: [named("/core", "NumberStyle")],
+      greeting: [named("/core", "Descriptor")],
+      configOf: [named("/core", "IntlConfig")],
+      adapterOf: [named("/core", "ServerAdapter")],
+      requestOf: [named("/core", "RequestLike")],
+      switcherOf: [named("/core", "SwitchOutcome")],
+      portOf: [named("/core", "LocaleSwitchPort")],
+      negotiateOptionsOf: [named("/core", "NegotiateLocaleOptions")],
+      nodeOf: [named("/core", "MessageNode")],
+    },
+  },
+  "./react": {
+    source: `import { IntlProvider, Plural, T, createIntl, msg, useFormat, useIntl, useT } from "${manifest.name}/react";
+export const useApp = () => useIntl();
+export const useAppT = () => useT();
+export const useAppFrom = () => useT().from;
+export const useAppFormat = () => useFormat();
+export const useAppNumber = () => useFormat().number;
+export const providerPropsOf = (props: Parameters<typeof IntlProvider>[0]) => props;
+export const tPropsOf = (props: Parameters<typeof T>[0]) => props;
+export const pluralPropsOf = (props: Parameters<typeof Plural>[0]) => props;
+export const intlOf = (options: Parameters<typeof createIntl>[0]) => createIntl(options);
+export const greeting = msg("Hello");
+`,
+    references: {
+      useApp: [named("/core", "IntlInstance")],
+      useAppT: [named("/core", "Translate")],
+      useAppFrom: [named("/core", "TranslateFrom")],
+      useAppFormat: [named("/core", "Format")],
+      useAppNumber: [named("/core", "NumberStyle")],
+      providerPropsOf: [named("/react", "IntlProviderProps")],
+      tPropsOf: [named("/react", "TProps")],
+      pluralPropsOf: [named("/react", "PluralProps")],
+      intlOf: [named("/core", "IntlInstance")],
+      greeting: [named("/core", "Descriptor")],
+    },
+    links: ["@types/react"],
+    // The client build, and the server one under `react-server`: the same wrappers name the same types.
+    conditions: [[], ["react-server"]],
+  },
+  "./server": {
+    source: `import { getFormat, getIntl, getT } from "${manifest.name}/server";
+export const intl = () => getIntl();
+export const translate = () => getT();
+export const format = () => getFormat();
+export const number = async () => (await getFormat()).number;
+`,
+    references: {
+      intl: [named("/core", "IntlInstance")],
+      translate: [named("/core", "Translate")],
+      format: [named("/core", "Format")],
+      number: [named("/core", "NumberStyle")],
+    },
+    links: ["@types/react"],
+  },
+  "./next": {
+    source: `import { useLocaleSwitch } from "${manifest.name}/next";
+export const useAppLocaleSwitch = () => useLocaleSwitch(async (_locale: string): Promise<void> => {});
+export const switchLocaleOf = (localeSwitch: ReturnType<typeof useLocaleSwitch>) => localeSwitch.switchLocale;
+export const optionsOf = (options: NonNullable<Parameters<typeof useLocaleSwitch>[1]>) => options;
+`,
+    references: {
+      useAppLocaleSwitch: [named("/next", "LocaleSwitch")],
+      switchLocaleOf: [named("/next", "SwitchOutcome")],
+      optionsOf: [named("/next", "LocaleSwitchOptions")],
+    },
+    links: ["@types/react"],
+  },
+  "./next/server": {
+    source: `import { createRequestConfig } from "${manifest.name}/next/server";
+export const requestConfigOf = (...args: Parameters<typeof createRequestConfig>) => createRequestConfig(...args);
+export const adapterOf = (...args: Parameters<typeof createRequestConfig>) => args[0];
+export const resolveLocaleOf = (...args: Parameters<typeof createRequestConfig>) => args[0].resolveLocale;
+export const optionsOf = (options: NonNullable<Parameters<typeof createRequestConfig>[1]>) => options;
+export const requestOptionsOf = (...args: Parameters<typeof createRequestConfig>) => createRequestConfig(...args)();
+`,
+    references: {
+      requestConfigOf: [named("/next/server", "RequestConfig")],
+      adapterOf: [named("/next/server", "ServerAdapter")],
+      resolveLocaleOf: [named("/next/server", "RequestLike")],
+      optionsOf: [named("/next/server", "RequestConfigOptions")],
+      requestOptionsOf: [named("/core", "CreateIntlOptions")],
+    },
+    links: ["@types/react"],
+  },
+  "./start": {
+    source: `import { createCatalogReload, loadIntlConfig, useLocaleSwitch } from "${manifest.name}/start";
+export const configOf = (...args: Parameters<typeof loadIntlConfig>) => loadIntlConfig(...args);
+export const adapterOf = (...args: Parameters<typeof loadIntlConfig>) => args[0];
+export const requestOf = (...args: Parameters<typeof loadIntlConfig>) => args[1];
+export const useAppLocaleSwitch = () => useLocaleSwitch(async (_locale: string): Promise<void> => {});
+export const switchLocaleOf = (localeSwitch: ReturnType<typeof useLocaleSwitch>) => localeSwitch.switchLocale;
+export const hotOf = (hot: NonNullable<Parameters<typeof createCatalogReload>[0]>) => hot;
+export const onOf = (hot: NonNullable<Parameters<typeof createCatalogReload>[0]>) => hot.on;
+`,
+    references: {
+      configOf: [named("/core", "IntlConfig")],
+      adapterOf: [named("/start", "ServerAdapter")],
+      requestOf: [named("/start", "RequestLike")],
+      useAppLocaleSwitch: [named("/start", "LocaleSwitch")],
+      switchLocaleOf: [named("/start", "SwitchOutcome")],
+      hotOf: [named("/start", "CatalogHot")],
+      onOf: [],
+    },
+    links: ["@types/react", "@tanstack/react-router"],
+  },
+  "./effect": {
+    source: `import * as Effect from "effect/Effect";
+import { CurrentIntl } from "${manifest.name}/effect";
+export const intl = Effect.gen(function* () { return yield* CurrentIntl; });
+export const translate = Effect.gen(function* () { return (yield* CurrentIntl).t; });
+export const number = Effect.gen(function* () { return (yield* CurrentIntl).format.number; });
+export const layerOf = (options: Parameters<typeof CurrentIntl.layer>[0]) => CurrentIntl.layer(options);
+export const optionsOf = (options: Parameters<typeof CurrentIntl.layer>[0]) => options;
+`,
+    references: {
+      intl: [named("/core", "IntlInstance")],
+      translate: [named("/core", "Translate")],
+      number: [named("/core", "NumberStyle")],
+      layerOf: [reference("effect/Layer", "Layer")],
+      optionsOf: [named("/core", "CreateIntlOptions")],
+    },
+    links: ["effect"],
+  },
+  "./ui": {
+    // The README's app root: its props hold `IntlConfigSchema`, so its inferred type holds the config.
+    source: `import * as Schema from "effect/Schema";
 import * as Html from "effect/ui/html/Html";
 import { IntlConfigSchema, IntlProvider, intlOf } from "${manifest.name}/ui";
 export const App = Html.component({ name: "App", props: Schema.Struct({ intl: IntlConfigSchema }), model: Schema.Null, message: Schema.Never }).make({
@@ -224,12 +567,139 @@ export const App = Html.component({ name: "App", props: Schema.Struct({ intl: In
 });
 export const translatorOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config);
 export const translateOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).t;
+export const fromOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).t.from;
+export const formatOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).format;
+export const numberOf = (config: Parameters<typeof intlOf>[0]) => intlOf(config).format.number;
+export const catalogOf = (config: Parameters<typeof intlOf>[0]) => config.catalog;
 `,
-    ["effect"]
-  );
+    references: {
+      App: [reference("effect/ui/Component", "Component"), named("/core", "IntlConfig")],
+      translatorOf: [named("/ui", "ReadonlyIntlInstance")],
+      translateOf: [named("/ui", "ReadonlyTranslate")],
+      fromOf: [named("/core", "TranslateFrom")],
+      formatOf: [named("/core", "Format")],
+      numberOf: [named("/core", "NumberStyle")],
+      catalogOf: [named("/core", "Catalog")],
+    },
+    links: ["effect"],
+  },
+  "./vite": {
+    // The consumer references `vite` itself, as an app with the plugin has its own `vite` in its program. A peer's own
+    // type (`Plugin`) is named through that peer's specifier, which TypeScript finds only from a program that resolves
+    // the peer; the package re-exports no peer types.
+    source: `import type {} from "vite";
+import { intl, intlCatalogs } from "${manifest.name}/vite";
+type Options = NonNullable<Parameters<typeof intl>[0]>;
+export const pluginsOf = (options: Options) => intl(options);
+export const catalogsOf = (options: Options) => intlCatalogs(options);
+export const optionsOf = (options: Options) => options;
+`,
+    references: {
+      pluginsOf: [reference("vite", "Plugin")],
+      catalogsOf: [reference("vite", "Plugin")],
+      optionsOf: [named("/vite", "IntlPluginOptions")],
+    },
+    links: ["vite"],
+  },
+  "./next/plugin": {
+    source: `import { withIntl } from "${manifest.name}/next/plugin";
+export const withAppIntl = (...args: Parameters<typeof withIntl>) => withIntl(...args);
+export const optionsOf = (options: Parameters<typeof withIntl>[1]) => options;
+`,
+    references: {
+      withAppIntl: [named("/next/plugin", "IntlNextConfig")],
+      optionsOf: [named("/next/plugin", "WithIntlOptions")],
+    },
+  },
+  "./compile": {
+    source: `import { CatalogCompileError, compileCatalog, loadCatalog } from "${manifest.name}/compile";
+type Options = NonNullable<Parameters<typeof compileCatalog>[2]>;
+export const compiledOf = (po: string) => compileCatalog(po, "nb");
+export const catalogOf = (po: string) => {
+  const compiled = compileCatalog(po, "nb");
+  return compiled instanceof CatalogCompileError ? undefined : compiled.catalog;
+};
+export const loadedOf = (path: string) => loadCatalog(path);
+export const optionsOf = (options: Options) => options;
+export const formatsOf = (options: Options) => options.formats;
+`,
+    references: {
+      compiledOf: [named("/compile", "Compiled")],
+      catalogOf: [named("/core", "Catalog")],
+      loadedOf: [named("/compile", "Compiled")],
+      optionsOf: [named("/compile", "CompileOptions")],
+      formatsOf: [named("/core", "Formats")],
+    },
+  },
+  "./po": {
+    source: `/// <reference types="${manifest.name}/po" />
+import nb from "./nb.po";
+export const catalog = () => nb;
+`,
+    references: {
+      catalog: [named("/core", "Catalog")],
+    },
+  },
+  "./oxlint": {
+    source: `import plugin from "${manifest.name}/oxlint";
+export const pluginOf = () => plugin;
+export const rulesOf = () => plugin.rules;
+export const extractableOf = () => plugin.rules["extractable"];
+`,
+    references: {
+      pluginOf: [named("/oxlint", "Plugin")],
+      rulesOf: [named("/oxlint", "Rule")],
+      extractableOf: [named("/oxlint", "Rule")],
+    },
+  },
+  "./vitest": {
+    // Its one parameter is an inline object, so the wrapper names nothing of this package.
+    source: `import checkIntlCatalogs from "${manifest.name}/vitest";
+export const check = (project: Parameters<typeof checkIntlCatalogs>[0]) => checkIntlCatalogs(project);
+`,
+    references: {
+      check: [],
+    },
+  },
+} satisfies { readonly [Subpath in keyof typeof PUBLIC_SURFACE]: Fixture };
 
-  expect(compiled).toEqual({ status: 0, stdout: "", error: undefined });
-  expect(emitted).toContain(`readonly intl: import("${manifest.name}/core").IntlConfig;`);
-  expect(emitted).toContain(`=> import("${manifest.name}/ui").ReadonlyIntlInstance;`);
-  expect(emitted).toContain(`=> import("${manifest.name}/ui").ReadonlyTranslate;`);
-});
+const CONSUMERS = Object.entries<Fixture>(FIXTURES).flatMap(([subpath, fixture]) =>
+  (fixture.conditions ?? [[]]).map((conditions) => [subpath, conditions, fixture] as const)
+);
+
+// Unit under test: the built declarations of each public subpath, as a consumer's declaration emit reads them. Oracle:
+// TypeScript's declaration emit, as above, for inferred wrappers that project each type the subpath's declarations
+// reach. It fails with TS2883 for a type reachable only through a private, hashed chunk, and names an `/internal/*`
+// subpath for one that subpath declares, which the consumer's declarations then depend on without a semver promise.
+// Every type a public declaration names is reachable through a public subpath. The declarations of this package the
+// program read, the entry, each chunk and each file they reference, are checked too: `skipLibCheck` lets an import of a
+// subpath that does not exist, or one the consumer's emit never surfaces, through. One program per subpath, `/react`
+// under each condition: a consumer that also imports `/core` or `/ui` names the chunk's types through them, which would
+// hide a subpath that does not.
+it.each(CONSUMERS)(
+  "a consumer's inferred wrappers around %s (conditions %j) emit their types through public subpaths",
+  RESOLVES,
+  (subpath, conditions, { source, references, links = [] }) => {
+    const { emitted, files, ...compiled } = emitConsumerDeclarations("wrappers", source, {
+      links,
+      conditions,
+    });
+
+    expect(compiled).toEqual({ status: 0, stdout: "", error: undefined });
+    // The subpath's own declarations under the consumer's conditions: `/react`'s server build under `react-server`.
+    expect(files).toContain(join(PACKAGE_ROOT, declarationEntry(subpath, conditions)));
+    expect(
+      files
+        .filter((file) => file.startsWith(PACKAGE_ROOT) && !file.includes("/node_modules/"))
+        .flatMap((file) =>
+          specifiersOf(file, readFileSync(file, "utf8"))
+            .filter((specifier) => !specifier.startsWith(".") && !isPublicSpecifier(specifier))
+            .map((specifier) => `${relative(PACKAGE_ROOT, file)}: ${specifier}`)
+        )
+    ).toEqual([]);
+    expect(
+      specifiersOf("wrappers.d.ts", emitted).filter((specifier) => !isPublicSpecifier(specifier))
+    ).toEqual([]);
+    expect(wrappersOf(emitted)).toEqual(expectedWrappers(references));
+  }
+);

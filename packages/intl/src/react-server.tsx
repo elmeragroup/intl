@@ -2,18 +2,21 @@
 import type { ReactNode } from "react";
 import { use } from "react";
 
-import type { IntlProviderProps, TProps } from "@elmeragroup/intl/internal/react-client";
+// Public types through `/core`, never a relative path (TS2883; src/ui.ts says why).
+import type { Format, IntlInstance, Translate } from "@elmeragroup/intl/core";
 // The provider through the client module's own specifier: it stays external in the build, so a server layout
 // rendering <IntlProvider> gets a client reference instead of server code calling createContext.
 import { IntlProvider as ClientIntlProvider } from "@elmeragroup/intl/internal/react-client";
 
-import type { Format, IntlInstance, Translate } from "./intl";
+import type { IntlProviderProps, TProps } from "./react-props";
 import { renderT } from "./resolve";
 import { getIntl } from "./server";
 
 export { Plural, Select, Val, type PluralProps, type SelectProps, type ValProps } from "./resolve";
-export { createIntl, msg } from "./intl";
-export type { IntlProviderProps, TProps } from "@elmeragroup/intl/internal/react-client";
+// Declared once for both builds (src/react-props.ts), never re-exported from `/internal/react-client`, which carries no
+// semver promise.
+export type { IntlProviderProps, TProps } from "./react-props";
+export { createIntl, msg } from "@elmeragroup/intl/core";
 
 /**
  * Provide the translator to client components (see the client `IntlProvider`).

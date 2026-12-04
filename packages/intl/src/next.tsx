@@ -8,7 +8,8 @@ import { useRouter } from "next/navigation";
 import type { PrepareSwitch, RouterSwitch } from "./router-switch";
 import { useRouterSwitch } from "./router-switch";
 
-export type { SwitchOutcome } from "./locale-switch";
+// Through `/core`, as every public type is named: a relative re-export would type it through a hashed chunk.
+export type { SwitchOutcome } from "@elmeragroup/intl/core";
 
 // Maps RouterSwitch rather than aliasing it: an alias resolves to RouterSwitch, which a consumer reaches only through a
 // private chunk, so their inferred types could not name it (TS2883); a mapped type is declared here, on the public

@@ -9,9 +9,12 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
-import type { Catalog, IrEntry } from "@elmeragroup/intl/internal/catalog";
+// The public types `/compile`'s declarations name come through `/core`, never an `/internal/*` subpath, which carries
+// no semver promise: a consumer's declarations that infer them would name that subpath. The same `Catalog` brand, as
+// `/core` and `/internal/catalog` re-export one declaration.
+import type { Catalog, Formats } from "@elmeragroup/intl/core";
+import type { IrEntry } from "@elmeragroup/intl/internal/catalog";
 import { isLiteralSource, makeCatalog, SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
-import type { Formats } from "@elmeragroup/intl/internal/icu";
 import { resolveFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
