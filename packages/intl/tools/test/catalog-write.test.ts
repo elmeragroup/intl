@@ -34,6 +34,8 @@ import { component, deliveredEvents, it, startWatch } from "./watch-project";
 // The catalog as it stood, and the text a write puts there.
 const OLD = 'msgid ""\nmsgstr ""\n"Language: nb\\n"\n\nmsgid "Hello"\nmsgstr "Hei"\n';
 const NEW = `${OLD}\nmsgid "Ready"\nmsgstr ""\n`;
+// That text's bytes, as a write is handed them.
+const NEW_BYTES = new TextEncoder().encode(NEW);
 // A save another writer makes while a write runs.
 const SAVED = OLD.replace('msgstr "Hei"', 'msgstr "Hei, du"');
 
@@ -130,7 +132,7 @@ describe("writeCatalogFile on a failure up to its rename", () => {
   ])("keeps the old catalog and no temporary file when $step fails", ({ step, ops }, { project }) => {
     project.write("messages/nb.po", OLD);
 
-    expect(() => writeCatalogFile(ops, project.path("messages/nb.po"), NEW, ALWAYS)).toThrow(
+    expect(() => writeCatalogFile(ops, project.path("messages/nb.po"), NEW_BYTES, ALWAYS)).toThrow(
       `${step} failed`
     );
     expect({
@@ -157,7 +159,7 @@ describe("writeCatalogFile on a save made while it flushed", () => {
     };
 
     expect(
-      writeCatalogFile(ops, catalog, NEW, {
+      writeCatalogFile(ops, catalog, NEW_BYTES, {
         _tag: "IfHolds",
         sharedWith: NO_PEER,
         holds: (target) => readFileSync(target, "utf8") === OLD,
@@ -194,7 +196,7 @@ describe("writeCatalogFile on a save made while it flushed", () => {
     };
 
     expect(
-      writeCatalogFile(ops, project.path("messages/nb.po"), NEW, {
+      writeCatalogFile(ops, project.path("messages/nb.po"), NEW_BYTES, {
         _tag: "IfHolds",
         sharedWith: NO_PEER,
         holds: (target) => readFileSync(target, "utf8") === OLD,
@@ -221,7 +223,7 @@ describe("writeCatalogFile on Node's files", () => {
     writeFileSync(project.path("messages/default"), "");
     const { ops, temps } = recordingTemps();
 
-    writeCatalogFile(ops, project.path("messages/nb.po"), NEW, ALWAYS);
+    writeCatalogFile(ops, project.path("messages/nb.po"), NEW_BYTES, ALWAYS);
 
     expect({
       catalog: project.read("messages/nb.po"),
@@ -244,7 +246,7 @@ describe("writeCatalogFile on Node's files", () => {
     symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
     const { ops, temps } = recordingTemps();
 
-    writeCatalogFile(ops, project.path("messages/nb.po"), NEW, ALWAYS);
+    writeCatalogFile(ops, project.path("messages/nb.po"), NEW_BYTES, ALWAYS);
 
     expect({
       link: lstatSync(project.path("messages/nb.po")).isSymbolicLink(),
@@ -266,7 +268,7 @@ describe("writeCatalogFile on Node's files", () => {
     mkdirSync(project.path("shared"));
     symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
 
-    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW, ALWAYS);
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW_BYTES, ALWAYS);
 
     expect({
       link: lstatSync(project.path("messages/nb.po")).isSymbolicLink(),
@@ -280,7 +282,7 @@ describe("writeCatalogFile on Node's files", () => {
     project.write("messages/nb.po", OLD);
     chmodSync(project.path("messages/nb.po"), 0o640);
 
-    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW, ALWAYS);
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW_BYTES, ALWAYS);
 
     expect({
       catalog: project.read("messages/nb.po"),
@@ -316,7 +318,7 @@ describe("writeCatalogFile on Node's files", () => {
         opened.push(statSync(path).mode & 0o777);
         return fd;
       };
-      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, text, { _tag: "Overwrite", sharedWith: () => undefined });
+      writeCatalogFile({ ...NODE_CATALOG_WRITE_OPS, open }, catalog, Buffer.from(text, "utf8"), { _tag: "Overwrite", sharedWith: () => undefined });
       process.stdout.write(JSON.stringify(opened));
     `;
     const ran = spawnSync(
@@ -347,7 +349,7 @@ describe("writeCatalogFile on Node's files", () => {
     const name = `messages/${"n".repeat(241)}.po`;
     mkdirSync(project.path("messages"));
 
-    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path(name), NEW, ALWAYS);
+    writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path(name), NEW_BYTES, ALWAYS);
 
     expect({ catalog: project.read(name), files: readdirSync(project.path("messages")).length }).toEqual({
       catalog: NEW,
@@ -360,7 +362,7 @@ describe("writeCatalogFile on Node's files", () => {
     chmodSync(project.path("messages/nb.po"), 0o444);
 
     expect(() =>
-      writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW, ALWAYS)
+      writeCatalogFile(NODE_CATALOG_WRITE_OPS, project.path("messages/nb.po"), NEW_BYTES, ALWAYS)
     ).toThrow(expect.objectContaining({ code: "EACCES" }));
     expect({
       catalog: readFileSync(project.path("messages/nb.po"), "utf8"),
@@ -480,7 +482,7 @@ describe("writeCatalogFile on a path with no target", () => {
         },
       };
 
-      expect(() => writeCatalogFile(ops, project.path(path), NEW, ALWAYS)).toThrow(
+      expect(() => writeCatalogFile(ops, project.path(path), NEW_BYTES, ALWAYS)).toThrow(
         expect.objectContaining({ code })
       );
       expect({ opens, entries: entries(project) }).toEqual({ opens: 0, entries: after });
@@ -571,7 +573,7 @@ describe("extract --watch on a catalog under an include root", () => {
       const { ops, temps } = recordingTemps();
       const files = CatalogFiles.layer({
         ...NODE_CATALOG_FILES,
-        write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+        write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
       });
       const events = deliveredEvents();
       const { reports } = yield* startWatch(project, { files, mode: NATIVE, events: events.layer });

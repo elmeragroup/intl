@@ -267,9 +267,9 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
 
             return bytes;
           },
-          write: (path, text, holds) => {
-            const outcome = NODE_CATALOG_FILES.write(path, text, holds);
-            nbWritten ||= path === nb && text.includes(`msgid "Ready"`);
+          write: (path, bytes, holds) => {
+            const outcome = NODE_CATALOG_FILES.write(path, bytes, holds);
+            nbWritten ||= path === nb && new TextDecoder().decode(bytes).includes(`msgid "Ready"`);
 
             return outcome;
           },

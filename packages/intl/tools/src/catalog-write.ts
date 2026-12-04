@@ -1,7 +1,6 @@
 // How a catalog's bytes land: a temporary file beside the file the path names, renamed onto it, so an interrupted
 // process leaves the old catalog or the new one, never part of either. The guarded write (`catalog-files.ts`) decides
 // whether to write; this is how.
-import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import {
   accessSync,
@@ -99,7 +98,8 @@ export function isCatalogTemp(path: string): boolean {
 export type CatalogFileWrite =
   | {
       readonly _tag: "Written";
-      /** The bytes renamed onto the target: the text, encoded once as UTF-8. */ readonly bytes: Uint8Array;
+      /** The bytes renamed onto the target: exactly those the write was handed and staged. */
+      readonly bytes: Uint8Array;
     }
   | { readonly _tag: "Changed" }
   | {
@@ -126,7 +126,7 @@ export type FinalCheck =
     };
 
 /**
- * Write a catalog's whole text, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
+ * Write a catalog's whole bytes, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
  * the target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), so the
  * target's directory must be writable. For an existing target it is created 0600, so no other user can open it while
  * it holds the bytes, then given the target's mode once they are written (its set-ID bits too, which a write clears);
@@ -154,7 +154,7 @@ export type FinalCheck =
  *
  * @param ops - The operations; Node's unless a test fails one.
  * @param path - The catalog's path, as configured.
- * @param text - The catalog's whole text.
+ * @param bytes - The catalog's whole bytes, staged as they are and reported by `Written`.
  * @param check - What is checked right before the rename: the other catalogs' paths, looked up first; under `IfHolds`,
  *   that the path still lands on the staged target; that no other catalog's path lands on the target; and under
  *   `IfHolds` that the target still holds what the write may replace.
@@ -165,7 +165,7 @@ export type FinalCheck =
 export function writeCatalogFile(
   ops: CatalogWriteOps,
   path: string,
-  text: string,
+  bytes: Uint8Array,
   check: FinalCheck
 ): CatalogFileWrite {
   const resolved = ops.target(path);
@@ -189,8 +189,6 @@ export function writeCatalogFile(
   // An existing catalog's is created 0600 and given the catalog's mode once its bytes are written, before they are
   // flushed: no other user reads a 0600 catalog's bytes from it in between, and the kernel clears the set-user-ID and
   // set-group-ID bits on a write, so a mode copied before it would lose them.
-  // Encoded once: the bytes staged are the bytes `Written` reports, which a watch's record compares a file with.
-  const bytes = Buffer.from(text, "utf8");
   const fd = ops.open(temp, existing === undefined ? 0o666 : 0o600);
   let open = true;
   try {

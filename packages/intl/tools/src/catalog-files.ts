@@ -243,9 +243,8 @@ export type WriteGuard =
    */
   | {
       readonly _tag: "IfHolds";
-      /** The bytes the catalog was read as; undefined when it did not exist. */ readonly bytes:
-        | Uint8Array
-        | undefined;
+      /** The bytes the catalog was read as; undefined when it did not exist. */
+      readonly bytes: Uint8Array | undefined;
     };
 
 /** One catalog write: the text for a path, how it treats what the path holds, and the catalogs it must not reach. */
@@ -285,11 +284,11 @@ export type CatalogFileSystem = {
   /** Makes the directories a file's path needs. */
   readonly makeDirectory: (path: string) => void;
   /**
-   * Writes a file's whole text, its directory already made, unless the final check, run last, finds the file another
+   * Writes a file's whole bytes, its directory already made, unless the final check, run last, finds the file another
    * catalog's, the path retargeted or the file changed: on Node, atomically (`writeCatalogFile`), the check run between the flush and the
    * rename.
    */
-  readonly write: (path: string, text: string, check: FinalCheck) => CatalogFileWrite;
+  readonly write: (path: string, bytes: Uint8Array, check: FinalCheck) => CatalogFileWrite;
 };
 
 // A file's bytes, undefined when it does not exist: a file removed between the existence check and the read (ENOENT) is
@@ -317,7 +316,7 @@ export const NODE_CATALOG_FILES: CatalogFileSystem = {
   makeDirectory: (path) => {
     mkdirSync(dirname(path), { recursive: true });
   },
-  write: (path, text, check) => writeCatalogFile(NODE_CATALOG_WRITE_OPS, path, text, check),
+  write: (path, bytes, check) => writeCatalogFile(NODE_CATALOG_WRITE_OPS, path, bytes, check),
 };
 
 // The first of `others` whose file the write to `path` lands on, as the kernel resolves both now.
@@ -409,10 +408,14 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
     return read;
   }
 
+  // Encoded once: the bytes compared here are the bytes staged and renamed in, which `Written` reports and a watch's
+  // record compares a file with.
+  const bytes = Buffer.from(text, "utf8");
+
   // On the bytes, not a decoding of them: the plan read only UTF-8 catalogs (`parseCatalog`), but one saved since,
   // under `Overwrite`, need not be, and a lenient decoding reads a lone 0xE9 and a literal U+FFFD alike, so only the
   // bytes tell a catalog that holds the text from one the write must replace.
-  if (sameBytes(read.current, Buffer.from(text, "utf8"))) {
+  if (sameBytes(read.current, bytes)) {
     return { _tag: "Unchanged" };
   }
 
@@ -430,7 +433,7 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
 
   return fs.write(
     path,
-    text,
+    bytes,
     guard._tag === "Overwrite"
       ? { _tag: "Overwrite", sharedWith: peer }
       : {

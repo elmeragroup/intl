@@ -639,7 +639,7 @@ describe("a write whose file becomes another catalog's before its rename", () =>
       };
       const fs: CatalogFileSystem = {
         ...NODE_CATALOG_FILES,
-        write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+        write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
       };
 
       expect({
@@ -659,11 +659,11 @@ describe("a write whose file becomes another catalog's before its rename", () =>
       const ja = project.path("messages/ja.po");
       const fs: CatalogFileSystem = {
         ...NODE_CATALOG_FILES,
-        write: (path, text, check) => {
+        write: (path, bytes, check) => {
           renameSync(nb, project.path("messages/old-nb.po"));
           symlinkSync("ja.po", nb);
 
-          return NODE_CATALOG_FILES.write(path, text, check);
+          return NODE_CATALOG_FILES.write(path, bytes, check);
         },
       };
 
@@ -702,7 +702,7 @@ describe("a guarded write whose path is retargeted onto a file another catalog's
     };
     const fs: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
     const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
     const outcome = await Effect.runPromise(
@@ -741,8 +741,8 @@ describe("a guarded write whose path is retargeted during its final peer lookup"
     let switched = false;
     const fs: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) =>
-        NODE_CATALOG_FILES.write(path, text, {
+      write: (path, bytes, check) =>
+        NODE_CATALOG_FILES.write(path, bytes, {
           ...check,
           sharedWith: (target) => {
             const other = check.sharedWith(target);
