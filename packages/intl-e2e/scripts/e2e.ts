@@ -12,25 +12,26 @@ import type { SpawnSyncReturns } from "node:child_process";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 import workspaceManifest from "../../../package.json" with { type: "json" };
 import manifest from "../../intl/package.json" with { type: "json" };
 
 const RUNTIMES = ["linked", "packed"] as const;
 const FIXTURES = ["next", "start", "ui"] as const;
+type Fixture = (typeof FIXTURES)[number];
 const root = fileURLToPath(new URL("../", import.meta.url));
 // The package's workspace source, and a runtime and a tools module of it every fixture resolves.
 const packageSource = fileURLToPath(new URL("../../intl/", import.meta.url));
@@ -141,8 +142,10 @@ function assertOptionalPeers(packed: PackedManifest): void {
   });
 }
 
-// A new directory under `parent` (the system's temp dir unless given), removed when the process exits, however it exits:
-// every early exit is a process.exit, which skips finally blocks.
+// A new directory under `parent` (the system's temp dir unless given), removed by an exit handler when the process
+// exits normally or through process.exit, as every early exit here does (process.exit skips finally blocks). A signal
+// that kills the process runs no exit handler, so it can leave the directory behind: under .cache that is gitignored,
+// its name is unique, so it never meets a later run's, and the package's `clean` script removes it.
 function tempDir(prefix: string, parent = tmpdir()): string {
   mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, prefix));
@@ -359,12 +362,13 @@ function assertToolsDeclarations(tarball: string): void {
   );
 }
 
-// The effect/ui fixture's `effect`: @elmeragroup/intl's own install, linked into the fixture's node_modules as an app
-// installs the peer beside the package. Not a dependency of this package, whose node_modules every fixture resolves
-// through. The packed copy in the fixture resolves the same link, the linked package its own install: one real path.
-function linkUiEffect(): void {
-  rmSync(join(fixtureDir("ui"), "node_modules", "effect"), { recursive: true, force: true });
-  linkFromPackage(fixtureDir("ui"), "effect");
+// The effect/ui fixture's `effect`: @elmeragroup/intl's own install, linked into the node_modules of the fixture (or of
+// a copy of it) as an app installs the peer beside the package. Not a dependency of this package, whose node_modules
+// every fixture resolves through. The packed copy in the fixture resolves the same link, the linked package its own
+// install: one real path.
+function linkUiEffect(dir: string): void {
+  rmSync(join(dir, "node_modules", "effect"), { recursive: true, force: true });
+  linkFromPackage(dir, "effect");
 }
 
 // One `effect` for the effect/ui fixture and the package it resolves, in either pass: a second copy would hold its own
@@ -393,24 +397,47 @@ const UI_MESSAGES = [
   "Hi {name}, you owe {total, number, price}",
 ] as const;
 
-// What the effect/ui fixture's directory holds that is not its source: what an install, a build or a test run wrote.
-const UI_GENERATED: ReadonlySet<string> = new Set([
-  "node_modules",
-  "dist",
-  "test-results",
-  "playwright-report",
-]);
+// The files of a fixture's project as git selects them, relative to the fixture: tracked and untracked alike, but
+// nothing .gitignore excludes (what an install, a build, a type-check or a test run wrote, and local files such as
+// .env). No git fails the run: a guessed selection could copy what a build wrote, or miss source.
+function listFixtureFiles(fixture: Fixture): ReadonlyArray<string> {
+  const listed = spawnSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+    {
+      cwd: fixtureDir(fixture),
+      encoding: "utf8",
+    }
+  );
 
-// A copy of the effect/ui fixture's project in a new directory, every file but what UI_GENERATED names: what the tools
-// see in the fixture. The copy lives in this package's .cache (gitignored, and skipped by lint and format), so its
-// modules resolve through this package's node_modules as the fixture's do, whatever the fixture comes to import, and at
-// the fixture's depth, so its tsconfig's relative `paths` reach the same `effect`. Only `effect`, which the fixture's
-// own node_modules holds (linkUiEffect), is its caller's to link.
-function copyUiFixture(prefix: string): string {
+  if (listed.error !== undefined || listed.status !== 0) {
+    process.stderr.write(
+      `${fixture}: git cannot list the fixture's files (${describeChildExit(listed)})\n${listed.stderr}`
+    );
+    process.exit(1);
+  }
+
+  return listed.stdout.split("\0").filter((file) => file !== "");
+}
+
+// A copy of a fixture's project in a new directory, exactly the files listFixtureFiles selects as the working tree
+// holds them: what the tools and the fixture's build see in the fixture. Each listed path is copied only when it is a
+// regular file, a symbolic link as the file it points to, so the copy holds no link back into the fixture (deleting a
+// file of the copy can never delete the fixture's) and nothing git did not list comes in through a linked or replaced
+// directory. A listed path the working tree lacks (deleted, skip-worktree, or a dangling link) is skipped. The copy
+// lives in this package's .cache (gitignored, and skipped by lint and format), so its modules resolve through this
+// package's node_modules as the fixture's do, whatever the fixture comes to import, and at the fixture's depth, so a
+// tsconfig's relative `paths` reach what the fixture's reach. What a fixture's own node_modules holds (the effect/ui
+// fixture's `effect`) is its build's `prepare` to set up.
+function copyFixture(fixture: Fixture, prefix: string): string {
   const dir = tempDir(prefix, join(root, ".cache"));
-  cpSync(fixtureDir("ui"), dir, {
-    recursive: true,
-    filter: (source) => !UI_GENERATED.has(relative(fixtureDir("ui"), source)),
+  listFixtureFiles(fixture).forEach((file) => {
+    const source = join(fixtureDir(fixture), file);
+
+    if (statSync(source, { throwIfNoEntry: false })?.isFile() === true) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      copyFileSync(source, join(dir, file));
+    }
   });
 
   return dir;
@@ -432,7 +459,7 @@ type CheckReport = {
 // wrote nothing leaves CatalogMissing, a key it missed or invented changes the set. `check` exits 1 when it reports
 // problems, as here; any other status (a crash is 2) fails the gate whatever it printed.
 function assertUiExtract(executable: string, runtime: (typeof RUNTIMES)[number]): void {
-  const dir = copyUiFixture("intl-ui-extract-");
+  const dir = copyFixture("ui", "intl-ui-extract-");
   rmSync(join(dir, "src/intl/nb.po"));
   run(process.execPath, [executable, "extract"], dir, {});
   const checked = spawnSync(process.execPath, [executable, "check", "--json"], {
@@ -470,38 +497,6 @@ function assertUiExtract(executable: string, runtime: (typeof RUNTIMES)[number])
   process.stdout.write(`ui, ${runtime} packages: extract finds the ${String(reported.length)} literals\n`);
 }
 
-// A missing catalog fails the effect/ui build, shown on a disposable copy of the fixture, so an interrupted run leaves
-// the fixture's own catalog in place. The copy resolves what the linked pass's fixture does (this package's
-// node_modules, and `effect` as linkUiEffect links it) and builds with its PO first, so the failure without it is the
-// PO's. It must be the package's own diagnostic, `elmera-intl check`'s CatalogMissing for that file, which the Vite
-// plugin prints before bundling: a bundler's unresolved import of the PO would name the file too, without the check.
-function assertUiMissingCatalogFailsBuild(): void {
-  const dir = copyUiFixture("intl-ui-build-");
-  linkFromPackage(dir, "effect");
-  const build = () => spawnSync(bin("vite"), ["build"], { cwd: dir, encoding: "utf8" });
-  const control = build();
-
-  if (control.status !== 0) {
-    process.stderr.write(
-      `ui: the fixture's copy does not build with its PO\n${control.stdout}${control.stderr}`
-    );
-    process.exit(1);
-  }
-
-  rmSync(join(dir, "src/intl/nb.po"));
-  const result = build();
-  const output = `${result.stdout}${result.stderr}`;
-
-  if (result.status === 0 || !/^.*src\/intl\/nb\.po: CatalogMissing\b/mu.test(output)) {
-    process.stderr.write(
-      `ui: a build without src/intl/nb.po did not fail on it (exit ${result.status})\n${output}`
-    );
-    process.exit(1);
-  }
-
-  process.stdout.write(`ui: a build without src/intl/nb.po fails (exit ${result.status})\n`);
-}
-
 // A plain build behaves the same on either install, so the pass proves which copy it built against: the package's
 // runtime and tools subpaths resolve inside the fixture exactly when packed.
 function assertResolution(runtime: (typeof RUNTIMES)[number]): void {
@@ -519,37 +514,111 @@ function assertResolution(runtime: (typeof RUNTIMES)[number]): void {
   });
 }
 
-// A missing catalog must fail the build (R2-5): each fixture's build runs with its PO moved away. The Next build runs
-// without `elmera-intl check`, so its loader rule's import fails; the Start build's check fails first (CatalogMissing).
-// The effect/ui fixture's is assertUiMissingCatalogFailsBuild.
-function assertMissingCatalogFailsBuild(): void {
-  for (const [fixture, po, command] of [
-    ["next", "intl/no.po", [bin("next"), "build"]],
-    ["start", "src/intl/nb.po", [bin("vite"), "build"]],
-  ] as const) {
-    const path = join(fixtureDir(fixture), po);
-    const aside = `${path}.aside`;
+// How a child process ended: its exit code, or the signal or spawn error that ended it instead.
+function describeChildExit(result: SpawnSyncReturns<string>): string {
+  if (result.error !== undefined) {
+    return `spawn error: ${result.error.message}`;
+  }
+  if (result.signal !== null) {
+    return `killed by ${result.signal}`;
+  }
+
+  return `exit ${String(result.status)}`;
+}
+
+// A Vite fixture's catalog and what its build prints without it: its intl plugin runs `elmera-intl check` before
+// bundling, which starts a line with that file's path and CatalogMissing. A bundler's unresolved import of the PO would
+// name the file too, without the check.
+function viteMissingCatalog(path: string): FixtureBuild["missingCatalog"] {
+  return { path, diagnostic: new RegExp(`^\\s*${RegExp.escape(path)}: CatalogMissing\\b`, "mu") };
+}
+
+// Each fixture's production build: the command the pass runs in it, what its directory needs first if anything (in the
+// fixture and in a copy of it alike), and the catalog the missing-catalog check deletes with the diagnostic the build
+// owes that. One build per fixture, so the pass's builds and the missing-catalog check run the same command in the same
+// setup.
+type FixtureBuild = {
+  readonly command: readonly [string, ...ReadonlyArray<string>];
+  readonly prepare?: (dir: string) => void;
+  readonly missingCatalog: { readonly path: string; readonly diagnostic: RegExp };
+};
+
+// A named type, not one inline on BUILDS: lint's anti-slop/no-known-value-widening refuses an inline mapped type there.
+type FixtureBuilds = Readonly<Record<Fixture, FixtureBuild>>;
+
+const BUILDS: FixtureBuilds = {
+  next: {
+    command: [bin("next"), "build"],
+    // The Next build runs without `elmera-intl check` (a Next.js host app's build script runs it, as each pass does
+    // before its builds), so what it owes is Turbopack's failure to resolve the import of the PO the loader rule
+    // compiles: Next's wording, matched without its location line or anchors, which the floors job's older Next could
+    // change.
+    missingCatalog: { path: "intl/no.po", diagnostic: /Module not found: Can't resolve '\.\/no\.po'/u },
+  },
+  start: {
+    command: [bin("vite"), "build"],
+    missingCatalog: viteMissingCatalog("src/intl/nb.po"),
+  },
+  ui: {
+    command: [bin("vite"), "build"],
+    prepare: linkUiEffect,
+    missingCatalog: viteMissingCatalog("src/intl/nb.po"),
+  },
+};
+
+// A missing catalog must fail each fixture's build (R2-5), shown on a disposable copy of the fixture, so the check
+// never touches the fixture's own catalog, however the run ends. Each copy is prepared as the linked pass's fixture is
+// and builds with its PO first, so the failure without it is the PO's. The build must fail by exiting with a code, not
+// by a signal or a spawn error (a killed build, or one whose output overflowed the buffer, prints a partial log that
+// could still hold the diagnostic), and print the diagnostic its fixture's FixtureBuild owes the missing file.
+function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): void {
+  FIXTURES.forEach((fixture) => {
+    const { command, prepare, missingCatalog } = BUILDS[fixture];
+    const dir = copyFixture(fixture, `intl-${fixture}-build-`);
+    prepare?.(dir);
     const [file, ...args] = command;
-    renameSync(path, aside);
-    // Restored before any exit: process.exit skips finally blocks.
-    let result: SpawnSyncReturns<string>;
-    try {
-      result = spawnSync(file, args, { cwd: fixtureDir(fixture), encoding: "utf8" });
-    } finally {
-      renameSync(aside, path);
-    }
+    // The pass's environment, as its production builds get it. The capture limit is 64 MiB: a production build's log
+    // can pass spawnSync's default 1 MiB, which kills the build and fails it with ENOBUFS, and a build that passes this
+    // limit fails the check below the same way.
+    const build = () =>
+      spawnSync(file, args, {
+        cwd: dir,
+        env: { ...process.env, ...env },
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+    const control = build();
 
-    const output = `${result.stdout}${result.stderr}`;
-
-    if (result.status === 0 || !output.includes(basename(po))) {
+    if (control.error !== undefined || control.status !== 0) {
       process.stderr.write(
-        `${fixture}: a build without ${po} did not fail on it (exit ${result.status})\n${output}`
+        `${fixture}: the fixture's copy does not build with its PO (${describeChildExit(control)})\n${control.stdout}${control.stderr}`
       );
       process.exit(1);
     }
 
-    process.stdout.write(`${fixture}: a build without ${po} fails (exit ${result.status})\n`);
-  }
+    rmSync(join(dir, missingCatalog.path));
+    const result = build();
+    const output = `${result.stdout}${result.stderr}`;
+    const failedOnIt =
+      result.error === undefined &&
+      result.signal === null &&
+      result.status !== null &&
+      result.status !== 0 &&
+      // Matched without colour: a build that colours its output (FORCE_COLOR, which Next honours even when piped)
+      // splits the diagnostic's words with escape codes.
+      missingCatalog.diagnostic.test(stripVTControlCharacters(output));
+
+    if (!failedOnIt) {
+      process.stderr.write(
+        `${fixture}: a build without ${missingCatalog.path} did not fail on it (${describeChildExit(result)})\n${output}`
+      );
+      process.exit(1);
+    }
+
+    process.stdout.write(
+      `${fixture}: a build without ${missingCatalog.path} fails (${describeChildExit(result)})\n`
+    );
+  });
 }
 
 // The floor with no bundler (R2-5): a Node script compiles a fixture's PO through the pass's tools and renders it
@@ -628,7 +697,7 @@ function assertAgentCommands(executable: string, env: Readonly<Record<string, st
 
 uninstallPacked();
 process.on("exit", uninstallPacked);
-linkUiEffect();
+FIXTURES.forEach((fixture) => BUILDS[fixture].prepare?.(fixtureDir(fixture)));
 
 for (const runtime of RUNTIMES) {
   if (runtime === "packed") {
@@ -658,15 +727,15 @@ for (const runtime of RUNTIMES) {
     runtime
   );
 
-  run(bin("next"), ["build"], fixtureDir("next"), env);
-  run(bin("vite"), ["build"], fixtureDir("start"), env);
-  run(bin("vite"), ["build"], fixtureDir("ui"), env);
+  FIXTURES.forEach((fixture) => {
+    const [file, ...args] = BUILDS[fixture].command;
+    run(file, args, fixtureDir(fixture), env);
+  });
   run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
 
   if (runtime === "linked") {
     // The dev servers, with the dev-loop specs: the same gates as the builds, and a PO save reaching an open tab.
     run(bin("playwright"), ["test", ...process.argv.slice(2)], root, { ...env, INTL_FIXTURE_SERVER: "dev" });
-    assertMissingCatalogFailsBuild();
-    assertUiMissingCatalogFailsBuild();
+    assertMissingCatalogFailsBuild(env);
   }
 }
