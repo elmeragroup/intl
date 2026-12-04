@@ -195,12 +195,14 @@ function assertDeclarations(what: string, project: string, effect: EffectPackage
 }
 
 // Every module specifier a declaration file names, in either quote style: `from` clauses (imports, type imports and
-// re-exports alike), side-effect imports (`import "…";`), `import("…")` types, `require("…")` in an `import … =`, and
-// `/// <reference path|types="…" />`. TypeScript 7's package has no JS API to read them with (`ts.preProcessFile`), so
-// this reads the text: a string literal type that reads as one of these is checked as a specifier too, a false alarm at
-// worst, and no specifier is missed.
+// re-exports alike), side-effect imports (`import "…";`), `import("…")` types, `require("…")` in an `import … =`,
+// module augmentations (`declare module "…"`, at the top level or inside `declare global` or a namespace), and
+// `/// <reference path|types="…" />`. The literal runs to the quote that opened it, so a specifier may hold the other
+// quote, and an escaped character is read as part of it. TypeScript 7's package has no JS API to read them with
+// (`ts.preProcessFile`), so this reads the text: a string literal type that reads as one of these is checked as a
+// specifier too, a false alarm at worst, and no specifier is missed.
 const SPECIFIER =
-  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|<reference\s+(?:path|types)\s*=\s*)(["'])([^"'\n]+)\1/gu;
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\bdeclare\s+module\s+|<reference\s+(?:path|types)\s*=\s*)(["'])((?:(?!\1)[^\n\\]|\\.)+)\1/gu;
 
 function declarationSpecifiers(text: string): ReadonlyArray<string> {
   return [...text.matchAll(SPECIFIER)].flatMap(([, , specifier]) =>
@@ -217,7 +219,9 @@ const PUBLIC_SUBPATHS = new Set(
 // Why a specifier in an emitted declaration file is no portable one, or `undefined` when it is. Install paths are
 // refused first, relative ones included (a `../node_modules/…/dist/<chunk>` is relative): any `node_modules` or
 // `.pnpm` segment, an absolute path, the package by anything but a public subpath, or any package's `dist/` by path. A
-// relative specifier left over must name another of the consumer's own emitted declarations.
+// relative specifier left over must name another of the consumer's own emitted declarations, the one TypeScript
+// resolves it to (declarationsOf): `./shape.mjs` names `shape.d.mts` and no other, and `./formats.ts` names
+// `formats.d.ts`.
 function strayReason(specifier: string, file: string, emitted: ReadonlySet<string>): string | undefined {
   if (/(?:^|\/)(?:node_modules|\.pnpm)(?:\/|$)/u.test(specifier) || isAbsolute(specifier)) {
     return "a path into an install";
@@ -229,17 +233,28 @@ function strayReason(specifier: string, file: string, emitted: ReadonlySet<strin
     return /(?:^|\/)dist(?:\/|$)/u.test(specifier) ? "a package's dist by path" : undefined;
   }
 
-  // The file a relative specifier names, by its module kind's extension (`.js`, `.mjs`, `.cjs`) or its declaration's, or
-  // none, against each declaration kind the emit writes.
-  const target = resolve(dirname(file), specifier).replace(/\.(?:[cm]?js|d\.[cm]?ts)$/u, "");
-  const named = [".d.ts", ".d.mts", ".d.cts"].flatMap((extension) => [
-    `${target}${extension}`,
-    join(target, `index${extension}`),
-  ]);
-
-  return named.some((path) => emitted.has(path))
+  return declarationsOf(resolve(dirname(file), specifier)).some((path) => emitted.has(path))
     ? undefined
     : "not one of the consumer's own emitted declarations";
+}
+
+// A module file's extension, with its module kind (`m`, `c` or none) when the extension carries one.
+const MODULE_EXTENSION = /\.(?:([cm]?)[jt]s|[jt]sx)$/u;
+
+// The declaration files a relative specifier's path can resolve to, as TypeScript resolves one: a declaration path as
+// written; a module path to the one declaration kind its extension maps to (`.js`, `.jsx`, `.ts` and `.tsx` to `.d.ts`,
+// `.mjs` and `.mts` to `.d.mts`, `.cjs` and `.cts` to `.d.cts`); a path without an extension to its `.d.ts`, or its
+// directory's `index.d.ts`.
+function declarationsOf(path: string): ReadonlyArray<string> {
+  if (DECLARATION.test(path)) {
+    return [path];
+  }
+
+  const extension = MODULE_EXTENSION.exec(path);
+
+  return extension === null
+    ? [`${path}.d.ts`, join(path, "index.d.ts")]
+    : [`${path.slice(0, extension.index)}.d.${extension[1] ?? ""}ts`];
 }
 
 // The declarations an emitted file must hold: each line as the compiler writes it, naming the public type the export's
