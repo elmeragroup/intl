@@ -46,7 +46,7 @@ Outside the ported cases (no source case passes these values, so the counts abov
 - A `date` or `time` argument renders the coerced instant, unreported: `null`, `false` and `""` as the 1970 epoch, `true` as 1 ms after it (`00.001` seconds), numeric text as that many milliseconds after it (`"3"` as `00.003`), an object whose `valueOf` returns a number as that instant, `undefined` as the current date or time.
 - A `date` or `time` argument given non-numeric text or a plain object reports an `IntlError` with code `FORMATTING_ERROR`, its message carrying the `RangeError`'s (`Invalid time value`), and renders the key. A bigint (`12n`) does too, with the `TypeError`'s (`Cannot convert a BigInt value to a number`): Intl's own error, not an invented value.
 
-Ours reports `InvalidValueTypeError` in every one of these cells, then `t` throws it and `<T>` renders its children. The cases are `test/argument-kind.test.tsx`.
+Ours reports `InvalidValueTypeError` in every one of these cells, then `t` throws it and `<T>` renders its children. `test/argument-kind.test.tsx` holds representative cases, not one per input listed (`false`, for one, has no row).
 
 ## Excluded
 

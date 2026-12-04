@@ -124,18 +124,25 @@ export class InvalidValueTypeError extends Error {
    *
    * @param argument - The argument's name.
    * @param expected - The expected type name.
-   * @param received - What the value is: `null`, `Date`, or its `typeof`.
+   * @param value - The rejected value, of which only its kind is kept.
    */
-  constructor(argument: string, expected: string, received: string) {
+  constructor(argument: string, expected: string, value: MessageValue | null | undefined) {
     super(`Value for "${argument}" must be of type ${expected}`);
     this.argument = argument;
-    this.received = received;
+    this.received = kindOf(value);
   }
 }
 
-// What a value is, for a report that never carries the value itself: `null`, `Date` for a Date, else its `typeof`.
-function kindOf<R>(value: RichValues<R>[string]): string {
-  return value === null ? "null" : value instanceof Date ? "Date" : typeof value;
+// What a value is, for a report that never carries the value itself: `Date` for a Date of any realm, whose own slot
+// alone lets `getTime` read it (a Proxy around one has none), `null`, else its `typeof`. No step runs the value's code.
+function kindOf(value: MessageValue | null | undefined): string {
+  try {
+    Date.prototype.getTime.call(value);
+
+    return "Date";
+  } catch {
+    return value === null ? "null" : typeof value;
+  }
 }
 
 // Which of the caller's values a message sees, as the previous release passed them to intl-messageformat: an own
@@ -167,13 +174,14 @@ function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): st
   throw new PlainArgumentNotText(name, kindOf(value));
 }
 
-// A number, plural or selectordinal argument takes a number (`NaN` included: the caller's own), a bigint or text (a
-// string or a String object) Intl reads as a number: `Number` parses the same StringNumericLiteral grammar, but reads
-// blank text as 0. A date or time argument takes a timestamp or a Date of any realm or subclass, `Symbol.toStringTag`
-// aside, which only a Date's own slot lets `getTime` read, as only text's own slot lets `valueOf`. Anything else (a
-// present `null`, a boolean) Intl would turn into a number or date nobody gave, so it is reported. A number or bigint
-// passes on as given, a Date as the instant it holds, and text as the string it holds, every digit kept: an object's own
-// `valueOf` or `Symbol.toPrimitive` cannot hand Intl another value than was read.
+// A number, plural or selectordinal argument takes a number (`NaN` included: the caller's own), a bigint or text Intl
+// reads as a number: a string or String object, whose own slot `String.prototype.valueOf` reads, that `Number` parses
+// (the same StringNumericLiteral grammar) and that is not blank (which `Number` reads as 0). A date or time argument
+// takes a timestamp or a Date of any realm or subclass, whose own slot `Date.prototype.getTime` reads. Neither read
+// runs the value's `valueOf`, `Symbol.toPrimitive` or `Symbol.toStringTag`, so Intl gets the value read: a number or
+// bigint as given, a Date as the instant it holds, text as the string it holds, every digit kept. Anything else is
+// reported: Intl would turn a present `null` or a boolean into a number or date nobody gave, and throw its own
+// TypeError for a bigint in a date slot.
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "Date"): number;
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "number"): string | number | bigint;
 function readValueArg<R>(
@@ -191,7 +199,7 @@ function readValueArg<R>(
     return raw;
   }
 
-  let text = "";
+  let text: string | undefined;
 
   try {
     if (expected === "Date") {
@@ -200,17 +208,17 @@ function readValueArg<R>(
 
     text = String.prototype.valueOf.call(raw);
   } catch {
-    // Not of the slot's kind: the text stays blank, reported below.
+    // Not of the slot's kind: no text was read, reported below.
   }
 
-  if (text.trim() !== "" && !Number.isNaN(Number(text))) {
+  if (text !== undefined && text.trim() !== "" && !Number.isNaN(Number(text))) {
     return text;
   }
 
   // A function is a tag renderer `t` never calls, missing as in a plain `{x}`; neither slot's read accepts one.
   throw typeof raw === "function"
     ? new MissingValueError(name)
-    : new InvalidValueTypeError(name, expected, kindOf(raw));
+    : new InvalidValueTypeError(name, expected, raw);
 }
 
 function formatNumberValue(
@@ -490,23 +498,11 @@ function evalNode<R, E>(
     case OP_TAG: {
       const tag = expr[1];
 
-      if (rich === undefined) {
-        const tagName = typeof tag === "number" ? `x${tag}` : tag;
-
-        // Text mode calls no renderer: an absent one, or a function it filtered out, is missing; any other supplied
-        // value is the wrong type, as intl-messageformat reports it.
-        if (isEnumerable(values, tagName) && typeof values[tagName] !== "function") {
-          throw new InvalidValueTypeError(tagName, "function", kindOf(values[tagName]));
-        }
-
-        throw new MissingValueError(tagName);
-      }
-
       let rendered: string | R | Array<string | R>;
 
       // The tag's renderer is checked before its body runs, so an invalid outer tag calls none of its children's
       // renderers, as intl-messageformat rejects it first.
-      if (typeof tag === "number" && rich.elements !== undefined && rich.renderTag !== undefined) {
+      if (typeof tag === "number" && rich?.elements !== undefined && rich.renderTag !== undefined) {
         const element = rich.elements[tag];
 
         if (element === undefined) {
@@ -524,7 +520,12 @@ function evalNode<R, E>(
         const fn = values[tagName];
 
         if (typeof fn !== "function") {
-          throw new InvalidValueTypeError(tagName, "function", kindOf(fn));
+          throw new InvalidValueTypeError(tagName, "function", fn);
+        }
+
+        // Text mode calls no renderer: a function it is given is missing, as an absent one.
+        if (rich === undefined) {
+          throw new MissingValueError(tagName);
         }
 
         rendered = fn(tagChunks(expr[2], ctx, values, pluralValue, rich));
@@ -547,8 +548,8 @@ function evalNode<R, E>(
 }
 
 /**
- * Evaluate a compiled expression to plain text. Never invokes function values and rejects tags with
- * `MissingValueError`.
+ * Evaluate a compiled expression to plain text. Never invokes function values: a tag's renderer, given or not, is
+ * missing (`MissingValueError`), and any other value given for a tag is of the wrong type (`InvalidValueTypeError`).
  *
  * @param expr - The compiled IR expression.
  * @param ctx - The locale/zone/formats formatting context.
