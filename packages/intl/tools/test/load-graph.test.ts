@@ -62,7 +62,7 @@ const compile = (config) => {
       addDependency: () => undefined,
       async: () => (error, code) => resolve(error === null ? { code } : { error: error.message }),
     },
-    readFileSync(join(root, "messages/nb.po"), "utf8")
+    readFileSync(join(root, "messages/nb.po"))
   );
   return promise;
 };

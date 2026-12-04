@@ -17,6 +17,7 @@ import { scanProject } from "./project";
 import { catalogPath } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { ProjectFormats } from "./project-formats-service";
+import { notUtf8Problem } from "./utf8";
 
 /** What one command run found. Success has no problems. */
 export type CommandReport = {
@@ -116,25 +117,39 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   // app's formats, each configured PO read again from its own path, as the loaders will read it. An `en` that is not
   // configured compiles from the first locale's PO: every PO holds the same msgids once in sync.
   const files = yield* CatalogFiles;
-  const compiled: Array<Problem> = [];
   const unreachable: Array<UnreachableArm> = [];
-  const own = config.locales.map((locale) => ({ locale, from: locale }));
+  // The catalogs found not UTF-8 at a compile's read: reported once each, and not read again (`en` may compile from
+  // one), so a later read of a file removed meanwhile cannot crash the run and lose the problem.
+  const notUtf8 = new Set<string>();
+  // `locale` is the one compiled for; `catalogLocale` the one whose PO it compiles from, which diagnostics name.
+  const own = config.locales.map((locale) => ({ locale, catalogLocale: locale }));
   const compiles = config.locales.some(isSourceLocale)
     ? own
-    : [...own, { locale: SOURCE_LOCALE, from: config.locales[0] ?? SOURCE_LOCALE }];
-  for (const { locale, from } of compiles) {
-    const path = catalogPath(config, from);
-    const result = compileLocale(yield* files.readExisting(path), {
-      file: relative(config.root, path),
-      locale,
-      formats: formats.formats,
-    });
-    compiled.push(...result.problems);
+    : [...own, { locale: SOURCE_LOCALE, catalogLocale: config.locales[0] ?? SOURCE_LOCALE }];
+  for (const { locale, catalogLocale } of compiles) {
+    const path = catalogPath(config, catalogLocale);
+
+    if (notUtf8.has(path)) {
+      continue;
+    }
+
+    const file = relative(config.root, path);
+    const { text } = yield* files.readExisting(path);
+
+    // Read again, it may have been saved in another encoding since the rules read it.
+    if (text === undefined) {
+      notUtf8.add(path);
+      problems.push(notUtf8Problem({ file, locale: catalogLocale }));
+      continue;
+    }
+
+    const result = compileLocale(text, { file, locale, formats: formats.formats });
+    problems.push(...result.problems);
     unreachable.push(...result.unreachable);
   }
 
   return {
-    report: { problems: compiled, messages, written: [], unreachable },
+    report: { problems, messages, written: [], unreachable },
     sources: read,
   } satisfies CheckRun;
 });

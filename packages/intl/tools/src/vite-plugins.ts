@@ -348,7 +348,7 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         const { dependencies, outcome } = compileCatalogImport({
           config: resolve(this.environment.config.root, options.config ?? CONFIG_FILE),
           file,
-          readPo: () => readFileSync(file, "utf8"),
+          readPo: () => readFileSync(file),
           source: new URLSearchParams(query).has("source"),
         });
 

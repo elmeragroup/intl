@@ -11,8 +11,8 @@ import type { Formats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
 import type { CatalogIdentities, ProjectIoFailed } from "./catalog-files";
-import { catalogIdentities, decodeUtf8, ioFailureReason, isUnreadable, readCatalog } from "./catalog-files";
-import type { CatalogText } from "./catalog-plan";
+import { catalogIdentities, ioFailureReason, isUnreadable, readCatalog } from "./catalog-files";
+import type { CatalogAt, CatalogSnapshot } from "./catalog-plan";
 import {
   catalogMissingProblem,
   catalogShared,
@@ -33,8 +33,8 @@ import { ProjectFormats } from "./project-formats-service";
 /** A catalog the preflight passed: its entries in file order, each keyed once and by a wire key of its own. */
 export type PreflightedCatalog = {
   readonly _tag: "Ready";
-  /** The catalog as read. */
-  readonly catalog: CatalogText;
+  /** The catalog as read: where it is, and the validated snapshot (UTF-8 text) a write is guarded by. */
+  readonly catalog: CatalogAt & { readonly path: string; readonly content: CatalogSnapshot };
   /** Its entries in the file's order, each with its key (`keyOf(source, context)`). */
   readonly entries: ReadonlyArray<{ readonly key: string; readonly entry: PoEntry }>;
 };
@@ -178,24 +178,13 @@ function unreadableReason(failure: ProjectIoFailed): string | undefined {
   return isUnreadable(failure) ? ioFailureReason(failure) : undefined;
 }
 
-// The locale's catalog as read, or the problem when its read failed in a way the preflight classifies, or its bytes
-// are not UTF-8: read leniently, each bad byte would be U+FFFD, and a write of that text (`apply`'s, after a save in
-// another encoding landed) would replace the user's bytes for good.
+// The locale's catalog as read, or the problem when its read failed in a way the preflight classifies. Bytes that are
+// not UTF-8 are `parseCatalog`'s to refuse, as every command's.
 const readPreflighted = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig, locale: string) {
   const read = yield* Effect.result(readCatalog(config, locale));
-  const shown = relative(config.root, catalogPath(config, locale));
-  const unreadable = (message: string, fix: string) =>
-    ({
-      _tag: "Unreadable",
-      problem: { code: "CatalogUnreadable", message, fix, file: shown, locale } satisfies Problem,
-    }) as const;
 
   if (Result.isSuccess(read)) {
-    const { content } = read.success;
-
-    return content !== undefined && decodeUtf8(content.bytes) === undefined
-      ? unreadable(`${shown} cannot be read: not UTF-8 text`, `save ${shown} as UTF-8`)
-      : ({ _tag: "Read", catalog: read.success } as const);
+    return { _tag: "Read", catalog: read.success } as const;
   }
 
   const reason = unreadableReason(read.failure);
@@ -204,17 +193,25 @@ const readPreflighted = /* @__PURE__ */ Effect.fnUntraced(function* (config: Pro
     return yield* read.failure;
   }
 
-  return unreadable(
-    `${shown} cannot be read: ${reason}`,
-    `put the locale's PO file at ${shown}, readable by you (run \`elmera-intl extract\` once nothing else is there)`
-  );
+  const shown = relative(config.root, catalogPath(config, locale));
+
+  return {
+    _tag: "Unreadable",
+    problem: {
+      code: "CatalogUnreadable",
+      message: `${shown} cannot be read: ${reason}`,
+      fix: `put the locale's PO file at ${shown}, readable by you (run \`elmera-intl extract\` once nothing else is there)`,
+      file: shown,
+      locale,
+    } satisfies Problem,
+  } as const;
 });
 
 /**
  * The catalog preflight `todo` and `apply` share, for one locale: it is exactly a configured locale and not `en`, its
  * PO is a file no other configured locale's path reaches (`CatalogShared`, judged on `identities`), and it exists, can
- * be read (a directory at its path, a file the user cannot read, or bytes that are not UTF-8 are `CatalogUnreadable`),
- * parses, carries this package's serializer header, and holds each entry once, under a wire key of its own. Reads the
+ * be read (a directory at its path, a file the user cannot read, or bytes that are not UTF-8, `parseCatalog`'s refusal,
+ * are `CatalogUnreadable`), parses, carries this package's serializer header, and holds each entry once, under a wire key of its own. Reads the
  * one catalog; writes nothing.
  *
  * @param config - The project config.
@@ -268,7 +265,7 @@ export const preflightCatalogWith = /* @__PURE__ */ Effect.fn("elmera-intl.prefl
 
   return {
     _tag: "Ready",
-    catalog,
+    catalog: { locale: catalog.locale, path: catalog.path, shown: catalog.shown, content: read.content },
     entries: read.file.entries.map((entry) => ({ key: keyOf(entry.source, entry.context), entry })),
   } satisfies Preflight;
 });
