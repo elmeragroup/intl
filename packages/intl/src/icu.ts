@@ -104,7 +104,11 @@ export class MissingValueError extends Error {
   }
 }
 
-/** A tag renderer argument was present but was not a function. */
+/**
+ * A present value of the wrong type: a tag renderer that is not a function, or a number, plural, selectordinal, date or
+ * time argument that is not a number (or numeric text) or a Date, from a caller the types did not check. Reported like
+ * a missing argument: `onError`, then `t` throws it and `<T>` renders its children.
+ */
 export class InvalidValueTypeError extends Error {
   /** The error's tag. */
   readonly _tag = "InvalidValueTypeError" as const;
@@ -154,28 +158,59 @@ function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): st
   throw new PlainArgumentNotText(name, value instanceof Date ? "Date" : typeof value);
 }
 
-// A present `null` or `undefined` (an untyped caller's) reaches Intl's own coercion, as intl-messageformat passes it:
-// `{n, number}` renders `null` as `0`, a plural selects on `Number(null)`.
-function readValueArg<R>(values: RichValues<R>, name: string): MessageValue | null | undefined {
+// A number, plural or selectordinal argument takes a number (`NaN` included: the caller's own), a bigint or text (a
+// string or a String object) Intl reads as a number: `Number` parses the same StringNumericLiteral grammar, but reads
+// blank text as 0. A date or time argument takes a timestamp or a Date of any realm or subclass, `Symbol.toStringTag`
+// aside, which only a Date's own slot lets `getTime` read. Anything else (a present `null`, a boolean) Intl would turn
+// into a number or date nobody gave, so it is reported. A number or bigint passes on as given, a Date as the instant it
+// holds, and text as the string it holds, every digit kept: an object's own `valueOf` or `Symbol.toPrimitive` cannot
+// hand Intl another value than was read.
+function readValueArg<R>(values: RichValues<R>, name: string, expected: "Date"): number;
+function readValueArg<R>(values: RichValues<R>, name: string, expected: "number"): string | number | bigint;
+function readValueArg<R>(values: RichValues<R>, name: string, expected: "number" | "Date"): MessageValue {
   if (!isEnumerable(values, name)) {
     throw new MissingValueError(name);
   }
 
   const raw = values[name];
 
+  if (typeof raw === "number") {
+    return raw;
+  }
+
   if (typeof raw === "function") {
     throw new MissingValueError(name);
   }
 
-  return raw;
+  if (typeof raw === "bigint" && expected === "number") {
+    return raw;
+  }
+
+  try {
+    // Only a Date's own slot lets `getTime` read it, and only text's (a string or a String object) lets `valueOf`.
+    if (expected === "Date") {
+      return Date.prototype.getTime.call(raw);
+    }
+
+    const text = String.prototype.valueOf.call(raw);
+    const trimmed = text.trim();
+
+    if (trimmed !== "" && !Number.isNaN(Number(trimmed))) {
+      return text;
+    }
+  } catch {
+    // Not of the slot's kind: reported below.
+  }
+
+  throw new InvalidValueTypeError(name, expected);
 }
 
 function formatNumberValue(
   ctx: EvalContext,
   styleIdx: number | undefined,
-  raw: MessageValue | null | undefined
+  raw: string | number | bigint
 ): string {
-  // Unscaled, the caller's value reaches Intl as given (ToIntlMathematicalValue keeps a boxed decimal string exact);
+  // Unscaled, the caller's value reaches Intl as given (ToIntlMathematicalValue keeps a decimal string exact);
   // only a primitive number takes the integer memo.
   if (styleIdx === undefined) {
     return formatDefaultNumber(localeOf(ctx), raw);
@@ -194,13 +229,11 @@ function formatNumberValue(
       return nf.format(raw * BigInt(scale));
     }
 
-    // SAFETY: TypeScript types `*` on numbers; ECMA-262 applies ToNumeric to any operand, as intl-messageformat
-    // multiplies the value as given: a boxed bigint unboxes to a bigint and throws mixing it with the number scale.
-    return nf.format((raw as number) * scale);
+    return nf.format(Number(raw) * scale);
   }
 
   // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
-  // converts any value itself, a decimal string (boxed or not) without float64 precision loss.
+  // converts any value itself, a decimal string without float64 precision loss.
   return nf.format(raw as number | bigint);
 }
 
@@ -229,7 +262,7 @@ function selectBranch<R>(expr: SelectExpr, values: RichValues<R>, rejectFn: bool
 function selectPluralBranch(
   expr: PluralExpr,
   ctx: EvalContext,
-  raw: MessageValue | null | undefined,
+  raw: string | number | bigint,
   adjusted: number
 ): IrEntry {
   const exact = expr[2];
@@ -419,13 +452,11 @@ function evalNode<R, E>(
       return readPlainArg(values, expr[1], rich !== undefined);
 
     case OP_NUM:
-      return formatNumberValue(ctx, expr[2], readValueArg(values, expr[1]));
+      return formatNumberValue(ctx, expr[2], readValueArg(values, expr[1], "number"));
 
     case OP_DATE:
     case OP_TIME: {
-      // SAFETY: TypeScript's lib types `format(date?: Date | number)`; ECMA-402 converts any other value itself (ToNumber,
-      // which throws on a bigint), as intl-messageformat passes it.
-      const raw = readValueArg(values, expr[1]) as Date | number | undefined;
+      const raw = readValueArg(values, expr[1], "Date");
 
       return resolveBoundDateTime(ctx, expr[2], expr[0] === OP_TIME).format(raw);
     }
@@ -439,13 +470,9 @@ function evalNode<R, E>(
 
     case OP_PLURAL:
     case OP_ORDINAL: {
-      const raw = readValueArg(values, expr[1]);
-      // Exact matching uses the raw value before offset; category selection and `#` use `value - offset`, a primitive
-      // bigint converted by `Number` first, as intl-messageformat does: any other value meets `-`'s own ToNumeric, so a
-      // boxed bigint throws.
-      // SAFETY: TypeScript types `-` on numbers; ECMA-262 converts any other operand itself, as intl-messageformat
-      // subtracts it.
-      const adjusted = (typeof raw === "bigint" ? Number(raw) : (raw as number)) - (expr[5] ?? 0);
+      const raw = readValueArg(values, expr[1], "number");
+      // Exact matching uses the raw value before offset; category selection and `#` use `Number(value) - offset`.
+      const adjusted = Number(raw) - (expr[5] ?? 0);
       const branch = selectPluralBranch(expr, ctx, raw, adjusted);
 
       return evalEntry(branch, ctx, values, adjusted, rich);

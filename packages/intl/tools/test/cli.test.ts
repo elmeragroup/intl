@@ -860,7 +860,7 @@ describe("check", () => {
   it.for([
     ["a translation that does not compile", "Ordre {id", "TranslationInvalid"],
     ["a renamed placeholder", "Ordre {nr}", "PlaceholderMismatch"],
-    // `{id}` takes text: a number format renders NaN for "A-1", a date format throws.
+    // `{id}` takes text: a number or date format rejects "A-1" at runtime.
     ["a text placeholder formatted as a number", "Ordre {id, number}", "ArgumentKindMismatch"],
     ["a text placeholder formatted as a date", "Ordre {id, date, short}", "ArgumentKindMismatch"],
     ["a text placeholder used as a plural", "{id, plural, other {Ordre #}}", "ArgumentKindMismatch"],
@@ -1073,7 +1073,8 @@ describe("check", () => {
     expect(await codes(project)).toEqual([]);
   });
 
-  // A plain `{x}` takes text only, so a number or date shown plainly fails at runtime, and text formatted as a number renders NaN.
+  // A plain `{x}` takes text only, so a number or date shown plainly fails at runtime, and so does text that is no number
+  // formatted as a number.
   it.for([
     [
       "{n} inside a plural",

@@ -40,6 +40,14 @@ The other test files there (`useNow`, `useLocale`, `useTimeZone`, `useMessages`,
 | useTranslations performance "caches message formats for component instances"            | `Hello #1`               | D1, as above                                           |
 | useTranslations performance "reuses message formats across component instances"         | `Value 1Value 2Value 3`  | D1, as above                                           |
 
+Outside the ported cases (no source case passes these values, so the counts above are unchanged), a value of another kind in a number or date argument (#121). use-intl 4.15.1, with intl-messageformat 12.1.5:
+
+- A number, `plural` or `selectordinal` argument renders the coerced value, unreported: `null`, `false` and `""` as `0`, `true` as `1`, `undefined`, non-numeric text and an object as `NaN`, a `Date` as its milliseconds.
+- A `date` or `time` argument renders the coerced instant, unreported: `null`, `true`, `false`, `""` and numeric text (`"3"`) as the 1970 epoch, `undefined` as the current date or time.
+- A `date` or `time` argument given non-numeric text or an object reports an `IntlError` with code `FORMATTING_ERROR`, its message carrying the `RangeError`'s (`Invalid time value`), and renders the key.
+
+Ours reports `InvalidValueTypeError` in every one of these cells, then `t` throws it and `<T>` renders its children. The cases are `test/argument-kind.test.tsx`.
+
 ## Excluded
 
 | Category                                                                   | Cases | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
