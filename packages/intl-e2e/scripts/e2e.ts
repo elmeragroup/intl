@@ -1,6 +1,7 @@
-// Builds both fixtures per pass, then runs the Playwright gates on that pass's builds; the linked pass also runs them on
-// the dev servers (with the dev-loop specs) and proves a missing PO fails each build. Only ports 3020 (Next) and 3021
-// (Start) are the fixtures', so two passes' servers cannot run side by side. The linked pass consumes the
+// Builds the three fixtures per pass, then runs the Playwright gates on that pass's builds; the linked pass also runs them
+// on the dev servers (with the dev-loop specs; the effect/ui fixture has none) and proves a missing PO fails each build.
+// Only ports 3020 (Next), 3021 (Start) and 3022 (effect/ui) are the fixtures', so two passes' servers cannot run side by
+// side. The linked pass consumes the
 // workspace-linked package, as the apps do. The packed pass installs `pnpm pack` of packages/intl, the one tarball, into
 // each fixture as a real copy, as npm users get it: bundlers treat an installed package differently from a linked one
 // (Vite's SSR externalizes it), and a file missing from the tarball fails there. The packed pass also runs the Effect
@@ -11,6 +12,7 @@ import type { SpawnSyncReturns } from "node:child_process";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -21,18 +23,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import workspaceManifest from "../../../package.json" with { type: "json" };
 import manifest from "../../intl/package.json" with { type: "json" };
 
 const RUNTIMES = ["linked", "packed"] as const;
-const FIXTURES = ["next", "start"] as const;
+const FIXTURES = ["next", "start", "ui"] as const;
 const root = fileURLToPath(new URL("../", import.meta.url));
 // The package's workspace source, and a runtime and a tools module of it every fixture resolves.
 const packageSource = fileURLToPath(new URL("../../intl/", import.meta.url));
-const PROBES = ["/react", "/vite"] as const;
+const PROBES = ["/react", "/ui", "/vite"] as const;
 const bin = (name: string) => fileURLToPath(new URL(`../node_modules/.bin/${name}`, import.meta.url));
 const fixtureDir = (fixture: string) => `${root}fixtures/${fixture}`;
 const installed = (fixture: string) => `${fixtureDir(fixture)}/node_modules/${manifest.name}`;
@@ -139,10 +141,11 @@ function assertOptionalPeers(packed: PackedManifest): void {
   });
 }
 
-// A new directory under the system's temp dir, removed when the process exits, however it exits: every early exit is a
-// process.exit, which skips finally blocks.
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+// A new directory under `parent` (the system's temp dir unless given), removed when the process exits, however it exits:
+// every early exit is a process.exit, which skips finally blocks.
+function tempDir(prefix: string, parent = tmpdir()): string {
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, prefix));
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 
   return dir;
@@ -356,6 +359,149 @@ function assertToolsDeclarations(tarball: string): void {
   );
 }
 
+// The effect/ui fixture's `effect`: @elmeragroup/intl's own install, linked into the fixture's node_modules as an app
+// installs the peer beside the package. Not a dependency of this package, whose node_modules every fixture resolves
+// through. The packed copy in the fixture resolves the same link, the linked package its own install: one real path.
+function linkUiEffect(): void {
+  rmSync(join(fixtureDir("ui"), "node_modules", "effect"), { recursive: true, force: true });
+  linkFromPackage(fixtureDir("ui"), "effect");
+}
+
+// One `effect` for the effect/ui fixture and the package it resolves, in either pass: a second copy would hold its own
+// Context and Schema identities, and Node loads a module once per real path.
+function assertOneEffect(runtime: (typeof RUNTIMES)[number]): void {
+  const packageDist = dirname(fileURLToPath(resolveFrom(fixtureDir("ui"), `${manifest.name}/ui`)));
+  const fixtureEffect = resolveFrom(fixtureDir("ui"), "effect/Effect");
+  const packageEffect = resolveFrom(packageDist, "effect/Effect");
+
+  if (fixtureEffect !== packageEffect) {
+    process.stderr.write(
+      `ui, ${runtime} packages: effect resolves to ${fixtureEffect} and, from the package, ${packageEffect}\n`
+    );
+    process.exit(1);
+  }
+}
+
+// The effect/ui fixture's literals, as `extract` finds them from its source into a catalog it creates: a check that
+// passes on a hand-written PO proves no more than the PO, since `extract` is add-only. The keys are written here by
+// hand, from the fixture's views.
+const UI_MESSAGES = [
+  "Add one",
+  "Clicked {count, plural, one {# time} other {# times}}",
+  "Customer portal",
+  "Due {due, date, short} at {due, time, clock}",
+  "Hi {name}, you owe {total, number, price}",
+] as const;
+
+// What the effect/ui fixture's directory holds that is not its source: what an install, a build or a test run wrote.
+const UI_GENERATED: ReadonlySet<string> = new Set([
+  "node_modules",
+  "dist",
+  "test-results",
+  "playwright-report",
+]);
+
+// A copy of the effect/ui fixture's project in a new directory, every file but what UI_GENERATED names: what the tools
+// see in the fixture. The copy lives in this package's .cache (gitignored, and skipped by lint and format), so its
+// modules resolve through this package's node_modules as the fixture's do, whatever the fixture comes to import, and at
+// the fixture's depth, so its tsconfig's relative `paths` reach the same `effect`. Only `effect`, which the fixture's
+// own node_modules holds (linkUiEffect), is its caller's to link.
+function copyUiFixture(prefix: string): string {
+  const dir = tempDir(prefix, join(root, ".cache"));
+  cpSync(fixtureDir("ui"), dir, {
+    recursive: true,
+    filter: (source) => !UI_GENERATED.has(relative(fixtureDir("ui"), source)),
+  });
+
+  return dir;
+}
+
+// The fields of `elmera-intl check --json`'s report the extraction gate reads.
+type CheckReport = {
+  readonly schemaVersion?: number;
+  readonly problems?: ReadonlyArray<{
+    readonly code?: string;
+    readonly file?: string;
+    readonly key?: string;
+  }>;
+};
+
+// `extract` into a copy of the fixture whose catalog is deleted, then the pass's `check --json` over what it wrote: the
+// CLI's own reading of the catalog, keys decoded, rather than the PO's text. A fresh catalog holds every key untranslated,
+// so the report must be exactly one TranslationMissing in src/intl/nb.po per key above, and nothing else: an extract that
+// wrote nothing leaves CatalogMissing, a key it missed or invented changes the set. `check` exits 1 when it reports
+// problems, as here; any other status (a crash is 2) fails the gate whatever it printed.
+function assertUiExtract(executable: string, runtime: (typeof RUNTIMES)[number]): void {
+  const dir = copyUiFixture("intl-ui-extract-");
+  rmSync(join(dir, "src/intl/nb.po"));
+  run(process.execPath, [executable, "extract"], dir, {});
+  const checked = spawnSync(process.execPath, [executable, "check", "--json"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  let report: CheckReport;
+  try {
+    // SAFETY: the CLI's JSON report (schemaVersion 1); a field it lacks reads as absent and fails the comparison below.
+    report = JSON.parse(checked.stdout) as CheckReport;
+  } catch {
+    process.stderr.write(
+      `ui, ${runtime} packages: check --json printed no report\n${checked.stdout}${checked.stderr}`
+    );
+    process.exit(1);
+  }
+  const reported = (report.problems ?? [])
+    .map(({ code, file, key }) => JSON.stringify([code, file, key]))
+    .toSorted();
+  const expected = UI_MESSAGES.map((key) =>
+    JSON.stringify(["TranslationMissing", "src/intl/nb.po", key])
+  ).toSorted();
+
+  if (
+    checked.status !== 1 ||
+    report.schemaVersion !== 1 ||
+    JSON.stringify(reported) !== JSON.stringify(expected)
+  ) {
+    process.stderr.write(
+      `ui, ${runtime} packages: after extract, check exits ${String(checked.status)} and reports ${JSON.stringify(reported)}\n${checked.stderr}`
+    );
+    process.exit(1);
+  }
+
+  process.stdout.write(`ui, ${runtime} packages: extract finds the ${String(reported.length)} literals\n`);
+}
+
+// A missing catalog fails the effect/ui build, shown on a disposable copy of the fixture, so an interrupted run leaves
+// the fixture's own catalog in place. The copy resolves what the linked pass's fixture does (this package's
+// node_modules, and `effect` as linkUiEffect links it) and builds with its PO first, so the failure without it is the
+// PO's. It must be the package's own diagnostic, `elmera-intl check`'s CatalogMissing for that file, which the Vite
+// plugin prints before bundling: a bundler's unresolved import of the PO would name the file too, without the check.
+function assertUiMissingCatalogFailsBuild(): void {
+  const dir = copyUiFixture("intl-ui-build-");
+  linkFromPackage(dir, "effect");
+  const build = () => spawnSync(bin("vite"), ["build"], { cwd: dir, encoding: "utf8" });
+  const control = build();
+
+  if (control.status !== 0) {
+    process.stderr.write(
+      `ui: the fixture's copy does not build with its PO\n${control.stdout}${control.stderr}`
+    );
+    process.exit(1);
+  }
+
+  rmSync(join(dir, "src/intl/nb.po"));
+  const result = build();
+  const output = `${result.stdout}${result.stderr}`;
+
+  if (result.status === 0 || !/^.*src\/intl\/nb\.po: CatalogMissing\b/mu.test(output)) {
+    process.stderr.write(
+      `ui: a build without src/intl/nb.po did not fail on it (exit ${result.status})\n${output}`
+    );
+    process.exit(1);
+  }
+
+  process.stdout.write(`ui: a build without src/intl/nb.po fails (exit ${result.status})\n`);
+}
+
 // A plain build behaves the same on either install, so the pass proves which copy it built against: the package's
 // runtime and tools subpaths resolve inside the fixture exactly when packed.
 function assertResolution(runtime: (typeof RUNTIMES)[number]): void {
@@ -375,6 +521,7 @@ function assertResolution(runtime: (typeof RUNTIMES)[number]): void {
 
 // A missing catalog must fail the build (R2-5): each fixture's build runs with its PO moved away. The Next build runs
 // without `elmera-intl check`, so its loader rule's import fails; the Start build's check fails first (CatalogMissing).
+// The effect/ui fixture's is assertUiMissingCatalogFailsBuild.
 function assertMissingCatalogFailsBuild(): void {
   for (const [fixture, po, command] of [
     ["next", "intl/no.po", [bin("next"), "build"]],
@@ -481,6 +628,7 @@ function assertAgentCommands(executable: string, env: Readonly<Record<string, st
 
 uninstallPacked();
 process.on("exit", uninstallPacked);
+linkUiEffect();
 
 for (const runtime of RUNTIMES) {
   if (runtime === "packed") {
@@ -494,6 +642,7 @@ for (const runtime of RUNTIMES) {
   }
 
   assertResolution(runtime);
+  assertOneEffect(runtime);
   assertNodeFloor(runtime);
   const env = { INTL_FIXTURE_RUNTIME: runtime, INTL_FIXTURE_SERVER: "prod" };
   // The Next fixture checks through the CLI, as a Next.js host app's build script would; the Start fixture's Vite plugin checks.
@@ -504,13 +653,20 @@ for (const runtime of RUNTIMES) {
     assertAgentCommands(join(pkg, manifest.bin["elmera-intl"]), env);
   }
 
+  assertUiExtract(
+    join(runtime === "packed" ? `${installed("ui")}/` : packageSource, manifest.bin["elmera-intl"]),
+    runtime
+  );
+
   run(bin("next"), ["build"], fixtureDir("next"), env);
   run(bin("vite"), ["build"], fixtureDir("start"), env);
+  run(bin("vite"), ["build"], fixtureDir("ui"), env);
   run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
 
   if (runtime === "linked") {
     // The dev servers, with the dev-loop specs: the same gates as the builds, and a PO save reaching an open tab.
     run(bin("playwright"), ["test", ...process.argv.slice(2)], root, { ...env, INTL_FIXTURE_SERVER: "dev" });
     assertMissingCatalogFailsBuild();
+    assertUiMissingCatalogFailsBuild();
   }
 }

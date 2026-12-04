@@ -13,3 +13,6 @@ export const NEXT_URL = "http://localhost:3020";
 
 /** The Start fixture's server. */
 export const START_URL = "http://localhost:3021";
+
+/** The effect/ui fixture's server, which serves its production build only, on loopback's IPv4 address. */
+export const UI_URL = "http://127.0.0.1:3022";

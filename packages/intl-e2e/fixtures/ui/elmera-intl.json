@@ -1,0 +1,7 @@
+{
+  "include": ["src/**/*.ts"],
+  "exclude": ["**/*.d.ts"],
+  "catalogs": "src/intl/{locale}.po",
+  "locales": ["nb"],
+  "formats": "src/intl/formats.ts"
+}

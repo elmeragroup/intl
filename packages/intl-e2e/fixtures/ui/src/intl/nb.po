@@ -1,0 +1,26 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: nb\n"
+"X-Elmera-Serializer: 1\n"
+
+#: src/app.ts
+msgid "Add one"
+msgstr "Legg til én"
+
+#: src/app.ts
+msgid "Clicked {count, plural, one {# time} other {# times}}"
+msgstr "Klikket {count, plural, one {# gang} other {# ganger}}"
+
+#: src/app.ts
+msgid "Customer portal"
+msgstr "Kundeportal"
+
+#: src/app.ts
+msgid "Due {due, date, short} at {due, time, clock}"
+msgstr "Forfaller {due, date, short} kl. {due, time, clock}"
+
+#: src/app.ts
+msgid "Hi {name}, you owe {total, number, price}"
+msgstr "Hei {name}, du skylder {total, number, price}"

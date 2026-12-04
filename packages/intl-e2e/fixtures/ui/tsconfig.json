@@ -1,0 +1,27 @@
+{
+  // The effect/ui fixture, as lint, the editor and the e2e package's type-check read it. `effect` is not a dependency of
+  // @elmeragroup/intl-e2e (it would reach the Next and Start fixtures' resolution): scripts/e2e.ts links
+  // @elmeragroup/intl's own install into this fixture's node_modules for Node and Vite, and the type-check reads the
+  // same copy's declarations through `paths`.
+  "extends": ["@elmeragroup/typescript-config/base.json", "@elmeragroup/typescript-config/effect.json"],
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["ESNext", "DOM"],
+    "types": ["node"],
+    "verbatimModuleSyntax": true,
+    // Node runs the server by type stripping.
+    "erasableSyntaxOnly": true,
+    "paths": {
+      "effect/*": ["../../../intl/node_modules/effect/dist/*"]
+    },
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        // The fixture renders with effect/ui, Effect's UI framework, and serves Web requests through effect/http,
+        // both of which effect 4.2 marks unstable.
+        "allowedUnstableApis": ["effect/ui", "effect/http"]
+      }
+    ]
+  },
+  "include": ["src", "vite.config.ts"]
+}

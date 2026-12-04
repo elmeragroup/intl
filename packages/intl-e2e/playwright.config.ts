@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-import { FIXTURE_SERVER, NEXT_URL, START_URL } from "./tests/fixture-mode.ts";
+import { FIXTURE_SERVER, NEXT_URL, START_URL, UI_URL } from "./tests/fixture-mode.ts";
 
 // The test timeout: Playwright's default for the builds, twice it for a dev server, which compiles each route on its
 // first request. A timeout is only a hang guard (AGENTS.md, Tests). `timeout: 0` below removes an expectation's own
@@ -9,6 +9,19 @@ import { FIXTURE_SERVER, NEXT_URL, START_URL } from "./tests/fixture-mode.ts";
 // what it last received. Here, a server action's result held past 5 s failed at the old 5 s bound and passes now; the
 // examples' hydration, navigations and refreshed renders came past 5 s under load, and the fixtures do the same work.
 const TIMEOUTS = FIXTURE_SERVER === "dev" ? { timeout: 60_000 } : { timeout: 30_000 };
+
+// The effect/ui fixture's server: Node runs it from source over the client bundle `vite build` wrote, so it has no dev
+// server, and the dev pass leaves it out (tests/ui.spec.ts skips there). Its host zone differs from both zones it
+// configures (Europe/Oslo, Asia/Tokyo) and from the browser's (tests/ui.spec.ts), so a date formatted in the host's zone
+// shows.
+const UI_SERVER = {
+  command: "node src/server.ts",
+  cwd: "fixtures/ui",
+  url: `${UI_URL}/`,
+  env: { PORT: "3022", TZ: "America/Los_Angeles" },
+  reuseExistingServer: false,
+  timeout: 120_000,
+};
 
 // Serves the production builds scripts/e2e.ts made for the pass, or the fixtures' dev servers in the dev pass. No
 // retries: a flake is fixed or deleted.
@@ -42,5 +55,6 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 120_000,
     },
+    ...(FIXTURE_SERVER === "dev" ? [] : [UI_SERVER]),
   ],
 });

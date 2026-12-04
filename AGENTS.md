@@ -22,7 +22,7 @@ behavior.
   - `docs/problems` holds one page per problem code (`ProblemCode` in `tools/src/problem.ts`), shipped through
     `files` and printed by `elmera-intl explain <code>`, beside `docs/agents.md`, the agent guide `elmera-intl explain agents`
     prints.
-- `packages/intl-e2e` holds the Next.js and TanStack Start fixture apps and their Playwright gates.
+- `packages/intl-e2e` holds the Next.js, TanStack Start and `effect/ui` fixture apps and their Playwright gates.
   Private; nothing depends on it, so its framework dependencies stay out of consumers' installs.
 - `apps/next-example` (Next.js App Router) and `apps/start-example` (TanStack Start) are the example
   apps: the recommended setup of the package on each host, each with its own Playwright specs
