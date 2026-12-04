@@ -37,6 +37,7 @@ const catalog = compiled("nb", {
 
 const takesNumber = 'Value for "n" must be of type number';
 const takesDate = 'Value for "n" must be of type Date';
+const takesRenderer = 'Value for "b" must be of type function';
 const missing = 'Missing value for argument "n"';
 // A tag renderer `t` never calls: in a value slot, as in a plain `{x}` and on origin/main, it is missing.
 const renderer = () => "5";
@@ -61,116 +62,125 @@ class Stamp extends Date {
   }
 }
 const foreignDate: unknown = runInNewContext("new Date(0)");
+// A Proxy around a Date passes `instanceof Date` but holds no Date slot, so it is no Date.
+const proxiedDate = new Proxy(new Date(0), {});
 // A 2026 Date whose own `valueOf` says "": Intl's ToNumber would read it as 0, the epoch.
 const overriddenDate: unknown = Object.assign(new Date(Date.UTC(2026, 0, 15, 12)), { valueOf: () => "" });
 // A Temporal date is neither a Date nor a timestamp (Node 26, which .node-version pins, has Temporal: an absent one fails
 // the file's load, never skips it).
 const plainDate: unknown = Temporal.PlainDate.from("2026-01-15");
 
-// An instance that records each report as its message and key.
+// An instance that records each report with its key.
 function recording() {
-  const reports: Array<readonly [string, string]> = [];
+  const reports: Array<readonly [Error, string]> = [];
   const intl = createIntl({
     locale: "nb",
     catalog,
     timeZone: OSLO,
-    onError: (reported, key) => reports.push([reported.message, key]),
+    onError: (reported, key) => reports.push([reported, key]),
   });
 
   return { intl, reports };
 }
 
-// Unit under test: t.from on a value of another kind in a number or date slot. Oracle: the contract (a number slot
-// takes a number, `NaN` included, a bigint or non-blank numeric text, a string or a String object; a date slot a Date
-// of any realm or subclass or a timestamp), with each report's message and key written out. On origin/main each of
-// these rendered a number or date nobody gave, unreported (null as 0 or the epoch, undefined as NaN or the current
-// date, a boolean as 1, blank text as 0 or the epoch, other text and objects as NaN, a Date as its milliseconds), or
-// threw an unnamed TypeError (a bigint date, a boxed bigint in a plural). A Temporal date rendered through Intl, and
-// a tag renderer counted as missing, as it still does.
-describe("a value of another kind in a number or date argument", () => {
+// Unit under test: t.from on a value of another kind in a number, date or tag slot. Oracle: the contract (a number
+// slot takes a number, `NaN` included, a bigint or non-blank numeric text, a string or a String object; a date slot a
+// Date of any realm or subclass or a timestamp; a tag slot a function), with each report's message, key and
+// `received` (#121: the value's kind and never the value, `null`, `Date`, else its `typeof`) written out. On
+// origin/main each value in a number or date slot rendered a number or date nobody gave, unreported (null as 0 or the
+// epoch, undefined as NaN or the current date, a boolean as 1, blank text as 0 or the epoch, other text and objects as
+// NaN, a Date as its milliseconds), or threw an unnamed TypeError (a bigint date, a boxed bigint in a plural). A
+// Temporal date rendered through Intl.
+describe("a value of another kind in a number, date or tag argument", () => {
   it.each([
-    ["an undefined plural count", plural, { n: undefined }, takesNumber],
-    ["a boxed bigint plural count", plural, { n: boxedBigint }, takesNumber],
-    ["a null ordinal", ordinal, { n: null }, takesNumber],
-    ["a null number", number, { n: null }, takesNumber],
-    ["an undefined number", number, { n: undefined }, takesNumber],
-    ["a boolean number", number, { n: true }, takesNumber],
-    ["an empty number", number, { n: "" }, takesNumber],
-    ["a blank number", number, { n: " " }, takesNumber],
-    ["a number that is text", number, { n: "abc" }, takesNumber],
-    ["a Date as a number", number, { n: new Date(0) }, takesNumber],
-    ["an array holding a number", number, { n: [5] }, takesNumber],
-    ["an object whose text is a number", number, { n: { toString: () => "5" } }, takesNumber],
-    ["a boxed number", number, { n: boxedNumber }, takesNumber],
-    ["a null date", date, { n: null }, takesDate],
-    ["a numeric text date", date, { n: "3" }, takesDate],
-    ["a bigint date", date, { n: 12n }, takesDate],
-    ["an undefined date", date, { n: undefined }, takesDate],
-    ["a Temporal.PlainDate date", date, { n: plainDate }, takesDate],
-    ["a null time", time, { n: null }, takesDate],
-    ["an undefined time", time, { n: undefined }, takesDate],
-    ["a null number in the branch shown", branch, { state: "done", n: null }, takesNumber],
-    ["a function plural count", plural, { n: renderer }, missing],
-    ["a function number", number, { n: renderer }, missing],
-    ["a function date", date, { n: renderer }, missing],
-  ] as const)("reports %s, then throws it", (_label, source, values, error) => {
+    ["an undefined plural count", plural, { n: undefined }, takesNumber, "undefined"],
+    ["a boxed bigint plural count", plural, { n: boxedBigint }, takesNumber, "object"],
+    ["a null ordinal", ordinal, { n: null }, takesNumber, "null"],
+    ["a null number", number, { n: null }, takesNumber, "null"],
+    ["an undefined number", number, { n: undefined }, takesNumber, "undefined"],
+    ["a boolean number", number, { n: true }, takesNumber, "boolean"],
+    ["an empty number", number, { n: "" }, takesNumber, "string"],
+    ["a blank number", number, { n: " " }, takesNumber, "string"],
+    ["a number that is text", number, { n: "abc" }, takesNumber, "string"],
+    ["another realm's Date as a number", number, { n: foreignDate }, takesNumber, "Date"],
+    ["a Proxy around a Date as a number", number, { n: proxiedDate }, takesNumber, "object"],
+    ["an array holding a number", number, { n: [5] }, takesNumber, "object"],
+    ["an object whose text is a number", number, { n: { toString: () => "5" } }, takesNumber, "object"],
+    ["a boxed number", number, { n: boxedNumber }, takesNumber, "object"],
+    ["a null date", date, { n: null }, takesDate, "null"],
+    ["a numeric text date", date, { n: "3" }, takesDate, "string"],
+    ["a bigint date", date, { n: 12n }, takesDate, "bigint"],
+    ["an undefined date", date, { n: undefined }, takesDate, "undefined"],
+    ["a Temporal.PlainDate date", date, { n: plainDate }, takesDate, "object"],
+    ["a null time", time, { n: null }, takesDate, "null"],
+    ["an undefined time", time, { n: undefined }, takesDate, "undefined"],
+    ["a null number in the branch shown", branch, { state: "done", n: null }, takesNumber, "null"],
+    ["text for a tag", tagged, { b: "bold" }, takesRenderer, "string"],
+  ] as const)("reports %s by its kind, then throws it", (_label, source, values, message, received) => {
     const { intl, reports } = recording();
     const untyped: Descriptor = msg(source);
     // @ts-expect-error none of these is a message value of its slot's kind; an untyped caller passes them anyway
-    expect(() => intl.t.from(untyped, values)).toThrow(error);
-    expect(reports).toEqual([[error, source]]);
+    expect(() => intl.t.from(untyped, values)).toThrow(message);
+    expect(reports).toMatchObject([[{ _tag: "InvalidValueTypeError", message, received }, source]]);
   });
 
-  it("throws the very error it reported, naming the argument", () => {
-    const received: Array<Error> = [];
-    const intl = createIntl({
-      locale: "nb",
-      catalog,
-      timeZone: OSLO,
-      onError: (reported) => received.push(reported),
-    });
-    const untyped: Descriptor = msg(plural);
+  it.each([
+    ["plural count", plural],
+    ["number", number],
+    ["date", date],
+  ] as const)("reports a function %s as missing, then throws it", (_label, source) => {
+    const { intl, reports } = recording();
+    const untyped: Descriptor = msg(source);
+    // @ts-expect-error a function is no message value; an untyped caller passes one anyway
+    expect(() => intl.t.from(untyped, { n: renderer })).toThrow(missing);
+    expect(reports).toMatchObject([[{ _tag: "MissingValueError", message: missing }, source]]);
+  });
+
+  // A revoked Proxy throws on every trap, `instanceof`'s prototype read included: the report names its kind all the
+  // same, where a TypeError of the engine's own would replace it.
+  it("throws the very error it reported, naming the argument, for a revoked Proxy", () => {
+    const { intl, reports } = recording();
+    const untyped: Descriptor = msg(number);
+    const { proxy, revoke } = Proxy.revocable(new Date(0), {});
+    revoke();
     let thrown: unknown;
 
     try {
-      // @ts-expect-error null is no message value; an untyped caller passes it
-      intl.t.from(untyped, { n: null });
+      intl.t.from(untyped, { n: proxy });
     } catch (error) {
       thrown = error;
     }
 
-    expect(received).toHaveLength(1);
-    expect(thrown).toBe(received[0]);
+    expect(reports).toHaveLength(1);
+    expect(thrown).toBe(reports[0]?.[0]);
     expect(thrown).toMatchObject({
       _tag: "InvalidValueTypeError",
       code: "INVALID_VALUE",
       argument: "n",
-      received: "null",
+      received: "object",
       message: takesNumber,
     });
   });
 
-  // Unit under test: the reported error's `received`, for one rejected value per slot. Oracle: #121's decision, the
-  // value's kind and never the value: `null`, `Date`, else its `typeof`, written out per row.
-  it.each([
-    ["number", number, { n: "abc" }, "string"],
-    ["selectordinal", ordinal, { n: true }, "boolean"],
-    ["date", date, { n: undefined }, "undefined"],
-    ["time", time, { n: {} }, "object"],
-    ["Temporal date", date, { n: plainDate }, "object"],
-    ["tag", tagged, { b: "bold" }, "string"],
-  ] as const)("names what a %s slot got by its kind", (_slot, source, values, received) => {
-    const reported: Array<Error> = [];
-    const intl = createIntl({
-      locale: "nb",
-      catalog,
-      timeZone: OSLO,
-      onError: (error) => reported.push(error),
-    });
-    const untyped: Descriptor = msg(source);
-    // @ts-expect-error none of these is a message value of its slot's kind; an untyped caller passes them anyway
-    expect(() => intl.t.from(untyped, values)).toThrow();
-    expect(reported).toMatchObject([{ _tag: "InvalidValueTypeError", received }]);
+  // Text mode reads a tag's value once: a getter that answers otherwise on a second read cannot change the report.
+  it("reads a tag's value once in text mode", () => {
+    const { intl, reports } = recording();
+    const untyped: Descriptor = msg(tagged);
+    let reads = 0;
+    const values = {
+      get b() {
+        reads += 1;
+
+        return reads === 1 ? "bold" : renderer;
+      },
+    };
+
+    // @ts-expect-error text is no tag renderer; an untyped caller passes it
+    expect(() => intl.t.from(untyped, values)).toThrow(takesRenderer);
+    expect([reads, reports]).toMatchObject([
+      1,
+      [[{ _tag: "InvalidValueTypeError", received: "string" }, tagged]],
+    ]);
   });
 });
 
