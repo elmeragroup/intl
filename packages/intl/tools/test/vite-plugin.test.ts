@@ -3,6 +3,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -787,6 +788,40 @@ describe("intlCatalogs()", { timeout: 15_000 }, () => {
     ).rejects.toMatchObject({
       errors: [{ message: diagnostic }],
     });
+  });
+
+  // Oracle: the contract by hand (#146): a PO whose bytes are not UTF-8 (a Windows-1252 `é`, an isolated 0xE9) fails
+  // the import with the CatalogUnreadable problem naming it, in its printed form (problem.ts), where a lenient decoding
+  // would compile U+FFFD in the byte's place; a correctly encoded U+FFFD (EF BF BD) is UTF-8, and renders as it is.
+  // The build's `errors` hold the plugin's own error.
+  it("fails the import of a PO that is not UTF-8, and compiles a U+FFFD encoded as UTF-8", async ({
+    project,
+  }) => {
+    await useCount(project);
+    const po = project.read("messages/nb.po");
+    // "Hello" translated as `text`, encoded as `encoding`: every other character is ASCII.
+    const translate = (encoding: "latin1" | "utf8", text: string) => {
+      writeFileSync(
+        project.path("messages/nb.po"),
+        Buffer.from(po.replace('msgstr "Hei"', `msgstr "${text}"`), encoding)
+      );
+    };
+    const entry = `export { default } from "../messages/nb.po";\n`;
+    translate("latin1", "Caf\u00E9");
+
+    await expect(buildCatalogs(project, entry)).rejects.toMatchObject({
+      errors: [
+        {
+          message:
+            "messages/nb.po: CatalogUnreadable: messages/nb.po cannot be read: not UTF-8 text\n  fix: save messages/nb.po as UTF-8",
+        },
+      ],
+    });
+
+    translate("utf8", "Caf\uFFFD");
+    const nb = catalogExport(await buildCatalogs(project, entry), "default");
+
+    expect(createIntl({ locale: "nb", catalog: nb, timeZone: "UTC" }).t("Hello")).toBe("Caf\uFFFD");
   });
 
   it("fails the import of a configured locale's missing PO", async ({ project }) => {

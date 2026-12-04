@@ -15,7 +15,7 @@ import { Buffer } from "node:buffer";
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, relative, sep } from "node:path";
 
-import type { CatalogContent, CatalogText } from "./catalog-plan";
+import type { CatalogContent, CatalogRead } from "./catalog-plan";
 import { catalogShared } from "./catalog-plan";
 import type { CatalogFileWrite, FinalCheck } from "./catalog-write";
 import { NODE_CATALOG_WRITE_OPS, writeCatalogFile } from "./catalog-write";
@@ -23,6 +23,7 @@ import type { Problem } from "./problem";
 import type { CatalogIdentity } from "./project-catalogs";
 import { catalogIdentity, catalogPath, sameCatalog, sharedCatalogs } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
+import { decodeUtf8 } from "./utf8";
 
 /**
  * I/O the commands do not classify threw, such as a file a checkout deletes mid-scan or a directory where a catalog
@@ -115,26 +116,23 @@ export function platformFailed(
 }
 
 /**
- * A file's bytes, and its text as `readFileSync(path, "utf8")` decodes them, a byte order mark kept: `withIntl` parses
- * the config with that decoding. (`FileSystem.readFileString`'s TextDecoder drops the mark.)
+ * A catalog's bytes, and its text decoded strictly (`decodeUtf8`, a byte order mark kept): undefined when the bytes are
+ * not UTF-8, which every command that parses the catalog refuses (`parseCatalog`).
  *
  * @param files - The file system.
- * @param path - The file.
+ * @param path - The catalog.
  * @returns Its content; fails with the file system's error, which `nodeSyncError` words as Node's synchronous read.
  */
 const readContent = (
   files: FileSystem.FileSystem,
   path: string
 ): Effect.Effect<CatalogContent, PlatformError.PlatformError> =>
-  files.readFile(path).pipe(
-    Effect.map((bytes) => ({
-      bytes,
-      text: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"),
-    }))
-  );
+  files.readFile(path).pipe(Effect.map((bytes) => ({ bytes, text: decodeUtf8(bytes) })));
 
 /**
- * A file's text as `readFileSync(path, "utf8")` decodes it, a byte order mark kept (`readContent`).
+ * A file's text as `readFileSync(path, "utf8")` decodes it, a byte order mark kept: `withIntl` parses the config with
+ * that decoding. (`FileSystem.readFileString`'s TextDecoder drops the mark.) Lenient: the config, the formats module
+ * and the sources are read, never written back; a catalog is read strictly (`readContent`).
  *
  * @param files - The file system.
  * @param path - The file.
@@ -144,23 +142,11 @@ export const readText = (
   files: FileSystem.FileSystem,
   path: string
 ): Effect.Effect<string, PlatformError.PlatformError> =>
-  readContent(files, path).pipe(Effect.map(({ text }) => text));
-
-/**
- * Bytes as UTF-8 text, decoded strictly: undefined when they are not UTF-8 (a Latin-1 `å`, a Windows-1252 `é`), where
- * a lenient decoding would turn each bad byte into U+FFFD and a write would then replace the user's bytes for good. A
- * leading byte order mark is kept, as `readText` keeps it.
- *
- * @param bytes - The bytes.
- * @returns Their text, or undefined when they are not UTF-8.
- */
-export function decodeUtf8(bytes: Uint8Array): string | undefined {
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
+  files
+    .readFile(path)
+    .pipe(
+      Effect.map((bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"))
+    );
 
 /**
  * Whether two files' bytes are the same (undefined: absent), the comparison a guarded write makes: the decoded texts
@@ -231,12 +217,14 @@ const missingBeforeClimb = /* @__PURE__ */ Effect.fnUntraced(function* (
 });
 
 /**
- * A catalog's text as a watched sync's record is captured and compared with: undefined for a catalog deleted or
- * replaced by a directory. Synchronous: it opens the path without waiting for a FIFO's writer, and reads it only when
- * it is a regular file.
+ * A catalog's text as a watched sync's record is captured and compared with, decoded strictly (`decodeUtf8`): undefined
+ * for a catalog deleted, replaced by a directory, or saved as bytes that are not UTF-8, never a text a sync wrote
+ * (whatever a lenient decoding would read: an isolated 0xE9 and a literal U+FFFD read alike), so a change to it is
+ * always a change. Synchronous: it opens the path without waiting for a FIFO's writer, and reads it only when it is a
+ * regular file.
  *
  * @param path - The catalog.
- * @returns Its text; undefined when it is absent, not a regular file, or cannot be opened or read.
+ * @returns Its text; undefined when it is absent, not a regular file, cannot be opened or read, or is not UTF-8.
  * @throws When closing the file's descriptor fails (`closeSync`), a defect of whatever step read it.
  */
 export function readRegularText(path: string): string | undefined {
@@ -251,7 +239,7 @@ export function readRegularText(path: string): string | undefined {
   }
 
   try {
-    return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : undefined;
+    return fstatSync(fd).isFile() ? decodeUtf8(readFileSync(fd)) : undefined;
   } catch {
     return undefined;
   } finally {
@@ -265,9 +253,9 @@ export type WriteGuard =
   | { readonly _tag: "Overwrite" }
   /**
    * Write only while the bytes the catalog holds (undefined: absent) `holds`: its own snapshot, or a text this sync
-   * wrote (to it or to another path naming the same file), so a save since is never written over. Bytes, not text:
-   * the lenient decoding the commands read with gives one text for different bytes. Asked synchronously, in the same
-   * call as the read and the write.
+   * wrote (to it or to another path naming the same file), so a save since is never written over. Bytes, not text: a
+   * save since the read need not be UTF-8, and a lenient decoding gives one text for different bytes. Asked
+   * synchronously, in the same call as the read and the write.
    */
   | { readonly _tag: "IfHolds"; readonly holds: (current: Uint8Array | undefined) => boolean };
 
@@ -438,9 +426,10 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
     return read;
   }
 
-  // On the text as the plan read it: a catalog in sync whose bytes are not all UTF-8 is left as it is, where writing
-  // its text back would turn each such byte into U+FFFD.
-  if (read.current !== undefined && Buffer.from(read.current).toString("utf8") === text) {
+  // On the bytes, not a decoding of them: the plan read only UTF-8 catalogs (`parseCatalog`), but one saved since,
+  // under `Overwrite`, need not be, and a lenient decoding reads a lone 0xE9 and a literal U+FFFD alike, so only the
+  // bytes tell a catalog that holds the text from one the write must replace.
+  if (sameBytes(read.current, Buffer.from(text, "utf8"))) {
     return { _tag: "Unchanged" };
   }
 
@@ -478,8 +467,8 @@ export class CatalogFiles
       readonly read: (path: string) => Effect.Effect<CatalogContent | undefined, ProjectIoFailed>;
       /** The first prefix of a catalog's path that does not resolve, when a `..` follows it (`missingBeforeClimb`). */
       readonly climbsOutOf: (path: string) => Effect.Effect<string | undefined, ProjectIoFailed>;
-      /** A catalog's text; a catalog that does not exist fails as its read did. */
-      readonly readExisting: (path: string) => Effect.Effect<string, ProjectIoFailed>;
+      /** A catalog's content; a catalog that does not exist fails as its read did. */
+      readonly readExisting: (path: string) => Effect.Effect<CatalogContent, ProjectIoFailed>;
       /**
        * Which file a catalog path names (`catalogIdentity`), by the lookup each write runs: what the check before a
        * sync compares (`sharedCatalogProblems`).
@@ -520,7 +509,7 @@ export class CatalogFiles
           return yield* missingBeforeClimb(files, path).pipe(Effect.mapError(platformFailed("read")));
         }),
         readExisting: Effect.fn("CatalogFiles.readExisting")(function* (path: string) {
-          return yield* readText(files, path).pipe(Effect.mapError(platformFailed("read")));
+          return yield* readContent(files, path).pipe(Effect.mapError(platformFailed("read")));
         }),
         // The write's own lookup, so the check before a sync and the check inside each write cannot disagree.
         identity: Effect.fn("CatalogFiles.identity")(function* (path: string) {
@@ -540,7 +529,9 @@ export class CatalogFiles
  *
  * @param config - The project config.
  * @param locale - The locale.
- * @returns The PO's text (undefined when it does not exist) and where it is.
+ * @returns The PO's content snapshot, its bytes and their text decoded strictly (`readContent`: the text undefined when
+ *   the bytes are not UTF-8, which `parseCatalog` refuses; the whole content undefined when the PO does not exist), and
+ *   where it is.
  */
 export const readCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
@@ -559,7 +550,7 @@ export const readCatalog = /* @__PURE__ */ Effect.fnUntraced(function* (
     // As written: `jump/../fresh` through a link is not `fresh`.
     climbsOutOf:
       climbs?.startsWith(`${config.root}${sep}`) === true ? climbs.slice(config.root.length + 1) : climbs,
-  } satisfies CatalogText;
+  } satisfies CatalogRead;
 });
 
 /** Each configured locale's catalog, as problems show it, and the file its path names now (`CatalogFiles.identity`). */
