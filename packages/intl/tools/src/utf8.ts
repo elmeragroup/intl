@@ -2,21 +2,28 @@
 // compile (a catalog, `AGENTS.md`, a patch), and the one problem a catalog that is not UTF-8 is refused with. Strict
 // because a lenient decoding turns each byte that is not UTF-8 (a Latin-1 `å`, a Windows-1252 `é`) into U+FFFD, the
 // replacement character, which a write then puts in the user's byte's place for good, and a build compiles; a correctly
-// encoded U+FFFD (EF BF BD) is UTF-8 like any other character. A leaf: the catalog loaders decode with it in their
-// workers, which load no catalog planning.
+// encoded U+FFFD (EF BF BD) is UTF-8 like any other character. Only the decoder's own refusal of the bytes reads as not
+// UTF-8: any other failure (text past the engine's string length limit) is no fact about the encoding, and is thrown.
+// A leaf: the catalog loaders decode with it in their workers, which load no catalog planning.
 import type { Problem } from "./problem";
 
 /**
  * Bytes as UTF-8 text, decoded strictly. A leading byte order mark is kept, as `readFileSync(path, "utf8")` keeps it.
  *
  * @param bytes - The bytes.
- * @returns Their text, or undefined when they are not UTF-8.
+ * @returns Their text, or undefined when the decoder refuses them as not UTF-8 (`ERR_ENCODING_INVALID_ENCODED_DATA`).
+ * @throws Whatever else decoding throws, such as `ERR_STRING_TOO_LONG` for text longer than the engine's string limit:
+ *   a failure that says nothing about the encoding, so it is never reported as bytes that are not UTF-8.
  */
 export function decodeUtf8(bytes: Uint8Array): string | undefined {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof TypeError && "code" in error && error.code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
+      return undefined;
+    }
+
+    throw error;
   }
 }
 
