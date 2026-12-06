@@ -142,8 +142,3 @@ minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
   # Canary line of the in-house tooling package; bump this exact entry with the catalog pin.
   - "@elmeragroup/internal@0.2.0-canary.28"
-  # effect 4.2.0 and the packages released with it (2026-12-02), which @elmeragroup/internal@0.2.0-canary.28 depends on
-  # and effect/ui needs. Drop these three once they pass minimumReleaseAge (2026-12-05 04:38 UTC).
-  - "effect@4.2.0"
-  - "@effect/platform-node-shared@4.2.0"
-  - "@effect/vitest@4.2.0"
