@@ -67,8 +67,8 @@ export type CatalogSyncResult =
  * kept when unchanged. Writes nothing when any source or catalog fails, or two locales' catalogs are one file; a write
  * that finds its catalog has become another locale's file (through a directory an earlier write made, `CatalogShared`),
  * or finds the path of a catalog it read as absent changed since (`CatalogChanged`, #187), stops there, the earlier
- * writes standing. The write sees a retargeted link up to its last lookup of where the path leads, and a file at the
- * path up to its last check, right before the rename (`writeCatalogFile`).
+ * writes standing. The write sees a link retargeted after it chose the file to write up to its last lookup of where
+ * the path leads, and a file at the path up to its last check, right before the rename (`writeCatalogFile`).
  *
  * @param config - The project config.
  * @returns The problems (if any), the message count and the files written; fails with `ProjectIoFailed` on I/O the

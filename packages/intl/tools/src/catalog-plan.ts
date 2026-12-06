@@ -203,13 +203,13 @@ export function catalogShared(at: CatalogAt, other: CatalogAt): Problem {
  * observed; what can cause it is on the problem's page (`docs/problems/CatalogChanged.md`).
  *
  * @param at - The locale written, and its catalog as problems show it.
- * @returns A `CatalogChanged` problem naming the link to check, then the rerun.
+ * @returns A `CatalogChanged` problem naming the path to check, then the rerun.
  */
 export function catalogChangedSinceAbsent(at: CatalogAt): Problem {
   return {
     code: "CatalogChanged",
     message: `${at.locale}'s catalog ${at.shown} was absent when extract read it, and its write found the path changed since, so extract did not write it`,
-    fix: `when the path is a link, check where it leads and correct it if it reaches a file that is not ${at.locale}'s catalog; then ${RUN_EXTRACT} again, which reads what is there now`,
+    fix: `check where the path leads, through any link on it (the file's or a directory's), and correct it if it reaches a file that is not ${at.locale}'s catalog; then ${RUN_EXTRACT} again, which reads what is there now`,
     file: at.shown,
     locale: at.locale,
   };
