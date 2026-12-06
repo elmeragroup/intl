@@ -11,7 +11,7 @@ import { hashKey } from "@elmeragroup/intl/internal/message";
 import type { CompiledSource, JudgeAt } from "./catalog-check";
 import { checkSources, judgeTranslation } from "./catalog-check";
 import { catalogIdentities } from "./catalog-files";
-import { isSourceLocale, missingMessageProblem } from "./catalog-plan";
+import { missingMessageProblem } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalogWith } from "./catalog-preflight";
 import { dieOnUnclassifiedIo, refuseCommand } from "./command-run";
@@ -23,6 +23,7 @@ import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
 import type { MessageSite } from "./project";
 import { scanProject } from "./project";
+import { isSourceLocale } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 import { Reporter } from "./reporter";
 

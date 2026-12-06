@@ -126,6 +126,37 @@ it("fails a PO of no configured locale, depending on the config", async ({ proje
   expect(dependencies).toEqual(new Set([project.path("elmera-intl.json")]));
 });
 
+// Unit under test: the loader on a `?source` import under a config that names `en` (#148), given Turbopack's roots, with
+// the formats module the config names outside them. Oracle: the one text the shared import fails with on every host
+// when `en` is configured (catalog-import.test.ts states why: `en` compiles from its own PO, the one `check`
+// validates), written out for this fixture. The refusal depends on the config alone, inside the root; a loader that
+// registered the formats module too would replace the refusal with Turbopack's placement error, so the callback gets
+// the refusal as it is, with the config the only file registered.
+it("fails a ?source import when en is configured, naming en's catalog, registering only the config", async ({
+  project,
+}) => {
+  project.write("outside/formats.ts", "export const formats = {};\n");
+  project.write(
+    "app/elmera-intl.json",
+    JSON.stringify({
+      include: ["*.ts"],
+      catalogs: "intl/{locale}.po",
+      locales: ["nb", "en"],
+      formats: project.path("outside/formats.ts"),
+    })
+  );
+  const { error, dependencies } = await load(project, "app/intl/nb.po", {
+    config: project.path("app/elmera-intl.json"),
+    source: true,
+    roots: { root: project.path("app"), setting: "turbopack.root", additional: [] },
+  });
+
+  expect(error?.message).toBe(
+    "elmera-intl: intl/nb.po?source compiles the msgids as en only when en is not configured; import en's catalog, intl/en.po, instead"
+  );
+  expect(dependencies).toEqual(new Set([project.path("app/elmera-intl.json")]));
+});
+
 // Unit under test: the loader under a config that does not parse. Oracle: the config is the only file whose edit can
 // repair the load, so by its callback the failed load has registered it as a dependency. The failure's text is
 // load-graph.test.ts's.

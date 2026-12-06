@@ -1,11 +1,26 @@
-// Where a project's catalogs live: each locale's PO path, and the locale a PO path is the catalog of. A leaf, so a
-// catalog import (catalog-import.ts, which Next's po-loader and Vite's `load` share) resolves its catalog without
-// loading the extractor.
+// Where a project's catalogs live: each locale's PO path, the locale a PO path is the catalog of, and which locale's is
+// the source catalog. A leaf, so a catalog import (catalog-import.ts, which Next's po-loader and Vite's `load` share)
+// resolves its catalog without loading the extractor.
 import { lstatSync, readlinkSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
+import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
+
 import type { ProjectConfig } from "./project-config";
 import { identityPathSync, realPathSync } from "./real-path";
+
+/**
+ * Whether a configured locale's catalog is the source catalog: `en`, whose text is the msgids. The compiler renders it
+ * from them and ignores its msgstrs, so nothing translates into it: the to-do list counts no work for it, `apply`
+ * refuses it, `check` judges no translation in it, only its integrity and its sync with the sources, and a catalog
+ * import refuses `?source` while it is configured, since `check` compiles it from its own PO.
+ *
+ * @param locale - The locale, as configured or given.
+ * @returns Whether it is the source locale.
+ */
+export function isSourceLocale(locale: string): boolean {
+  return locale === SOURCE_LOCALE;
+}
 
 /**
  * Path of a locale's PO file.

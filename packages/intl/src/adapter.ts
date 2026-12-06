@@ -10,7 +10,10 @@ export type RequestLike = {
 export type ServerAdapter = {
   /** The request's locale, e.g. from a cookie. Returns a locale the app has a catalog for. */
   resolveLocale(request: RequestLike): string | Promise<string>;
-  /** The locale's compiled catalog: a `*.po` import (`./intl/no.po`, or `./intl/no.po?source` for `en`). */
+  /**
+   * The locale's compiled catalog: a `*.po` import (`./intl/no.po`, or `./intl/no.po?source` for an `en` that is not
+   * configured).
+   */
   loadCatalog(locale: string): Promise<Catalog>;
   /** The request's IANA zone, which every date and time formats in (per request: one process may serve brands in several zones). */
   resolveTimeZone(request: RequestLike): string | Promise<string>;
