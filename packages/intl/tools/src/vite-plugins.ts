@@ -4,7 +4,6 @@ import type * as Layer from "effect/Layer";
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
-import { normalizePath } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
@@ -308,14 +307,14 @@ function linkedIntoOutput(path: string, real: string, outputs: ReadonlyArray<str
   );
 }
 
-// The path a relative specifier names against its importer's file, or an absolute one (an alias resolves to one); none
-// for any other (root-relative to the Vite root, bare, a tsconfig path).
+// The path a relative specifier names against its importer's file, or an absolute one (an alias resolves to one),
+// normalised; none for any other (root-relative to the Vite root, bare, a tsconfig path).
 function namedPath(specifier: string, importer: string | undefined): string | undefined {
   if (specifier.startsWith("./") || specifier.startsWith("../")) {
     return importer === undefined ? undefined : resolve(dirname(importer.split("?", 1)[0] ?? ""), specifier);
   }
 
-  return isAbsolute(specifier) ? specifier : undefined;
+  return isAbsolute(specifier) ? resolve(specifier) : undefined;
 }
 
 // Whether `path` is `directory` or lies under it.
@@ -400,7 +399,9 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         }
         kept.set(this.environment, paths.add(named));
 
-        return `${normalizePath(named)}${query === undefined ? "" : `?${query}`}`;
+        // Spelled as Vite spells a module id (its `normalizePath`: `/` on Windows too), without importing Vite at the
+        // import of this module.
+        return `${named.split(sep).join("/")}${query === undefined ? "" : `?${query}`}`;
       },
     },
     load(id) {

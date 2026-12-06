@@ -554,6 +554,46 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
       }).toEqual({ outcomes: log.runs.map(() => "BUNDLE_END"), changes: [] });
     }
   );
+
+  // The same, with the link outside the output and its target inside: the catalog configured where it lies and linked
+  // to the copy each run writes into `dist` (`messages/nb.po -> ../dist/messages/nb.po`). The link's own path is kept
+  // out of the watch too, as a watch of a link observes its target (the poll watcher stats through it), and so is the
+  // module's id, Vite's `dist` path. Oracle and idle as above. With the link's path matched against the outputs only at
+  // its directory's real path, as the link itself lies in no output, it is watched (configured) or kept as the id
+  // (imported), the copy is reported at the link's path after every run, and the test goes red on it among the changes.
+  it.for([
+    { path: "a configured catalog path", page: undefined },
+    {
+      path: "an imported catalog path",
+      page: `${component("Hello")}export { default as N } from "../${PO}";\n`,
+    },
+  ])(
+    "does not rebuild itself on $path linked to a copy each run writes into its output directory",
+    async ({ page }, { project }) => {
+      const po = project.read(PO);
+      project.write("public/messages/nb.po", po);
+      project.write("dist/messages/nb.po", po);
+      rmSync(project.path(PO));
+      symlinkSync("../dist/messages/nb.po", project.path(PO));
+      if (page !== undefined) {
+        project.write("src/page.tsx", page);
+      }
+      const [log] = await watchBuild(project, { builder: { sharedConfigBuild: true } });
+      expect(log).toBeDefined();
+      if (log === undefined) {
+        return;
+      }
+      await expect.poll(() => quiet(log), project.guard()).toBe(true);
+      const entry = project.read("src/main.ts");
+      await untilReported(project, [log], "src/main.ts", entry);
+      await untilReported(project, [log], "src/main.ts", entry);
+
+      expect({
+        outcomes: log.runs.map((run) => run.outcomes.at(-1)),
+        changes: log.changes.filter((change) => change !== "src/main.ts"),
+      }).toEqual({ outcomes: log.runs.map(() => "BUNDLE_END"), changes: [] });
+    }
+  );
 });
 
 // The bundle `catalogWatch`'s build writes under `dist`, named here rather than by Vite's library default, which
@@ -780,8 +820,10 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
   // configured `nb` catalog, so the run the `import()` starts passes and its bundle holds that text. The second row has
   // the first build also import the path `?raw`, which Vite resolves (a query the catalog plugin leaves to it), and then
   // drop that import before the rename: Vite's resolver has then answered for the path itself, at the old target, so the
-  // plugin must keep the link's path for every later request of a path it once kept, a regular file by then. Red on
-  // main's plugin at the rename's wait; the second row also red with no memory of the paths kept, at the outcome.
+  // plugin must keep the link's path for every later resolution of a path it once kept, a regular file by then (the
+  // static re-export's, after the rename, included). Red on main's plugin at the rename's report; the second row also
+  // red with no memory of the paths kept, at the rename's wait for the bundle's text: the run after the rename resolves
+  // the static re-export to the old target, and the bundle keeps "Hei".
   it.for([
     { imports: "", page: undefined },
     {
