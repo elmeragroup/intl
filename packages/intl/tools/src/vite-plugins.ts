@@ -1,6 +1,8 @@
 // The Vite plugins' assembly, over the services their sessions run on: `intl()` (vite.ts) supplies the real ones.
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
+import type { Stats } from "node:fs";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
@@ -168,22 +170,35 @@ export function intlPlugins(
       // (its own, or another's in ping-pong). Set here: the watcher reads its options before any build hook runs.
       // Rolldown matches every watched file against them, a source the check read included (a bundle the config's
       // `include` matches). Each directory a build writes whole, and in each copy destination only the files Vite
-      // copies there from `publicDir` as it is now (`isCopied`): a catalog beside them still rebuilds. A file added to
-      // `publicDir` after this is not excluded: an ancestor watch over its destination sees its copy on every run.
+      // copies there from `publicDir` as it is now (`copiedFiles`), at each spelling the watcher may report: a catalog
+      // beside them still rebuilds. Rolldown reads the exclusion once, as it creates the watcher (rolldown 1.2.19,
+      // crates/rolldown_watcher/src/watch_task.rs:63, and the filter of each path it registers, :240-252), so it never
+      // follows a change to `publicDir`; the check's and the load hook's registration does, run by run (`isCopied`).
+      // So the exclusion holds no input the check reads now, the config, the formats module and each catalog, even
+      // where Vite copies a file of `publicDir` over one: excluded, it would never rebuild for the rest of the watch once
+      // that file is gone. While Vite still copies over such a catalog, a watch of it sees each copy and rebuilds in a
+      // loop, as when nothing was excluded, until the file in `publicDir` is gone. A file added to `publicDir` after
+      // this is not excluded either: an ancestor watch over its destination sees its copy on every run.
       configResolved(config) {
         const { directories, copies, publicDir } = outputDirectories(config);
+        const { catalogs, others } = catalogInputs(configPath(config.root));
+        const inputs = new Set([...catalogs, ...others].flatMap((path) => watchedPaths(path)));
         // `publicDir` read only where Vite copies it into a destination it does not empty.
-        const copied = (copies.length === 0 ? [] : publicFiles(publicDir)).map((file) => RegExp.escape(file));
+        const copied = new Set(
+          copies.flatMap((destination) =>
+            copiedFiles(publicDir, destination)
+              .map((file) => watchedPaths(file))
+              .filter((paths) => !paths.some((path) => inputs.has(path)))
+              .flat()
+          )
+        );
         const outputs = [
           ...directories.map(
             (output) => new RegExp(`^${RegExp.escape(output)}(?:${RegExp.escape(sep)}|$)`, "u")
           ),
-          ...(copied.length === 0
+          ...(copied.size === 0
             ? []
-            : copies.map(
-                (destination) =>
-                  new RegExp(`^${RegExp.escape(`${destination}${sep}`)}(?:${copied.join("|")})$`, "u")
-              )),
+            : [new RegExp(`^(?:${[...copied].map((file) => RegExp.escape(file)).join("|")})$`, "u")]),
         ];
         Object.values(config.environments).forEach(({ build }) => {
           if (build.watch) {
@@ -374,26 +389,51 @@ function isCopied(path: string, { copies, publicDir }: Outputs): boolean {
 // Whether `path`, in `publicDir`, is a file Vite copies: anything but a directory, through links; not when it cannot
 // be read.
 function isPublicFile(path: string): boolean {
-  try {
-    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === false;
-  } catch {
-    return false;
-  }
+  return statOf(path)?.isDirectory() === false;
 }
 
-// Each file in `publicDir` (`isPublicFile`), relative to it, as the watch's exclusion is set: none when it does not
-// exist or cannot be read.
-function publicFiles(publicDir: string): ReadonlyArray<string> {
-  if (publicDir === "") {
-    return [];
-  }
+// Each file Vite copies from `publicDir` into `destination` now, at its path there, as Vite walks it (vite 8.3.4,
+// `copyDir`, dist/node/chunks/node.js:2424-2433): every entry by `stat`, through links, so a linked directory
+// (`public/assets -> ../shared-assets`) is a directory walked, never a file copied, and the destination itself, where it
+// lies in `publicDir`, skipped. None where `publicDir` does not exist or cannot be read, a directory that cannot be read
+// or an entry that cannot be stated skipped, and a directory that links back to one being walked walked no further (a
+// loop Vite never leaves).
+function copiedFiles(publicDir: string, destination: string): ReadonlyArray<string> {
+  const walk = (source: string, target: string, within: ReadonlySet<string>): ReadonlyArray<string> => {
+    let names: ReadonlyArray<string>;
+    let real: string;
+    try {
+      real = identityPathSync(source);
+      names = readdirSync(source);
+    } catch {
+      return [];
+    }
 
+    if (within.has(real)) {
+      return [];
+    }
+
+    return names.flatMap((name) => {
+      const from = join(source, name);
+      const stats = from === destination ? undefined : statOf(from);
+
+      return stats === undefined
+        ? []
+        : stats.isDirectory()
+          ? walk(from, join(target, name), new Set([...within, real]))
+          : [join(target, name)];
+    });
+  };
+
+  return publicDir === "" ? [] : walk(publicDir, destination, new Set());
+}
+
+// The file at `path`, through links; none when it does not exist or cannot be read.
+function statOf(path: string): Stats | undefined {
   try {
-    return readdirSync(publicDir, { recursive: true, withFileTypes: true })
-      .filter((entry) => !entry.isDirectory())
-      .map((entry) => relative(publicDir, join(entry.parentPath, entry.name)));
+    return statSync(path, { throwIfNoEntry: false });
   } catch {
-    return [];
+    return undefined;
   }
 }
 
@@ -532,11 +572,12 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
           // crates/rolldown_fs_watcher/src/watcher.rs, which only adds), and on a deleted file it clears its resolver's
           // cache before the next run (vite_resolve_plugin.rs:640-651). In the run under way when it goes, Vite may
           // still answer it, and that import fails; the deletion's run resolves the path afresh. So the history holds
-          // only files that exist.
+          // only files that exist, and keeps one it cannot tell is gone (`isGone`): a former target behind a directory
+          // that cannot be read for now is still Vite's stale answer once it can.
           const targets = known.targets.get(named) ?? new Set<string>();
           known.targets.set(named, targets);
           targets.forEach((target) => {
-            if (!existsSync(target)) {
+            if (isGone(target)) {
               targets.delete(target);
             }
           });
@@ -747,6 +788,18 @@ function isLink(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+// Whether `path` is known not to exist: the kernel says so (ENOENT, or ENOTDIR for a component that is no directory).
+// Not when it cannot tell (EACCES, ELOOP, …).
+function isGone(path: string): boolean {
+  try {
+    statSync(path);
+  } catch (error) {
+    return Predicate.hasProperty(error, "code") && (error.code === "ENOENT" || error.code === "ENOTDIR");
+  }
+
+  return false;
 }
 
 // Whether `a` and `b` are one file, by the kernel's answer (`identityPathSync`); not when either does not resolve.

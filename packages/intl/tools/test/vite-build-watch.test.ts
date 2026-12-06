@@ -1,4 +1,14 @@
-import { realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from "vite";
 import { build as viteBuild } from "vite";
@@ -193,6 +203,7 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
         return { emptyOutDir: false };
       },
       copied: undefined,
+      started: undefined,
     },
     {
       // `copiesIntoCatalogs`: `messages/logo.svg` is output, and the catalog beside it is not. With the whole directory
@@ -201,8 +212,25 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
       catalog: "a catalog in a directory Vite copies publicDir into without emptying it",
       prepare: copiesIntoCatalogs,
       copied: "messages/logo.svg",
+      started: undefined,
     },
-  ])("rebuilds on a repair of $catalog", async ({ prepare, copied }, { project }) => {
+    {
+      // The same, with `public/nb.po` there as the watch starts, so a passing run would copy it over the catalog, and
+      // removed once the watch is idle, before the source's save: the run that save starts registers the catalog
+      // afresh. Rolldown reads its exclusion once, as the watch starts; with the catalog in it, as a file Vite copied
+      // then, the PO's save is never reported.
+      catalog: "a catalog Vite copied a file of publicDir over as the watch started",
+      prepare: (project: Project): BuildEnvironmentOptions => {
+        project.write("public/nb.po", "");
+
+        return copiesIntoCatalogs(project);
+      },
+      copied: "messages/logo.svg",
+      started: (project: Project) => {
+        rmSync(project.path("public/nb.po"));
+      },
+    },
+  ])("rebuilds on a repair of $catalog", async ({ prepare, copied, started }, { project }) => {
     const po = project.read(PO);
     project.write(PO, po.replace('msgstr "Hei"', 'msgstr ""'));
     const [log] = await watchBuild(project, {}, BUILD_WATCH, prepare(project));
@@ -212,6 +240,7 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     }
     await expect.poll(() => quiet(log), project.guard()).toBe(true);
     expect(log.outcomes.at(-1)).toMatch(/TranslationMissing/u);
+    started?.(project);
     await untilReported(project, [log], "src/page.tsx", project.read("src/page.tsx"));
 
     const from = log.changes.length;
@@ -231,31 +260,91 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
   // copies; idle, then, as for a bundle (`vite-build-watch-catalogs.test.ts`): the source is saved as it is until
   // reported, twice, and every other reported change is the catalog's. With only the per-run registration told apart
   // from the copies, and the watch's exclusion holding no copy, the copy is reported after every run, and the test goes
-  // red.
-  it("rebuilds on a catalog created in a directory Vite copies publicDir into, and not on the copies", async ({
-    project,
-  }) => {
-    const po = project.read(PO);
-    rmSync(project.path(PO));
-    const [log] = await watchBuild(project, {}, BUILD_WATCH, copiesIntoCatalogs(project));
-    expect(log).toBeDefined();
-    if (log === undefined) {
-      return;
+  // red. Each row goes red where its comment says.
+  it.for([
+    {
+      // `copiesIntoCatalogs` as it is.
+      layout: "beside the copies",
+      catalog: PO,
+      prepare: () => undefined,
+      copy: "messages/logo.svg",
+      platform: undefined,
+    },
+    {
+      // The copy's path a link, `messages/logo.svg -> linked/logo.svg`: Vite's copy writes the file it links to, a
+      // change the poll watcher reports at that file's own path. With only the path Vite copies to excluded, the copy
+      // is reported at `messages/linked/logo.svg` after every run.
+      layout: "with the copy's path a link",
+      catalog: PO,
+      prepare: (project: Project) => {
+        project.write("messages/linked/logo.svg", "before");
+        symlinkSync("linked/logo.svg", project.path("messages/logo.svg"));
+      },
+      copy: "messages/linked/logo.svg",
+      platform: undefined,
+    },
+    {
+      // The copy's path held by `messages/Logo.svg`, on a volume that folds case: macOS's default, so run there alone,
+      // where `messages/logo.svg` must name it. Vite's copy writes that file, reported in its own case. With only the
+      // path as Vite spells it excluded, the copy is reported at `messages/Logo.svg` after every run.
+      layout: "with the copy's path spelled in another case on disk",
+      catalog: PO,
+      prepare: (project: Project) => {
+        project.write("messages/Logo.svg", "before");
+        expect(existsSync(project.path("messages/logo.svg"))).toBe(true);
+      },
+      copy: "messages/Logo.svg",
+      platform: "darwin",
+    },
+    {
+      // The catalogs configured in `messages/assets/`, which Vite copies `public/assets`, a link to an empty
+      // directory, into: a directory, as Vite stats it through the link. With `public/assets` taken for a file, the
+      // exclusion holds `messages/assets` itself, so the check's watch of it is dropped, and the catalog's creation
+      // is never reported.
+      layout: "in a directory Vite copies a linked directory of publicDir into",
+      catalog: "messages/assets/nb.po",
+      prepare: (project: Project) => {
+        mkdirSync(project.path("shared-assets"));
+        mkdirSync(project.path("messages/assets"));
+        symlinkSync("../shared-assets", project.path("public/assets"));
+        project.write(
+          "elmera-intl.json",
+          JSON.stringify({ ...CONFIG, catalogs: "messages/assets/{locale}.po" })
+        );
+      },
+      copy: "messages/logo.svg",
+      platform: undefined,
+    },
+  ])(
+    "rebuilds on a catalog created in a directory Vite copies publicDir into, $layout, and not on the copies",
+    async ({ catalog, prepare, copy, platform }, { project, skip }) => {
+      if (platform !== undefined && process.platform !== platform) {
+        skip();
+      }
+      const po = project.read(PO);
+      rmSync(project.path(PO));
+      const build = copiesIntoCatalogs(project);
+      prepare(project);
+      const [log] = await watchBuild(project, {}, BUILD_WATCH, build);
+      expect(log).toBeDefined();
+      if (log === undefined) {
+        return;
+      }
+      await expect.poll(() => quiet(log), project.guard()).toBe(true);
+      expect(log.outcomes.at(-1)).toContain("elmera-intl check failed");
+
+      await untilReported(project, [log], catalog, po);
+      expect(project.read(copy)).toBe("<svg/>");
+      const source = project.read("src/page.tsx");
+      await untilReported(project, [log], "src/page.tsx", source);
+      await untilReported(project, [log], "src/page.tsx", source);
+
+      expect({
+        last: log.outcomes.at(-1),
+        changes: log.changes.filter((change) => change !== "src/page.tsx" && change !== catalog),
+      }).toEqual({ last: "BUNDLE_END", changes: [] });
     }
-    await expect.poll(() => quiet(log), project.guard()).toBe(true);
-    expect(log.outcomes.at(-1)).toContain("elmera-intl check failed");
-
-    await untilReported(project, [log], PO, po);
-    expect(project.read("messages/logo.svg")).toBe("<svg/>");
-    const source = project.read("src/page.tsx");
-    await untilReported(project, [log], "src/page.tsx", source);
-    await untilReported(project, [log], "src/page.tsx", source);
-
-    expect({
-      last: log.outcomes.at(-1),
-      changes: log.changes.filter((change) => change !== "src/page.tsx" && change !== PO),
-    }).toEqual({ last: "BUNDLE_END", changes: [] });
-  });
+  );
 
   // Oracle: Intl rejects the currency "NOKK". The edit touches only the formats module.
   it("checks the catalogs with the edited formats module after a watch rebuild", async ({ project }) => {
