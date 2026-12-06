@@ -40,7 +40,10 @@ export const CONFIG = { include: ["src/**/*.{ts,tsx}"], catalogs: "messages/{loc
 // Every watcher here polls (Rolldown's build watcher and the dev server's, which the plugin's extract watch follows),
 // so a wait ends on the edit, not on the host's file-event daemon (fseventsd on macOS delays or drops events under
 // load). Polling is the same setting an app on such a host uses; the e2e fixtures' dev servers poll too, and the tools'
-// own native path runs in `watch-native.test.ts` on Linux.
+// own native path runs in `watch-native.test.ts` on Linux. The exceptions are the build watch tests of a behaviour only
+// the platform's own watcher has, which name it (a rename over a linked catalog, which FSEvents reports only through
+// the link's directory): each proves its watch live by a save repeated until reported, then makes the save it tests
+// once.
 const POLL_MS = 50;
 /**
  * The build watch's polling. Vite 8.3 builds Rolldown's watcher from `build.watch.chokidar`, which its types no longer

@@ -1,8 +1,8 @@
 // The Vite plugins' assembly, over the services their sessions run on: `intl()` (vite.ts) supplies the real ones.
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
@@ -185,17 +185,15 @@ export function intlPlugins(
         // `vite build --watch` rebuilds when only the config or catalogs change, so a catalog repair unstalls it. A
         // missing input cannot be watched, so its nearest existing ancestor is (recursively), which sees it created.
         // Each at its path as configured and at its real path: a link's target sees a save through the link, the link's
-        // own path a save by rename over it, which replaces the link and leaves its target as it was (#188). Not one
-        // whose path, either of them, lies under an output directory, by the sources' rule below: the exclusion above
-        // matches only the canonical outputs, which a configured path through a link into one (`messages ->
-        // dist/messages`) is not.
+        // own path a save by rename over it, which replaces the link and leaves its target as it was (#188); and a
+        // configured path that is itself a link, also through the directory holding it, where the native watcher on
+        // macOS never reports the link's own path (`linkDirectory`). All registered before the check can fail, and
+        // each path apart, never one a build rewrites (`unbuiltPaths`).
+        const { root } = this.environment.config;
         const outputs = outputDirectories(this.environment.getTopLevelConfig());
-        const unbuilt = (paths: ReadonlyArray<string>) =>
-          !paths.some((path) => outputs.some((output) => isWithin(output, path)));
         catalogInputs(config)
-          .map((input) => watchedPaths(nearestExisting(input)))
-          .filter((paths) => unbuilt(paths))
-          .flat()
+          .map((input) => nearestExisting(input))
+          .flatMap((path) => [...unbuiltPaths(path, outputs), ...linkDirectory(path, root, outputs)])
           .forEach((path) => {
             this.addWatchFile(path);
           });
@@ -204,12 +202,10 @@ export function intlPlugins(
         // a module, and a source the build never imports is never in its graph. Each file itself, never a directory: a
         // directory watch is recursive, past the extractor's own pruning (`node_modules`, `.git`), and a file-only
         // `build.watch.include` drops it. Never one under an output directory (a bundle the config's `include`
-        // matches), which every build rewrites: watched, it rebuilds itself. The outputs are canonical, and so is the
-        // second of a source's paths when the first is not. A source created after this check is not watched (#64).
+        // matches), which every build rewrites: watched, it rebuilds itself (`unbuiltPaths`). A source created after
+        // this check is not watched (#64).
         result.sources
-          .map((source) => watchedPaths(source))
-          .filter((paths) => unbuilt(paths))
-          .flat()
+          .flatMap((source) => unbuiltPaths(source, outputs))
           .forEach((path) => {
             this.addWatchFile(path);
           });
@@ -341,8 +337,8 @@ function catalogInputs(config: string): Array<string> {
  * @returns The plugin.
  */
 export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
-  // Each build environment's catalog paths through a link that `resolveId` has proven to be Vite's file.
-  const proven = new WeakMap<Environment, Set<string>>();
+  // Each build environment's catalog paths through a link, each with the file of Vite's that `resolveId` proved it is.
+  const proven = new WeakMap<Environment, Map<string, string>>();
 
   // A PO save's notice to open tabs is never held, whatever the dev watch is doing.
   return {
@@ -353,14 +349,17 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
     // `getRealPath`, dist/node/chunks/node.js:29591, and the `preserveSymlinks` it passes its native resolver, :29194).
     // An editor's save by rename over the link replaces the link and leaves its target as it was, so a module at the
     // target never sees it, and a run after it still loads the target, no longer the configured catalog (#188). At the
-    // link, the rename changes the module's own file, and the load hook watches both of its paths. The path as named
-    // only once it is proven Vite's file: a relative specifier against its importer's directory, or an absolute one as
-    // it arrives (an alias, which Vite substitutes before this hook sees it), that is the same file as Vite's result.
-    // Proven once, it stays the id while it exists: asked again in the run after a rename over the link, Vite's
+    // link, the rename changes the module's own file, and the load hook watches it there. The path as named only once
+    // it is proven Vite's file: a relative specifier against its importer's directory, or an absolute one as it arrives
+    // (an alias, which Vite substitutes before this hook sees it), that is the same file as Vite's result now, or Vite's
+    // result is the very file it was proven to be before: asked again in the run after a rename over the link, Vite's
     // resolution still returns the link's old target (observed at vite 8.3.4, rolldown 1.2.19), no longer the same
-    // file. Any other specifier (a bare one, a `tsconfig` path, a root-relative one Vite resolves against the root)
-    // keeps Vite's result, as does every import in dev, under Vitest (whose PO saves `hotUpdate` handles by the
-    // resolved path) and in a one-shot build.
+    // file. Any other result is Vite's own choice, kept: another plugin's virtual module (`\0`), a file that is no PO
+    // (a link to a `.pot` imported `?raw`), another catalog a resolver picks for the same specifier. And no path a
+    // build rewrites (`isBuilt`): once a run copies `publicDir` over a link in an output directory, the path is no
+    // longer the configured catalog. Any other specifier (a bare one, a `tsconfig` path, a root-relative one Vite
+    // resolves against the root) keeps Vite's result, as does every import in dev, under Vitest (whose PO saves
+    // `hotUpdate` handles by the resolved path) and in a one-shot build.
     async resolveId(source, importer, resolveOptions) {
       const [specified = ""] = source.split("?", 1);
 
@@ -382,20 +381,27 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
           ? resolve(dirname(importer.split("?", 1)[0] ?? ""), specified)
           : undefined;
 
-      if (named === undefined || named === file) {
+      if (
+        named === undefined ||
+        named === file ||
+        resolved.id.startsWith("\0") ||
+        !isCatalog(file) ||
+        isBuilt(named, outputDirectories(this.environment.getTopLevelConfig()))
+      ) {
         return resolved;
       }
 
-      const known = proven.get(this.environment) ?? new Set<string>();
+      const known = proven.get(this.environment) ?? new Map<string, string>();
       proven.set(this.environment, known);
 
-      if (isSameFile(named, file)) {
-        known.add(named);
+      if (known.get(named) !== file) {
+        if (!isSameFile(named, file)) {
+          return resolved;
+        }
+        known.set(named, file);
       }
 
-      return known.has(named) && existsSync(named)
-        ? { ...resolved, id: `${named}${resolved.id.slice(file.length)}` }
-        : resolved;
+      return existsSync(named) ? { ...resolved, id: `${named}${resolved.id.slice(file.length)}` } : resolved;
     },
     load(id) {
       const [file = "", query = ""] = id.split("?", 2);
@@ -413,19 +419,20 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         // rebuilds on its repair: at vite 8.3.4 the build watch never rebuilt on a PO-only save without it (#166), and
         // a `?source` id names no file. Both of its paths: a PO imported through a link has the link as its id there
         // (`resolveId`), so its target sees a save through the link (#166) and the link's own path a save by rename
-        // over it (#188). Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO saves `hotUpdate`
-        // handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce each save twice,
-        // once per watched path. Never a PO under an output directory (a catalog each run copies there from
-        // `publicDir`, say), which every build rewrites: watched, it rebuilds itself. The check plugin's buildStart
-        // keeps such a source, and such a catalog input, out of its watch by the same rule.
+        // over it (#188), as does the directory holding the link (`linkDirectory`), where the native watcher on macOS
+        // never reports the link's own path. Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO
+        // saves `hotUpdate` handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce
+        // each save twice, once per watched path. Never a path a build rewrites (a catalog each run copies into an
+        // output directory from `publicDir`, say): watched, it rebuilds itself (`unbuiltPaths`). The check plugin's
+        // buildStart keeps such a source, and such a catalog input, out of its watch by the same rule.
         if (this.environment.mode === "build" && this.meta.watchMode) {
-          const paths = watchedPaths(file);
           const outputs = outputDirectories(this.environment.getTopLevelConfig());
 
-          if (!paths.some((path) => outputs.some((output) => isWithin(output, path)))) {
-            for (const path of paths) {
-              this.addWatchFile(path);
-            }
+          for (const path of [
+            ...unbuiltPaths(file, outputs),
+            ...linkDirectory(file, this.environment.config.root, outputs),
+          ]) {
+            this.addWatchFile(path);
           }
         }
 
@@ -492,6 +499,65 @@ type CacheKeyGenerator = (context: { readonly id: string }) => false | undefined
 type VitestCacheKeys = {
   readonly defineCacheKeyGenerator?: (generator: CacheKeyGenerator) => void;
 };
+
+// The paths a build watch registers for `path` (`watchedPaths`), each apart, less those a build rewrites (`isBuilt`):
+// watched, a path in an output directory rebuilds itself, a bundle the config's `include` matches or a catalog each run
+// copies there from `publicDir`. Each on its own: a configured `dist/messages/nb.po` that links to `messages/nb.po`
+// outside the outputs is watched at its target, which a save to it changes, and a link outside them into an output at
+// neither (a watch of a link observes its target).
+function unbuiltPaths(path: string, outputs: ReadonlyArray<string>): ReadonlyArray<string> {
+  return watchedPaths(path).filter((each) => !isBuilt(each, outputs));
+}
+
+// Whether a build rewrites `path`: it lies in an output directory as written, or through the links of its directory
+// (`dist -> out`, whose canonical `out` the exclusion in `configResolved` matches, and no watcher reports a path as
+// `out/…` that was registered as `dist/…`: the poll watcher reports a path as registered), or the file it names (its
+// real path, through its own last link) does. A path that does not resolve (a drive that is not there) as written.
+function isBuilt(path: string, outputs: ReadonlyArray<string>): boolean {
+  let located: ReadonlyArray<string>;
+  try {
+    located = [path, join(canonical(dirname(path)), basename(path)), canonical(path)];
+  } catch {
+    located = [path];
+  }
+
+  return located.some((each) => outputs.some((output) => isWithin(output, each)));
+}
+
+// The directory holding `path` when `path` is itself a link, at its path as named and its real path, for a build watch
+// to see the link replaced (#188). Rolldown 1.2.19 adds every registered path recursively and tracking its path
+// (crates/rolldown_fs_watcher/src/notify/mod.rs:81-90) and rebuilds on a change at or below one, spelled as registered
+// (crates/rolldown_fs_watcher/src/watcher.rs:74-76). The native watcher on macOS registers a path at its real path
+// (rolldown-notify 11.0.0, src/fsevent.rs:495-513) and handles an event only at or below one (:764-775), so a link's
+// watch is its target's, and a rename over the link, an event at the link's own path, is dropped; FSEvents reports a
+// path at its real path, so the directory at both of its paths. Linux's inotify watches the directory of every
+// registered path already (src/inotify.rs:634-638), and polling stats the link's own path. Never a directory that is,
+// holds or lies in an output directory, which every build rewrites, nor one that is or holds the root, whose watch
+// would cover the whole project, its generated files included (catalogs configured as `{locale}.po` at the root): there
+// a rename over the link is seen only where the platform's watcher reports the link's own path. A file-only
+// `build.watch.include` drops the directory too (crates/rolldown_watcher/src/watch_task.rs:243-249).
+function linkDirectory(path: string, root: string, outputs: ReadonlyArray<string>): ReadonlyArray<string> {
+  if (!isLink(path) || isBuilt(path, outputs)) {
+    return [];
+  }
+
+  const directory = watchedPaths(dirname(path));
+  const roots = watchedPaths(root);
+  const covers = (each: string) =>
+    roots.some((top) => isWithin(each, top)) ||
+    outputs.some((output) => isWithin(each, output) || isWithin(output, each));
+
+  return directory.some((each) => covers(each)) ? [] : directory;
+}
+
+// Whether `path` is a symbolic link itself; not when it cannot be read.
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  } catch {
+    return false;
+  }
+}
 
 // Whether `a` and `b` are one file, by the kernel's answer (`identityPathSync`); not when either does not resolve.
 function isSameFile(a: string, b: string): boolean {
