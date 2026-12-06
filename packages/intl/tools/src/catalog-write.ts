@@ -32,8 +32,8 @@ export type CatalogWriteOps = {
   readonly open: (path: string, mode: number) => number;
   /** Sets an open file's mode, as `fchmodSync`. */
   readonly chmod: (fd: number, mode: number) => void;
-  /** Writes all of the text to an open file, as `writeFileSync` on a descriptor. */
-  readonly write: (fd: number, text: string) => void;
+  /** Writes all of the bytes to an open file, as `writeFileSync` on a descriptor. */
+  readonly write: (fd: number, bytes: Uint8Array) => void;
   /** Flushes an open file to its device, as `fsyncSync`. */
   readonly fsync: (fd: number) => void;
   /** Closes an open file, as `closeSync`. */
@@ -57,8 +57,8 @@ export const NODE_CATALOG_WRITE_OPS: CatalogWriteOps = {
   chmod: (fd, mode) => {
     fchmodSync(fd, mode);
   },
-  write: (fd, text) => {
-    writeFileSync(fd, text);
+  write: (fd, bytes) => {
+    writeFileSync(fd, bytes);
   },
   fsync: (fd) => {
     fsyncSync(fd);
@@ -96,7 +96,11 @@ export function isCatalogTemp(path: string): boolean {
  * it had become another configured catalog's file.
  */
 export type CatalogFileWrite =
-  | { readonly _tag: "Written" }
+  | {
+      readonly _tag: "Written";
+      /** The bytes renamed onto the target: exactly those the write was handed and staged. */
+      readonly bytes: Uint8Array;
+    }
   | { readonly _tag: "Changed" }
   | {
       readonly _tag: "Shared";
@@ -122,7 +126,7 @@ export type FinalCheck =
     };
 
 /**
- * Write a catalog's whole text, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
+ * Write a catalog's whole bytes, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
  * the target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), so the
  * target's directory must be writable. For an existing target it is created 0600, so no other user can open it while
  * it holds the bytes, then given the target's mode once they are written (its set-ID bits too, which a write clears);
@@ -150,18 +154,18 @@ export type FinalCheck =
  *
  * @param ops - The operations; Node's unless a test fails one.
  * @param path - The catalog's path, as configured.
- * @param text - The catalog's whole text.
+ * @param bytes - The catalog's whole bytes, staged as they are and reported by `Written`.
  * @param check - What is checked right before the rename: the other catalogs' paths, looked up first; under `IfHolds`,
  *   that the path still lands on the staged target; that no other catalog's path lands on the target; and under
  *   `IfHolds` that the target still holds what the write may replace.
- * @returns `Written`; `Changed` when the final check found the path retargeted or the target changed; or `Shared`
+ * @returns `Written`, with the bytes renamed in; `Changed` when the final check found the path retargeted or the target changed; or `Shared`
  *   when another catalog's path lands on the target the path still lands on.
  * @throws What the failed operation threw, as Node's synchronous call throws it: the write is a `ProjectIoFailed`.
  */
 export function writeCatalogFile(
   ops: CatalogWriteOps,
   path: string,
-  text: string,
+  bytes: Uint8Array,
   check: FinalCheck
 ): CatalogFileWrite {
   const resolved = ops.target(path);
@@ -188,7 +192,7 @@ export function writeCatalogFile(
   const fd = ops.open(temp, existing === undefined ? 0o666 : 0o600);
   let open = true;
   try {
-    ops.write(fd, text);
+    ops.write(fd, bytes);
 
     if (existing !== undefined) {
       ops.chmod(fd, existing.mode & 0o7777);
@@ -230,7 +234,7 @@ export function writeCatalogFile(
     throw error;
   }
 
-  return { _tag: "Written" };
+  return { _tag: "Written", bytes };
 }
 
 // Whether the path, resolved again as the write first resolved it, still lands on the target its bytes were staged for.

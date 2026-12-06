@@ -113,7 +113,7 @@ describe("apply's guarded write", () => {
     };
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
 
     expect(await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files })).toStrictEqual({
@@ -167,7 +167,7 @@ describe("apply's guarded write", () => {
     ).pipe(Layer.provideMerge(NodePlatform));
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
 
     expect({
@@ -245,7 +245,7 @@ describe("apply's guarded write", () => {
     };
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
 
     expect(await apply(project, patchText("nb", { [HELLO]: "Hei {name}" }), { files })).toStrictEqual({
@@ -276,11 +276,11 @@ describe("apply's guarded write", () => {
     const nb = project.path("messages/nb.po");
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => {
+      write: (path, bytes, check) => {
         renameSync(nb, project.path("messages/old-nb.po"));
         symlinkSync("ja.po", nb);
 
-        return NODE_CATALOG_FILES.write(path, text, check);
+        return NODE_CATALOG_FILES.write(path, bytes, check);
       },
     };
 
@@ -325,7 +325,7 @@ describe("apply's guarded write", () => {
     };
     const files: CatalogFileSystem = {
       ...NODE_CATALOG_FILES,
-      write: (path, text, check) => writeCatalogFile(ops, path, text, check),
+      write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
     const run = await cli(project, ["apply", "--json"], {
       stdin: [utf8(patchText("nb", { [HELLO]: "Hei {name}", [ORDER]: "Ordre" }))],
