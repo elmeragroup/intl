@@ -262,8 +262,8 @@ describe("extract leaves a catalog created after it read none", () => {
       expect({ exit, output, nb: project.read("messages/nb.po") }).toEqual({
         exit: Exit.succeed("problems"),
         output:
-          "messages/nb.po: CatalogChanged: nb's catalog messages/nb.po no longer names the absent file extract read (a file is there now, or its link leads elsewhere), so extract did not write it\n" +
-          "  fix: run `elmera-intl extract` again, which reads what is there now; when the path is a link, check where it leads\n" +
+          "messages/nb.po: CatalogChanged: nb's catalog messages/nb.po was absent when extract read it, and its write found the path changed since, so extract did not write it\n" +
+          "  fix: when the path is a link, check where it leads and correct it if it reaches a file that is not nb's catalog; then run `elmera-intl extract` again, which reads what is there now\n" +
           "1 messages; wrote 0 file(s)\n",
         nb: created,
       });

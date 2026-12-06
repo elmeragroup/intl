@@ -197,19 +197,19 @@ export function catalogShared(at: CatalogAt, other: CatalogAt): Problem {
 }
 
 /**
- * The problem that the path of a catalog one-shot `extract` read as absent no longer names that absent file by its
- * write (#187): a file is there now (a second writer created it, or a directory an earlier write made completed a
- * link), or its link leads elsewhere. `extract` planned that catalog from nothing, so writing it could replace a
- * translation the plan never read; the write is refused, and the run stops there.
+ * The problem that one-shot `extract` read a catalog as absent and its write found the path changed since (#187): the
+ * write's checks returned `Changed`. `extract` planned that catalog from nothing, so writing it could replace a
+ * translation the plan never read; the write is refused, and the run stops there. The message states only what was
+ * observed; what can cause it is on the problem's page (`docs/problems/CatalogChanged.md`).
  *
  * @param at - The locale written, and its catalog as problems show it.
- * @returns A `CatalogChanged` problem naming the rerun.
+ * @returns A `CatalogChanged` problem naming the link to check, then the rerun.
  */
-export function catalogNoLongerAbsent(at: CatalogAt): Problem {
+export function catalogChangedSinceAbsent(at: CatalogAt): Problem {
   return {
     code: "CatalogChanged",
-    message: `${at.locale}'s catalog ${at.shown} no longer names the absent file extract read (a file is there now, or its link leads elsewhere), so extract did not write it`,
-    fix: `${RUN_EXTRACT} again, which reads what is there now; when the path is a link, check where it leads`,
+    message: `${at.locale}'s catalog ${at.shown} was absent when extract read it, and its write found the path changed since, so extract did not write it`,
+    fix: `when the path is a link, check where it leads and correct it if it reaches a file that is not ${at.locale}'s catalog; then ${RUN_EXTRACT} again, which reads what is there now`,
     file: at.shown,
     locale: at.locale,
   };

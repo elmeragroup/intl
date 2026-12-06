@@ -575,8 +575,8 @@ describe("locales whose catalogs are one file", () => {
         }).toEqual({
           exit: Exit.succeed("problems"),
           output:
-            "messages/sv/catalog.po: CatalogChanged: sv's catalog messages/sv/catalog.po no longer names the absent file extract read (a file is there now, or its link leads elsewhere), so extract did not write it\n" +
-            "  fix: run `elmera-intl extract` again, which reads what is there now; when the path is a link, check where it leads\n" +
+            "messages/sv/catalog.po: CatalogChanged: sv's catalog messages/sv/catalog.po was absent when extract read it, and its write found the path changed since, so extract did not write it\n" +
+            "  fix: when the path is a link, check where it leads and correct it if it reaches a file that is not sv's catalog; then run `elmera-intl extract` again, which reads what is there now\n" +
             "0 messages; wrote 1 file(s)\n",
           da: true,
           stored,

@@ -1,9 +1,9 @@
 // A Catalog sync: what it read, what it may write over, what it wrote, what it left behind, and whether a catalog still
 // reads as that. Two entry points, one per caller, over one plan: `extractCatalogs` (`elmera-intl extract`), the
-// developer's own command, writes over whatever a catalog that existed at its read holds, and refuses one its write's
-// checks find no longer absent; `syncCatalogs` (each sync of a watch) never writes over a translator's save, and never
-// takes its own write for a save. What each decides from what it read is pure, in `catalog-plan.ts`; its file-system
-// edges are `catalog-files.ts`'s.
+// developer's own command, writes over whatever a catalog that existed at its read holds, and refuses one it read as
+// absent whose path its write finds changed since; `syncCatalogs` (each sync of a watch) never writes over a
+// translator's save, and never takes its own write for a save. What each decides from what it read is pure, in
+// `catalog-plan.ts`; its file-system edges are `catalog-files.ts`'s.
 import * as Effect from "effect/Effect";
 import { relative } from "node:path";
 
@@ -16,7 +16,7 @@ import {
   sharedCatalogProblems,
 } from "./catalog-files";
 import type { CatalogPlan, CatalogRead, PlannedCatalog } from "./catalog-plan";
-import { catalogNoLongerAbsent, catalogShared, mergeCatalogs } from "./catalog-plan";
+import { catalogChangedSinceAbsent, catalogShared, mergeCatalogs } from "./catalog-plan";
 import type { UnusedEntries } from "./po";
 import type { Problem } from "./problem";
 import { scanProject } from "./project";
@@ -66,9 +66,9 @@ export type CatalogSyncResult =
  * whatever a catalog that existed at its read holds, keeps no record. Existing translations, flags and the files are
  * kept when unchanged. Writes nothing when any source or catalog fails, or two locales' catalogs are one file; a write
  * that finds its catalog has become another locale's file (through a directory an earlier write made, `CatalogShared`),
- * or finds a catalog it read as absent no longer is (a second writer, a link a directory an earlier write made now
- * completes, or a retargeted link, `CatalogChanged`, #187), stops there, the earlier writes standing. The write's
- * checks see what lands before its last one, made right before the rename (`writeCatalogFile`).
+ * or finds the path of a catalog it read as absent changed since (`CatalogChanged`, #187), stops there, the earlier
+ * writes standing. The write sees a retargeted link up to its last lookup of where the path leads, and a file at the
+ * path up to its last check, right before the rename (`writeCatalogFile`).
  *
  * @param config - The project config.
  * @returns The problems (if any), the message count and the files written; fails with `ProjectIoFailed` on I/O the
@@ -82,9 +82,9 @@ export const extractCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.extractCat
 
   // Each output in turn, skipping one whose text is unchanged (its mtime stays). An existing catalog is written over
   // whatever it holds: a directory made since cannot change the file an existing path names, so only a save since is
-  // lost, which `extract` documents. A catalog read as absent is written only while its write's checks find it still
-  // absent: a file there now (a second writer, or a link a directory an earlier write made now completes, #187) holds
-  // what the plan never read, and its text was merged from nothing.
+  // lost, which `extract` documents. A catalog read as absent is written only while its write's checks find nothing
+  // changed at its path: its text was merged from nothing, so whatever the path reaches now (a file a second writer
+  // created, or one a directory an earlier write made lets its link reach, #187) holds what the plan never read.
   const files = yield* CatalogFiles;
   const written: Array<string> = [];
   for (const output of outputs) {
@@ -106,7 +106,7 @@ export const extractCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.extractCat
     if (outcome._tag === "Changed") {
       return {
         problems: [
-          catalogNoLongerAbsent({ locale: output.locale, shown: relative(config.root, output.path) }),
+          catalogChangedSinceAbsent({ locale: output.locale, shown: relative(config.root, output.path) }),
         ],
         messages,
         written,
