@@ -550,9 +550,10 @@ describe("locales whose catalogs are one file", () => {
   // Unit under test: one-shot `extract` with `sv/catalog.po -> ../da/../stored/catalog.po` and `messages/da/` absent
   // (#187): sv's catalog reads as absent, and once da's write creates `messages/da/`, sv's link reaches
   // `stored/catalog.po`, a translation the plan never read. Oracle: the contract by hand (`extractCatalogs`: a catalog
-  // read as absent is written only while it still is): da is written; sv's write finds a file where the plan read none,
-  // so it is refused with one `CatalogChanged` (its printed form, problem.ts) and the translation keeps its bytes (the
-  // code before replaced it with an empty sv catalog and exited clean).
+  // read as absent is written only while it still is, and a refused write stops the run): da is written; sv's write
+  // finds a file where the plan read none, so it is refused with one `CatalogChanged` (its printed form, problem.ts),
+  // the translation keeps its bytes (the code before replaced it with an empty sv catalog and exited clean), and fi,
+  // after sv, is never written, so `messages/fi/` is never made.
   it.effect(
     "writes da, then refuses sv's write once da's directory made its link reach a file",
     ({ project }) =>
@@ -562,7 +563,7 @@ describe("locales whose catalogs are one file", () => {
         project.write("messages/stored/catalog.po", stored);
         mkdirSync(project.path("messages/sv"));
         symlinkSync("../da/../stored/catalog.po", project.path("messages/sv/catalog.po"));
-        configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv"] });
+        configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv", "fi"] });
         const { exit, output } = yield* run(project, "extract");
 
         expect({
@@ -570,14 +571,16 @@ describe("locales whose catalogs are one file", () => {
           output,
           da: names(project.read("messages/da/catalog.po"), "da"),
           stored: project.read("messages/stored/catalog.po"),
+          fi: existsSync(project.path("messages/fi")),
         }).toEqual({
           exit: Exit.succeed("problems"),
           output:
-            "messages/sv/catalog.po: CatalogChanged: sv's catalog messages/sv/catalog.po appeared after extract read it as absent, so extract did not write over it\n" +
-            "  fix: run `elmera-intl extract` again, which reads what is there now\n" +
+            "messages/sv/catalog.po: CatalogChanged: sv's catalog messages/sv/catalog.po no longer names the absent file extract read (a file is there now, or its link leads elsewhere), so extract did not write it\n" +
+            "  fix: run `elmera-intl extract` again, which reads what is there now; when the path is a link, check where it leads\n" +
             "0 messages; wrote 1 file(s)\n",
           da: true,
           stored,
+          fi: false,
         });
       })
   );

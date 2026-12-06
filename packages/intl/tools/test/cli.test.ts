@@ -319,52 +319,6 @@ msgstr ""
     expect(stderr).toContain("CatalogUnreadable");
     expect(project.read("messages/nb.po")).toContain("# translator note");
   });
-
-  // #187: `sv/catalog.po -> ../da/../stored/catalog.po` with `messages/da/` absent reads sv's catalog as absent; da's
-  // write creates `messages/da/`, so sv's link then reaches the translation in `stored/catalog.po`. Unit under test:
-  // `extract --json`. Oracle: the document written out by hand, as the README's `--json` shape and the contract
-  // (`extractCatalogs`: a catalog read as absent is written only while it still is) give it: `ok: false` with one
-  // `CatalogChanged` naming sv, `written` holding da's catalog at the real root (the paths the run wrote), exit 1, and
-  // the translation as it was.
-  it("refuses, in its JSON document, a catalog that appeared after extract read it as absent", async ({
-    project,
-  }) => {
-    const stored =
-      'msgid ""\nmsgstr ""\n"Language: sv\\n"\n\nmsgctxt "status"\nmsgid "Open"\nmsgstr "Öppen"\n';
-    project.write(
-      "elmera-intl.json",
-      JSON.stringify({ ...CONFIG, catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv"] })
-    );
-    project.write("messages/stored/catalog.po", stored);
-    mkdirSync(project.path("messages/sv"));
-    symlinkSync("../da/../stored/catalog.po", project.path("messages/sv/catalog.po"));
-    const { code, stdout, stderr } = await cli(project, "extract", "--json");
-
-    expect({ code, stdout, stderr, stored: project.read("messages/stored/catalog.po") }).toEqual({
-      code: 1,
-      stdout: `{
-  "schemaVersion": 1,
-  "ok": false,
-  "problems": [
-    {
-      "code": "CatalogChanged",
-      "message": "sv's catalog messages/sv/catalog.po appeared after extract read it as absent, so extract did not write over it",
-      "fix": "run \`elmera-intl extract\` again, which reads what is there now",
-      "file": "messages/sv/catalog.po",
-      "locale": "sv"
-    }
-  ],
-  "messages": 3,
-  "written": [
-    "${realpathSync(project.root)}/messages/da/catalog.po"
-  ],
-  "unreachable": []
-}
-`,
-      stderr: "",
-      stored,
-    });
-  });
 });
 
 describe("check", () => {

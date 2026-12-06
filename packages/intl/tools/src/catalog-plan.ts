@@ -197,18 +197,19 @@ export function catalogShared(at: CatalogAt, other: CatalogAt): Problem {
 }
 
 /**
- * The problem that a catalog one-shot `extract` read as absent exists by its write (#187): a second writer created it,
- * or a directory an earlier write made completed a link to a file. `extract` planned that catalog from nothing, so
- * writing it would replace a translation the plan never read; the write is refused, and the run stops there.
+ * The problem that the path of a catalog one-shot `extract` read as absent no longer names that absent file by its
+ * write (#187): a file is there now (a second writer created it, or a directory an earlier write made completed a
+ * link), or its link leads elsewhere. `extract` planned that catalog from nothing, so writing it could replace a
+ * translation the plan never read; the write is refused, and the run stops there.
  *
  * @param at - The locale written, and its catalog as problems show it.
  * @returns A `CatalogChanged` problem naming the rerun.
  */
-export function catalogAppeared(at: CatalogAt): Problem {
+export function catalogNoLongerAbsent(at: CatalogAt): Problem {
   return {
     code: "CatalogChanged",
-    message: `${at.locale}'s catalog ${at.shown} appeared after extract read it as absent, so extract did not write over it`,
-    fix: `${RUN_EXTRACT} again, which reads what is there now`,
+    message: `${at.locale}'s catalog ${at.shown} no longer names the absent file extract read (a file is there now, or its link leads elsewhere), so extract did not write it`,
+    fix: `${RUN_EXTRACT} again, which reads what is there now; when the path is a link, check where it leads`,
     file: at.shown,
     locale: at.locale,
   };
