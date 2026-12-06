@@ -106,8 +106,8 @@ export function kindConflicts(
 
 /**
  * Whether a translation may use an argument as `used`, given the source's uses. Plain `{x}` and select take text
- * only, as the typed values do: a number or date shown plainly fails at runtime, and text formatted as a number
- * renders NaN.
+ * only, as the typed values do: a number or date shown plainly fails at runtime, and so does text that is no number
+ * formatted as a number.
  *
  * @param source - Every way the source uses the argument.
  * @param used - One way the translation uses it.

@@ -854,19 +854,13 @@ describe("reports with no onError", () => {
   it("throws a value that is not an Error as itself, and reports it as an Error", () => {
     const consoleError = spyConsoleError(() => undefined);
     const sentinel = "the date's value could not be read";
-    // A Date whose value cannot be read: formatting it throws what it was given.
-    class ThrowingDate extends Date {
-      readonly #thrown: unknown;
-
-      constructor(thrown: string) {
-        super(0);
-        this.#thrown = thrown;
-      }
-
-      override valueOf(): number {
-        throw this.#thrown;
-      }
-    }
+    // Values whose date cannot be read: formatting reads it, and throws what its getter throws.
+    const values = {
+      get when(): Date {
+        // oxlint-disable-next-line typescript/only-throw-error -- a value that is not an Error is the input under test
+        throw sentinel;
+      },
+    };
     const intl = createIntl({
       locale: "en",
       catalog: english("On {when, date} with a thrown string"),
@@ -875,7 +869,7 @@ describe("reports with no onError", () => {
     let thrown: unknown;
 
     try {
-      intl.t("On {when, date} with a thrown string", { when: new ThrowingDate(sentinel) });
+      intl.t("On {when, date} with a thrown string", values);
     } catch (error) {
       thrown = error;
     }
@@ -894,12 +888,12 @@ describe("reports with no onError", () => {
         throw new Error("the message getter threw");
       },
     });
-    // A Date whose value cannot be read: formatting it throws `unreadable`, as a hostile value would.
-    class UnreadableDate extends Date {
-      override valueOf(): number {
+    // Values whose date cannot be read: formatting reads it, and throws `unreadable`, as a hostile value would.
+    const values = {
+      get when(): Date {
         throw unreadable;
-      }
-    }
+      },
+    };
     const intl = createIntl({
       locale: "en",
       catalog: english("On {when, date} with an unreadable error"),
@@ -908,7 +902,7 @@ describe("reports with no onError", () => {
     let thrown: unknown;
 
     try {
-      intl.t("On {when, date} with an unreadable error", { when: new UnreadableDate() });
+      intl.t("On {when, date} with an unreadable error", values);
     } catch (error) {
       thrown = error;
     }

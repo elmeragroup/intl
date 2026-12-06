@@ -23,7 +23,7 @@ function compileOne(locale: string, message: string, formats?: Formats): Catalog
 function oracleFormat(
   message: string,
   locale: string,
-  values: Readonly<Record<string, MessageValue | null>>,
+  values: Readonly<Record<string, MessageValue>>,
   timeZone: string,
   formats?: Formats
 ): string {
@@ -322,10 +322,12 @@ describe("evaluator differential parity against IntlMessageFormat", () => {
   });
 });
 
-// Unit under test: the evaluator on what an untyped JavaScript caller passes (a present `null`, a bigint date) and on
-// plural operands past the dense memo. Oracle: `IntlMessageFormat` on the same message, locale and values.
+// Unit under test: the evaluator on what an untyped JavaScript caller passes (a boxed decimal string, a tag's value,
+// values off an object's own properties) and on plural operands past the dense memo. Oracle: `IntlMessageFormat` on the
+// same message, locale and values. A value of another kind in a number or date slot reports where IntlMessageFormat
+// coerces it, so those cases assert the stated contract in test/argument-kind.test.tsx.
 describe("evaluator parity on untyped values and memoized plural operands", () => {
-  // A boxed decimal string reaches Intl as given, whose ToIntlMathematicalValue keeps every digit.
+  // A boxed decimal string passes on as the text it holds, whose digits Intl's ToIntlMathematicalValue all keeps.
   it("keeps a boxed decimal string exact in {n, number}, as IntlMessageFormat does", () => {
     const descriptor: Descriptor = msg("{n, number}");
     const intl = createIntl({ locale: "en", catalog: compileOne("en", descriptor.message), timeZone: "UTC" });
@@ -336,62 +338,6 @@ describe("evaluator parity on untyped values and memoized plural operands", () =
     // @ts-expect-error a String object is no message value; an untyped JavaScript caller passes it anyway
     expect(intl.t.from(descriptor, { n: boxed })).toBe(oracle);
     expect(oracle).toBe("9,007,199,254,740,993");
-  });
-
-  it("lets Intl coerce a present null and reject a bigint date, as IntlMessageFormat does", () => {
-    const cases: ReadonlyArray<Descriptor> = [
-      msg("{n, number}"),
-      msg("{n, number, integer}"),
-      msg("{n, plural, =0 {none} one {# item} other {# items}}"),
-    ];
-
-    for (const descriptor of cases) {
-      const intl = createIntl({
-        locale: "en",
-        catalog: compileOne("en", descriptor.message),
-        timeZone: "UTC",
-      });
-      // @ts-expect-error null is no message value; an untyped JavaScript caller passes it anyway
-      expect(intl.t.from(descriptor, { n: null })).toBe(
-        oracleFormat(descriptor.message, "en", { n: null }, "UTC")
-      );
-    }
-
-    // Widened: its values are any message values, so a bigint type-checks where `{d, date}` needs a date.
-    const date: Descriptor = msg("{d, date, short}");
-    const intl = createIntl({
-      locale: "en",
-      catalog: compileOne("en", date.message),
-      timeZone: "UTC",
-      onError: () => undefined,
-    });
-    expect(() => oracleFormat(date.message, "en", { d: 0n }, "UTC")).toThrow(TypeError);
-    expect(() => intl.t.from(date, { d: 0n })).toThrow(TypeError);
-  });
-
-  // A boxed bigint unboxes to a bigint, which `*` and `-` refuse to mix with a number, where a `Number` conversion would
-  // round away its last digit.
-  it("rejects a boxed bigint under ::scale and as a plural operand, as IntlMessageFormat does", () => {
-    const cases: ReadonlyArray<Descriptor> = [
-      msg("{n, number, ::scale/2}"),
-      msg("{n, plural, one {# item} other {# items}}"),
-    ];
-    // oxlint-disable-next-line unicorn/new-for-builtins -- the boxed bigint is the untyped input under test
-    const boxed: unknown = Object(9_007_199_254_740_993n);
-
-    for (const descriptor of cases) {
-      const intl = createIntl({
-        locale: "en",
-        catalog: compileOne("en", descriptor.message),
-        timeZone: "UTC",
-        onError: () => undefined,
-      });
-
-      // @ts-expect-error a BigInt object is no message value; an untyped JavaScript caller passes it anyway
-      expect(() => oracleFormat(descriptor.message, "en", { n: boxed }, "UTC")).toThrow(TypeError);
-      // @ts-expect-error as above
-      expect(() => intl.t.from(descriptor, { n: boxed })).toThrow(TypeError);
-    }
   });
 
   // `t` renders no tag. A tag's value that is supplied but no function is the wrong type, one that is absent is missing.
