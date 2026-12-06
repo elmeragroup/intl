@@ -152,7 +152,7 @@ it("refuses ?source on any PO when en is configured, naming en's catalog, and co
     compileCatalogImport({
       config: project.path("elmera-intl.json"),
       file: project.path(file),
-      readPo: () => PO,
+      readPo: () => Buffer.from(PO),
       source,
     });
 
@@ -205,7 +205,7 @@ it.for([
   const { outcome } = compileCatalogImport({
     config: join(real, "elmera-intl.json"),
     file: join(real, "nb.po"),
-    readPo: () => PO,
+    readPo: () => Buffer.from(PO),
     source: true,
   });
 
