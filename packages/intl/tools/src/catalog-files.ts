@@ -234,7 +234,7 @@ export function readRegularFile(path: string): Uint8Array | undefined {
 
 /** How a catalog write treats the text it replaces. */
 export type WriteGuard =
-  /** Write over whatever the catalog holds (`extract`). */
+  /** Write over whatever the catalog holds (`extract`, on a catalog that existed at its read). */
   | { readonly _tag: "Overwrite" }
   /**
    * Write only while the catalog holds exactly `bytes` (undefined: absent), what the caller read it as, so a save since

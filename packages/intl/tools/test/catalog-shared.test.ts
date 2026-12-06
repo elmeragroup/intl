@@ -547,6 +547,41 @@ describe("locales whose catalogs are one file", () => {
       })
   );
 
+  // Unit under test: one-shot `extract` with `sv/catalog.po -> ../da/../stored/catalog.po` and `messages/da/` absent
+  // (#187): sv's catalog reads as absent, and once da's write creates `messages/da/`, sv's link reaches
+  // `stored/catalog.po`, a translation the plan never read. Oracle: the contract by hand (`extractCatalogs`: a catalog
+  // read as absent is written only while it still is): da is written; sv's write finds a file where the plan read none,
+  // so it is refused with one `CatalogChanged` (its printed form, problem.ts) and the translation keeps its bytes (the
+  // code before replaced it with an empty sv catalog and exited clean).
+  it.effect(
+    "writes da, then refuses sv's write once da's directory made its link reach a file",
+    ({ project }) =>
+      Effect.gen(function* () {
+        const stored = `${HAND_WRITTEN_SV}\nmsgid "Hello"\nmsgstr "Hej"\n`;
+        project.write("src/page.tsx", `export const page = "no message";\n`);
+        project.write("messages/stored/catalog.po", stored);
+        mkdirSync(project.path("messages/sv"));
+        symlinkSync("../da/../stored/catalog.po", project.path("messages/sv/catalog.po"));
+        configure(project, { catalogs: "messages/{locale}/catalog.po", locales: ["da", "sv"] });
+        const { exit, output } = yield* run(project, "extract");
+
+        expect({
+          exit,
+          output,
+          da: names(project.read("messages/da/catalog.po"), "da"),
+          stored: project.read("messages/stored/catalog.po"),
+        }).toEqual({
+          exit: Exit.succeed("problems"),
+          output:
+            "messages/sv/catalog.po: CatalogChanged: sv's catalog messages/sv/catalog.po appeared after extract read it as absent, so extract did not write over it\n" +
+            "  fix: run `elmera-intl extract` again, which reads what is there now\n" +
+            "0 messages; wrote 1 file(s)\n",
+          da: true,
+          stored,
+        });
+      })
+  );
+
   // `nb/catalog.po -> ../da/../sv/catalog.po`, with `messages/da/` and `messages/sv/` absent: nb names no file at the
   // read, and once da's write creates `messages/da/` it names where sv's catalog goes. da is written; sv's write finds
   // its file is nb's before it makes a directory, so `messages/sv/` is never created.

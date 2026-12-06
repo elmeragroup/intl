@@ -170,11 +170,11 @@ describe("check compiles a configured en from en.po", () => {
   );
 });
 
-// A one-shot `extract` is the developer's own command: it writes the catalog it planned over whatever the PO holds by
-// then, a msgstr saved since its read included, where a watch's sync yields to such a save. Unit under test:
+// A one-shot `extract` is the developer's own command: it writes the catalog it planned over whatever an existing PO
+// holds by then, a msgstr saved since its read included, where a watch's sync yields to such a save. Unit under test:
 // `oneShot("extract")`, the in-process run the hosts share, on the project's services on Node with a hook after its
-// read of nb. Oracle: the contract by hand (`extractCatalogs`: writes over whatever a catalog holds): the save is
-// gone, and the message added since the last extract is written.
+// read of nb. Oracle: the contract by hand (`extractCatalogs`: writes over whatever a catalog that existed at its read
+// holds): the save is gone, and the message added since the last extract is written.
 describe("extract writes over a catalog saved while it runs", () => {
   it.effect("writes its planned catalog over a msgstr saved after its read", ({ project }) =>
     Effect.gen(function* () {
@@ -236,6 +236,36 @@ describe("extract writes over a catalog saved while it runs", () => {
         exit: Exit.succeed("ok"),
         output: "1 messages; wrote 1 file(s)\n",
         nb: planned,
+      });
+    })
+  );
+});
+
+// A catalog `extract` read as absent is planned from nothing, so a file a second writer created there since holds what
+// the plan never read (#187). Unit under test: `oneShot("extract")` on the project's services on Node, on a project
+// never extracted, with a hook after its read of nb that creates nb's catalog. Oracle: the contract by hand
+// (`extractCatalogs`: a catalog read as absent is written only while it still is): nb's write is refused with one
+// `CatalogChanged` (its printed form, problem.ts), exit 1, nothing written, and the catalog is as the other writer
+// wrote it.
+describe("extract leaves a catalog created after it read none", () => {
+  it.effect("refuses nb's write, keeping the catalog another writer created", ({ project }) =>
+    Effect.gen(function* () {
+      const created = `msgid ""\nmsgstr ""\n"Language: nb\\n"\n\nmsgid "Hello"\nmsgstr "Hei"\n`;
+      const { exit, output } = yield* run(
+        project,
+        "extract",
+        afterFirst(project, "read", () => {
+          project.write("messages/nb.po", created);
+        })
+      );
+
+      expect({ exit, output, nb: project.read("messages/nb.po") }).toEqual({
+        exit: Exit.succeed("problems"),
+        output:
+          "messages/nb.po: CatalogChanged: nb's catalog messages/nb.po appeared after extract read it as absent, so extract did not write over it\n" +
+          "  fix: run `elmera-intl extract` again, which reads what is there now\n" +
+          "1 messages; wrote 0 file(s)\n",
+        nb: created,
       });
     })
   );

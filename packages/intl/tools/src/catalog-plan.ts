@@ -197,6 +197,24 @@ export function catalogShared(at: CatalogAt, other: CatalogAt): Problem {
 }
 
 /**
+ * The problem that a catalog one-shot `extract` read as absent exists by its write (#187): a second writer created it,
+ * or a directory an earlier write made completed a link to a file. `extract` planned that catalog from nothing, so
+ * writing it would replace a translation the plan never read; the write is refused, and the run stops there.
+ *
+ * @param at - The locale written, and its catalog as problems show it.
+ * @returns A `CatalogChanged` problem naming the rerun.
+ */
+export function catalogAppeared(at: CatalogAt): Problem {
+  return {
+    code: "CatalogChanged",
+    message: `${at.locale}'s catalog ${at.shown} appeared after extract read it as absent, so extract did not write over it`,
+    fix: `${RUN_EXTRACT} again, which reads what is there now`,
+    file: at.shown,
+    locale: at.locale,
+  };
+}
+
+/**
  * The problem that a catalog is keyed by another serializer: rewriting it would drop every translation whose key
  * changed.
  *

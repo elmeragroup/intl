@@ -113,7 +113,7 @@ export type CatalogFileWrite =
  * link made or retargeted while the bytes were written would otherwise have this locale's bytes show through it.
  */
 export type FinalCheck =
-  /** Only the peers: the write replaces whatever the target holds (`extract`). */
+  /** Only the peers: the write replaces whatever the target holds (`extract`, on a catalog that existed at its read). */
   | { readonly _tag: "Overwrite"; readonly sharedWith: (target: string) => string | undefined }
   /**
    * The peers, then that the path still lands on the file the write staged its bytes beside (a retarget wins over a
