@@ -174,14 +174,25 @@ function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): st
   throw new PlainArgumentNotText(name, kindOf(value));
 }
 
-// A number, plural or selectordinal argument takes a number (`NaN` included: the caller's own), a bigint or text Intl
-// reads as a number: a string or String object, whose own slot `String.prototype.valueOf` reads, that `Number` parses
-// (the same StringNumericLiteral grammar) and that is not blank (which `Number` reads as 0). A date or time argument
-// takes a timestamp or a Date of any realm or subclass, whose own slot `Date.prototype.getTime` reads. Neither read
-// runs the value's `valueOf`, `Symbol.toPrimitive` or `Symbol.toStringTag`, so Intl gets the value read: a number or
-// bigint as given, a Date as the instant it holds, text as the string it holds. An unscaled `{x, number}` hands that
-// string to Intl, every digit kept; a scale and a plural's category and `#` use `Number(text)`, a double. Anything
-// else is reported: Intl would turn a present `null` or a boolean into a number or date nobody gave, and throw its own
+/**
+ * Whether text is a number Intl reads: text `Number` parses (Intl's StringNumericLiteral grammar) that is not blank,
+ * which `Number` reads as 0. One check for `t`'s number, plural and selectordinal slots and the standalone `<Plural>`'s
+ * count, so `<Plural>` inside and outside `<T>` agree on which text is a count.
+ *
+ * @param text - The text a number slot was given.
+ * @returns Whether the slot takes it.
+ */
+export function isNumericText(text: string): boolean {
+  return text.trim() !== "" && !Number.isNaN(Number(text));
+}
+
+// A number, plural or selectordinal argument takes a number (`NaN` included: the caller's own), a bigint or numeric
+// text (`isNumericText`): a string or String object, whose own slot `String.prototype.valueOf` reads. A date or time
+// argument takes a timestamp or a Date of any realm or subclass, whose own slot `Date.prototype.getTime` reads. Neither
+// read runs the value's `valueOf`, `Symbol.toPrimitive` or `Symbol.toStringTag`, so Intl gets the value read: a number
+// or bigint as given, a Date as the instant it holds, text as the string it holds. An unscaled `{x, number}` hands that
+// string to Intl, every digit kept; a scale and a plural's category and `#` use `Number(text)`, a double. Anything else
+// is reported: Intl would turn a present `null` or a boolean into a number or date nobody gave, and throw its own
 // TypeError for a bigint in a date slot.
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "Date"): number;
 function readValueArg<R>(values: RichValues<R>, name: string, expected: "number"): string | number | bigint;
@@ -212,7 +223,7 @@ function readValueArg<R>(
     // Not of the slot's kind: no text was read, reported below.
   }
 
-  if (text !== undefined && text.trim() !== "" && !Number.isNaN(Number(text))) {
+  if (text !== undefined && isNumericText(text)) {
     return text;
   }
 
