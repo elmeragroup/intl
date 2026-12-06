@@ -371,6 +371,27 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
       },
       ok: true,
     },
+    {
+      // But not where Vite neither empties that `dir` nor copies `publicDir` into it: there only Rolldown writes, at
+      // `bundler/messages`, and `messages/` against the root is the catalogs' own directory, whose PO is watched.
+      sources:
+        "the catalog in a directory an output directory names only against the root, where Vite writes nothing",
+      prepare: (project: Project) => {
+        const { watched, unwatched } = withBundles(project, ["bundler/messages"]);
+
+        return { watched: [...watched, canonicalPath(project, PO)], unwatched };
+      },
+      build: (project: Project): BuildEnvironmentOptions => {
+        const options = bundleBuild(() => ({ dir: "messages" }))(project);
+
+        return {
+          ...options,
+          copyPublicDir: false,
+          rolldownOptions: { ...options.rolldownOptions, cwd: project.path("bundler") },
+        };
+      },
+      ok: true,
+    },
   ])("watches $sources", async ({ prepare, build, ok, ...row }, { project }) => {
     const { watched: expected, unwatched } = prepare(project);
     // Each bundle dated to the epoch, so a build that writes it there moves its modification time.

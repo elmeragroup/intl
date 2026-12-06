@@ -328,6 +328,36 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
     }
   );
 
+  // The same new import kind with no resolver of its own: Vite's, asked for it in a run after the rename, still gives
+  // the link's old target (its cache of the path is cleared on a created or deleted file, not a changed one), by then a
+  // PO no configured catalog is, which would fail the import. Oracle, by hand: the link's own path holds "Ny etter
+  // lagring" and is the configured `nb` catalog, so the run the `import()` starts passes and its bundle holds that
+  // text. With the old target kept for a request never proven (the plugin with the request's kind in its proof alone),
+  // that run fails with "shared/nb.po is not a configured catalog", and the test goes red at its outcome.
+  it("rebuilds a linked catalog path imported by import() after a rename over the link", async ({
+    project,
+  }) => {
+    const po = linkCatalog(project);
+    const log = await catalogWatch(project, "../messages/nb.po");
+    await untilEmitted(project, "Hei");
+
+    await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
+    const from = log.changes.length;
+    writeNewer(project, `${PO}.next`, translated(po, "Ny etter lagring"), PO);
+    renameSync(project.path(`${PO}.next`), project.path(PO));
+    await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
+    await untilEmitted(project, "Ny etter lagring");
+
+    await untilReported(
+      project,
+      [log],
+      "src/page.tsx",
+      'export const C = (await import("../messages/nb.po")).default;\n'
+    );
+    expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
+    expect(await emittedCatalog(project)).toContain("Ny etter lagring");
+  });
+
   // A link to a file that is no PO keeps Vite's result: `messages/nb.po -> ../shared/nb.pot` imported `?raw` is the
   // template's text, as in a one-shot build. Oracle, by hand: the text holds the template's `msgid "Hello"`, which no
   // compiled catalog does (it keys messages by hash). With the link's path kept as the id, the catalog loader compiles it

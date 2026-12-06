@@ -12,7 +12,7 @@ import { inProcessRun } from "./command-run";
 import type { HostSessions } from "./host-sessions";
 import { hostSessions } from "./host-sessions";
 import { describeProblem } from "./problem";
-import { catalogPath } from "./project-catalogs";
+import { catalogLocales, catalogPath } from "./project-catalogs";
 import { CONFIG_FILE, loadConfig } from "./project-config";
 import type { ProjectServices } from "./project-services";
 import type { ProjectWatchEnd, ProjectWatcher } from "./project-watcher";
@@ -274,33 +274,50 @@ async function check(
 // the peer range (`^8.2.0`); their shape is kept for widening it back (#96). Only Rolldown takes a `cwd`.
 type OutputBuild = {
   readonly outDir: string;
+  readonly write?: boolean;
+  readonly emptyOutDir?: boolean | null;
+  readonly copyPublicDir?: boolean;
   readonly rolldownOptions?: OutputBundler & { readonly cwd?: string | undefined };
   readonly rollupOptions?: OutputBundler;
 };
 type OutputBundler = { readonly output?: OutputEntry | ReadonlyArray<OutputEntry> | undefined };
 type OutputEntry = { readonly dir?: string | undefined };
 
-// Every environment's output directories where a build writes them, each as configured and canonical
-// (`watchedPaths`): `build.outDir` against the root (Vite resolves it, and passes it as the `dir` of an entry without
-// one), and each bundler output entry's own `dir` both where the bundler writes it, against its working directory
-// (Rolldown's `cwd`, else the process's), and where Vite empties it and copies `publicDir` into it, against the root
-// (vite 8.3.4, `prepareOutDirPlugin` through `getResolvedOutDirs`, dist/node/chunks/node.js:34261 and 16821-16825).
+// Every environment's output directories where a build writes them, each as configured and canonical (`watchedPaths`):
+// `build.outDir` against the root (Vite resolves it, and passes it as the `dir` of an entry without one), and each
+// bundler output entry's own `dir` where the bundler writes it, against its working directory (Rolldown's `cwd`, else
+// the process's), and also against the root where Vite writes there: each run that writes empties it unless
+// `emptyOutDir` is false (unset, unless a directory it prepares lies outside the root) and copies `publicDir` into it
+// unless `copyPublicDir` is false (vite 8.3.4, `prepareOutDirPlugin` through `getResolvedOutDirs` and
+// `resolveEmptyOutDir`, dist/node/chunks/node.js:34246-34283 and 16821-16833). A `publicDir` counts whether or not it
+// exists yet: Vite looks for it on every run, the watch's exclusion is set once. Where Vite writes nothing there, the
+// root's `dir` is no output, and may hold the catalogs (`rolldownOptions.cwd: "bundler"`, `output.dir: "messages"`).
 // Vite refuses `output.file`, so no output is a file. As configured too: an output that is a link (`outDir:
 // "messages/output"`, `messages/output -> ../dist`) is written through it, so a directory that holds the link holds the
 // output (`linkDirectory`), which the canonical path alone does not show.
-function outputDirectories({ environments, root }: ResolvedConfig): Array<string> {
+function outputDirectories({ environments, publicDir, root }: ResolvedConfig): Array<string> {
   return Object.values(environments).flatMap(({ build }) => {
     const options: OutputBuild = build;
     // `rollupOptions` read only when there is no `rolldownOptions` (Vite 8 deprecates its accessor).
     const { output = [] } = options.rolldownOptions ?? options.rollupOptions ?? {};
     const cwd = options.rolldownOptions?.cwd ?? process.cwd();
+    const outDir = resolve(root, options.outDir);
+    const entries = [output].flat();
+    // The directories Vite prepares, against the root: each entry's `dir`, `build.outDir` for an entry without one.
+    const prepared =
+      entries.length === 0
+        ? [outDir]
+        : entries.map(({ dir }) => (dir === undefined ? outDir : resolve(root, dir)));
+    const empties = options.emptyOutDir ?? prepared.every((dir) => dir !== root && isWithin(root, dir));
+    const vitePrepares =
+      options.write !== false && (empties || (options.copyPublicDir !== false && publicDir !== ""));
 
     return [
-      resolve(root, options.outDir),
-      ...[output]
-        .flat()
-        .flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir), resolve(root, dir)])),
-    ].flatMap((dir) => watchedPaths(dir));
+      outDir,
+      ...entries.flatMap(({ dir }) =>
+        dir === undefined ? [] : [resolve(cwd, dir), ...(vitePrepares ? [resolve(root, dir)] : [])]
+      ),
+    ].flatMap((each) => watchedPaths(each));
   });
 }
 
@@ -341,9 +358,13 @@ function catalogInputs(config: string) {
  * @returns The plugin.
  */
 export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
-  // Each build environment's catalog imports through a link, each request (its specifier, query included, its importer,
-  // whether it is an entry and its kind) with Vite's id for it that `resolveId` proved is the path the import names.
-  const proven = new WeakMap<Environment, Map<string, string>>();
+  // Each build environment's catalog imports through a link: each request (its specifier, query included, its importer,
+  // whether it is an entry and its kind) with Vite's id for it that `resolveId` proved is the path the import names,
+  // and each path so named with every file it was proven to be.
+  const proven = new WeakMap<
+    Environment,
+    { readonly requests: Map<string, string>; readonly targets: Map<string, ReadonlySet<string>> }
+  >();
 
   // A PO save's notice to open tabs is never held, whatever the dev watch is doing.
   return {
@@ -371,17 +392,23 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
     // target never sees it, and a run after it still loads the target, no longer the configured catalog (#188). At the
     // link, the rename changes the module's own file, and the load hook watches it there. The path as named only once
     // it is proven Vite's file: a relative specifier against its importer's directory, or an absolute one as it arrives
-    // (an alias, which Vite substitutes before this hook sees it), that is the same file as Vite's result now, or Vite's
-    // result is the very id it was proven to be before for the same request: asked again in the run after a rename over
-    // the link, Vite's resolution still returns the link's old target (observed at vite 8.3.4, rolldown 1.2.19), no
-    // longer the same file. Only the same request: another one (a new query, a new importer, the same specifier
-    // imported by `import()` where it was imported statically) that a resolver sends to that old target, by then
-    // another catalog, was never proven to be the link. Any other result is Vite's own choice, kept: another plugin's
-    // virtual module (`\0`), a file that is no PO (a link to a `.pot` imported `?raw`), another catalog a resolver
-    // picks for the same specifier. And no path a build rewrites (`isBuilt`): once a run copies `publicDir` over a link
-    // in an output directory, the path is no longer the configured catalog. Any other specifier (a bare one, a
-    // `tsconfig` path, a root-relative one Vite resolves against the root) keeps Vite's result, as does every import in
-    // dev, under Vitest (whose PO saves `hotUpdate` handles by the resolved path) and in a one-shot build.
+    // (an alias, which Vite substitutes before this hook sees it), that is the same file as Vite's result now, or
+    // Vite's result is the very id it was proven to be before for the same request: asked again in the run after a
+    // rename over the link, Vite's resolution still returns the link's old target, no longer the same file, for every
+    // spelling of the path (observed at vite 8.3.4, rolldown 1.2.19: its resolver's cache is cleared on a created or
+    // deleted file, not a changed one, crates/rolldown_plugin_vite_resolve/src/vite_resolve_plugin.rs:640-651). Another
+    // request (a new query, a new importer, the same specifier imported by `import()` where it was imported statically)
+    // was never proven to be the link, and a resolver may send it to that old target, by then another catalog (`sv`'s):
+    // kept. Only where the old target is no configured catalog, so that Vite's result could only fail the import, and
+    // the path as named is one (`isStaleTarget`), is it the path as named, as Vite's own resolver answers every request
+    // for it after the rename. So a request never proven that reaches an old target since made another locale's
+    // catalog, by a resolver or by Vite's stale answer alike, compiles as that locale. Any other result is Vite's own
+    // choice, kept: another plugin's virtual module (`\0`), a file that is no PO (a link to a `.pot` imported `?raw`),
+    // another catalog a resolver picks for the same specifier. And no path a build rewrites (`isBuilt`): once a run
+    // copies `publicDir` over a link in an output directory, the path is no longer the configured catalog. Any other
+    // specifier (a bare one, a `tsconfig` path, a root-relative one Vite resolves against the root) keeps Vite's
+    // result, as does every import in dev, under Vitest (whose PO saves `hotUpdate` handles by the resolved path) and
+    // in a one-shot build.
     async resolveId(source, importer, resolveOptions) {
       const [specified = ""] = source.split("?", 1);
 
@@ -413,16 +440,24 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         return resolved;
       }
 
-      const known = proven.get(this.environment) ?? new Map<string, string>();
+      const known = proven.get(this.environment) ?? {
+        requests: new Map<string, string>(),
+        targets: new Map<string, ReadonlySet<string>>(),
+      };
       proven.set(this.environment, known);
 
       const request = JSON.stringify([source, importer, resolveOptions.isEntry, resolveOptions.kind]);
 
-      if (known.get(request) !== resolved.id) {
-        if (!isSameFile(named, file)) {
+      if (known.requests.get(request) !== resolved.id) {
+        if (isSameFile(named, file)) {
+          known.requests.set(request, resolved.id);
+          known.targets.set(named, new Set(known.targets.get(named)).add(file));
+        } else if (
+          known.targets.get(named)?.has(file) !== true ||
+          !isStaleTarget(resolve(this.environment.config.root, options.config ?? CONFIG_FILE), named, file)
+        ) {
           return resolved;
         }
-        known.set(request, resolved.id);
       }
 
       return existsSync(named) ? { ...resolved, id: `${named}${resolved.id.slice(file.length)}` } : resolved;
@@ -628,6 +663,19 @@ function isSameFile(a: string, b: string): boolean {
   } catch {
     return false;
   }
+}
+
+// Whether `target`, a file `named` was proven to be, is Vite's stale answer for `named` (`resolveId`): under the config
+// at `config`, `named` is a configured catalog and `target` is none, so its import could only fail. Not when the config
+// does not load.
+function isStaleTarget(config: string, named: string, target: string): boolean {
+  const loaded = loadConfig(config);
+
+  return (
+    loaded._tag !== "ConfigInvalid" &&
+    catalogLocales(loaded.config, named).length > 0 &&
+    catalogLocales(loaded.config, target).length === 0
+  );
 }
 
 function isCatalog(file: string): boolean {
