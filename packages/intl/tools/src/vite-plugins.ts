@@ -199,7 +199,7 @@ export function intlPlugins(
             catalog &&
             real !== input &&
             real === canonical(input) &&
-            lstatSync(input).isSymbolicLink() &&
+            lstatSync(input, { throwIfNoEntry: false })?.isSymbolicLink() === true &&
             !linkedIntoOutput(atRealDirectory(input), real, outputs)
           ) {
             this.addWatchFile(input);
