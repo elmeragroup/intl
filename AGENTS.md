@@ -45,8 +45,9 @@ behavior.
 - `scripts` contains workspace scripts: the PR title check, the release CLI over the shared
   `@elmeragroup/internal/release` engine (`scripts/release.ts`, `pnpm release check-pr | publish <commit>`,
   run by `.github/workflows/merge.yml` and `publish-release.yml`) with its pack adapter and smoke check
-  (`scripts/release-pack.ts`, `scripts/release-smoke.ts`, tested in `scripts/test`), and the peer floors install
-  (`scripts/peer-floors.ts`, run by `merge.yml`'s `floors` job).
+  (`scripts/release-pack.ts`, `scripts/release-smoke.ts`, tested in `scripts/test`), the peer floors install
+  (`scripts/peer-floors.ts`, run by `merge.yml`'s `floors` job), and the effect drift probe (`scripts/effect-drift.ts`,
+  run daily by `effect-drift.yml`), which share the catalog swap in `scripts/catalog-swap.ts`.
 
 Keep the dependency direction `intl-e2e` → `intl`, and inside `intl` the tools → the runtime: the runtime's
 `src` never imports `tools/` or a tools subpath, and `tools/src` reaches the runtime only by the package's own
