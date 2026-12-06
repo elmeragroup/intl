@@ -98,6 +98,22 @@ function bundleBuild(
   });
 }
 
+// A build whose bundles Rolldown writes to `bundler/messages`, and Vite, which never empties `messages/` against the
+// root (`emptyOutDir: false`), only copies `publicDir`, `logo.svg`, into it (vite 8.3.4, `prepareOutDir`).
+function copiesIntoCatalogs(project: Project): BuildEnvironmentOptions {
+  project.write("public/logo.svg", "<svg/>");
+  project.write("bundler/.keep", "");
+
+  return {
+    emptyOutDir: false,
+    rolldownOptions: {
+      cwd: canonicalPath(project, "bundler"),
+      external: [/^@elmeragroup\/intl/u, /^react/u],
+      output: { dir: "messages" },
+    },
+  };
+}
+
 // Unit under test: the intl() build plugin in `vite build --watch`. Oracle: the check's problem codes, Intl's currency
 // rules and Rolldown's poll watcher, which reports a change only to a file the build watches.
 describe("intl() vite build watch", { timeout: 15_000 }, () => {
@@ -156,20 +172,40 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     await expect.poll(() => log.outcomes.at(-1), project.guard()).toBe("BUNDLE_END");
   });
 
-  // Unit under test: the check's watch of a configured catalog path in an output directory, each of its paths apart.
-  // Oracle, also: the check's problem codes; by hand, the PO the link names lies outside every output, so a save to it
-  // is a repair no build rewrites. The configured `dist/messages/nb.po` links to `messages/nb.po` (`emptyOutDir: false`
-  // keeps the link); the save writes the PO itself. With the link's two paths dropped together, as its own path lies in
-  // `dist`, nothing watches the PO, and the test goes red at the save's report.
-  it("rebuilds on a repair of the catalog a configured path in an output directory links to", async ({
-    project,
-  }) => {
+  // Unit under test: the check's watch of a catalog beside the outputs, each path by what a build writes there. Oracle,
+  // also: the check's problem codes; by hand, the PO the repair saves is a file no build rewrites. Staged with an
+  // untranslated message, so the first run fails on it alone; the source the check read, saved until reported, proves
+  // the watch live, and the PO's save is awaited at its report, then the run it starts passes. Each row goes red at the
+  // save's report.
+  it.for([
+    {
+      // The configured `dist/messages/nb.po` links to `messages/nb.po` (`emptyOutDir: false` keeps the link). With the
+      // link's two paths dropped together, as its own path lies in `dist`, nothing watches the PO.
+      catalog: "the catalog a configured path in an output directory links to",
+      prepare: (project: Project): BuildEnvironmentOptions => {
+        project.write("dist/messages/.keep", "");
+        symlinkSync("../../messages/nb.po", project.path("dist/messages/nb.po"));
+        project.write(
+          "elmera-intl.json",
+          JSON.stringify({ ...CONFIG, catalogs: "dist/messages/{locale}.po" })
+        );
+
+        return { emptyOutDir: false };
+      },
+      copied: undefined,
+    },
+    {
+      // `copiesIntoCatalogs`: `messages/logo.svg` is output, and the catalog beside it is not. With the whole directory
+      // taken for output, by the exclusion the watch is configured with or by the check's own registration, nothing
+      // watches the PO.
+      catalog: "a catalog in a directory Vite copies publicDir into without emptying it",
+      prepare: copiesIntoCatalogs,
+      copied: "messages/logo.svg",
+    },
+  ])("rebuilds on a repair of $catalog", async ({ prepare, copied }, { project }) => {
     const po = project.read(PO);
     project.write(PO, po.replace('msgstr "Hei"', 'msgstr ""'));
-    project.write("dist/messages/.keep", "");
-    symlinkSync("../../messages/nb.po", project.path("dist/messages/nb.po"));
-    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, catalogs: "dist/messages/{locale}.po" }));
-    const [log] = await watchBuild(project, {}, BUILD_WATCH, { emptyOutDir: false });
+    const [log] = await watchBuild(project, {}, BUILD_WATCH, prepare(project));
     expect(log).toBeDefined();
     if (log === undefined) {
       return;
@@ -182,6 +218,43 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     writeNewer(project, PO, po);
     await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
     await expect.poll(() => log.outcomes.at(-1), project.guard()).toBe("BUNDLE_END");
+    // The passing run copied `publicDir` where the row says Vite writes.
+    if (copied !== undefined) {
+      expect(project.read(copied)).toBe("<svg/>");
+    }
+  });
+
+  // The same directory, with the catalog missing at the start: the check watches the nearest existing ancestor of its
+  // path, `messages/`, recursively, which also holds the copy of `logo.svg` every passing run writes. Oracle:
+  // Rolldown's poll watcher reports each change to a file the build watches, and a change it reports starts a run, so a
+  // watched copy rebuilds itself in a loop. The catalog's creation is saved until reported, and its run passes and
+  // copies; idle, then, as for a bundle (`vite-build-watch-catalogs.test.ts`): the source is saved as it is until
+  // reported, twice, and every other reported change is the catalog's. With only the per-run registration told apart
+  // from the copies, and the watch's exclusion holding no copy, the copy is reported after every run, and the test goes
+  // red.
+  it("rebuilds on a catalog created in a directory Vite copies publicDir into, and not on the copies", async ({
+    project,
+  }) => {
+    const po = project.read(PO);
+    rmSync(project.path(PO));
+    const [log] = await watchBuild(project, {}, BUILD_WATCH, copiesIntoCatalogs(project));
+    expect(log).toBeDefined();
+    if (log === undefined) {
+      return;
+    }
+    await expect.poll(() => quiet(log), project.guard()).toBe(true);
+    expect(log.outcomes.at(-1)).toContain("elmera-intl check failed");
+
+    await untilReported(project, [log], PO, po);
+    expect(project.read("messages/logo.svg")).toBe("<svg/>");
+    const source = project.read("src/page.tsx");
+    await untilReported(project, [log], "src/page.tsx", source);
+    await untilReported(project, [log], "src/page.tsx", source);
+
+    expect({
+      last: log.outcomes.at(-1),
+      changes: log.changes.filter((change) => change !== "src/page.tsx" && change !== PO),
+    }).toEqual({ last: "BUNDLE_END", changes: [] });
   });
 
   // Oracle: Intl rejects the currency "NOKK". The edit touches only the formats module.

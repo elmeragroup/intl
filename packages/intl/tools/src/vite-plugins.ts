@@ -1,7 +1,7 @@
 // The Vite plugins' assembly, over the services their sessions run on: `intl()` (vite.ts) supplies the real ones.
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 
@@ -167,11 +167,24 @@ export function intlPlugins(
       // An input's ancestor watch can cover the output directories, and a rebuild on any environment's output loops
       // (its own, or another's in ping-pong). Set here: the watcher reads its options before any build hook runs.
       // Rolldown matches every watched file against them, a source the check read included (a bundle the config's
-      // `include` matches).
+      // `include` matches). Each directory a build writes whole, and in each copy destination only the files Vite
+      // copies there from `publicDir` as it is now (`isCopied`): a catalog beside them still rebuilds. A file added to
+      // `publicDir` after this is not excluded: an ancestor watch over its destination sees its copy on every run.
       configResolved(config) {
-        const outputs = outputDirectories(config).map(
-          (output) => new RegExp(`^${RegExp.escape(output)}(?:${RegExp.escape(sep)}|$)`, "u")
-        );
+        const { directories, copies, publicDir } = outputDirectories(config);
+        // `publicDir` read only where Vite copies it into a destination it does not empty.
+        const copied = (copies.length === 0 ? [] : publicFiles(publicDir)).map((file) => RegExp.escape(file));
+        const outputs = [
+          ...directories.map(
+            (output) => new RegExp(`^${RegExp.escape(output)}(?:${RegExp.escape(sep)}|$)`, "u")
+          ),
+          ...(copied.length === 0
+            ? []
+            : copies.map(
+                (destination) =>
+                  new RegExp(`^${RegExp.escape(`${destination}${sep}`)}(?:${copied.join("|")})$`, "u")
+              )),
+        ];
         Object.values(config.environments).forEach(({ build }) => {
           if (build.watch) {
             build.watch.exclude = [build.watch.exclude ?? [], outputs].flat();
@@ -282,43 +295,106 @@ type OutputBuild = {
 };
 type OutputBundler = { readonly output?: OutputEntry | ReadonlyArray<OutputEntry> | undefined };
 type OutputEntry = { readonly dir?: string | undefined };
+// The resolved config, as far as its outputs go, its `publicDir` optional as the Vite 6 exclusion test resolves it.
+type OutputConfig = Pick<ResolvedConfig, "environments" | "root"> & { readonly publicDir?: string };
 
-// Every environment's output directories where a build writes them, each as configured and canonical (`watchedPaths`):
-// `build.outDir` against the root (Vite resolves it, and passes it as the `dir` of an entry without one), and each
-// bundler output entry's own `dir` where the bundler writes it, against its working directory (Rolldown's `cwd`, else
-// the process's), and also against the root where Vite writes there: each run that writes empties it unless
-// `emptyOutDir` is false (unset, unless a directory it prepares lies outside the root) and copies `publicDir` into it
-// unless `copyPublicDir` is false (vite 8.3.4, `prepareOutDirPlugin` through `getResolvedOutDirs` and
-// `resolveEmptyOutDir`, dist/node/chunks/node.js:34246-34283 and 16821-16833). A `publicDir` counts whether or not it
-// exists yet: Vite looks for it on every run, the watch's exclusion is set once. Where Vite writes nothing there, the
-// root's `dir` is no output, and may hold the catalogs (`rolldownOptions.cwd: "bundler"`, `output.dir: "messages"`).
-// Vite refuses `output.file`, so no output is a file. As configured too: an output that is a link (`outDir:
-// "messages/output"`, `messages/output -> ../dist`) is written through it, so a directory that holds the link holds the
-// output (`linkDirectory`), which the canonical path alone does not show.
-function outputDirectories({ environments, publicDir, root }: ResolvedConfig): Array<string> {
-  return Object.values(environments).flatMap(({ build }) => {
+// Where every environment's build writes, each directory as configured and canonical (`watchedPaths`): the directories
+// it writes whole, every file in them output, and the destinations Vite only copies `publicDir` into, where only the
+// copies are (`isCopied`), and every other file, a catalog, say, is the project's own.
+type Outputs = {
+  readonly directories: ReadonlyArray<string>;
+  readonly copies: ReadonlyArray<string>;
+  // The resolved `publicDir`, empty when there is none.
+  readonly publicDir: string;
+};
+
+// Every environment's outputs (`Outputs`). Written whole: `build.outDir` against the root (Vite resolves it, and passes
+// it as the `dir` of an entry without one), and each bundler output entry's own `dir` where the bundler writes it,
+// against its working directory (Rolldown's `cwd`, else the process's), not the root, which Vite's own watch assumes.
+// And against the root, the directories Vite prepares, each entry's `dir` or, for an entry whose `dir` is unset or
+// empty, `build.outDir` (vite 8.3.4, `getResolvedOutDirs`, dist/node/chunks/node.js:16821-16825): in each run that
+// writes, Vite empties every one unless `emptyOutDir` is false (unset, unless one lies outside the root or is the root,
+// `resolveEmptyOutDir`, :16826-16833), and then it is written whole; else it only copies `publicDir` into each, when
+// `copyPublicDir` is not false, and then each is a copy destination (`prepareOutDir`, :34268-34283). Vite's own watch
+// excludes them only when it empties them (`resolveChokidarOptions`, :16834-16850). So a catalog in a directory an
+// entry names against the root (`rolldownOptions.cwd: "bundler"`, `output.dir: "messages"`) is no output, unless Vite
+// empties it or copies a file of `publicDir` over it. Vite refuses `output.file`, so no output is a file. As configured
+// too: an output that is a link (`outDir: "messages/output"`, `messages/output -> ../dist`) is written through it, so a
+// directory that holds the link holds the output (`linkDirectory`), which the canonical path alone does not show. A
+// config resolved without a `publicDir` (`OutputConfig`) has none.
+function outputDirectories({ environments, publicDir = "", root }: OutputConfig): Outputs {
+  const each = Object.values(environments).map(({ build }) => {
     const options: OutputBuild = build;
     // `rollupOptions` read only when there is no `rolldownOptions` (Vite 8 deprecates its accessor).
     const { output = [] } = options.rolldownOptions ?? options.rollupOptions ?? {};
     const cwd = options.rolldownOptions?.cwd ?? process.cwd();
     const outDir = resolve(root, options.outDir);
     const entries = [output].flat();
-    // The directories Vite prepares, against the root: each entry's `dir`, `build.outDir` for an entry without one.
+    // Vite's own fallback: an unset or empty `dir` is `build.outDir`.
     const prepared =
       entries.length === 0
         ? [outDir]
-        : entries.map(({ dir }) => (dir === undefined ? outDir : resolve(root, dir)));
-    const empties = options.emptyOutDir ?? prepared.every((dir) => dir !== root && isWithin(root, dir));
-    const vitePrepares =
-      options.write !== false && (empties || (options.copyPublicDir !== false && publicDir !== ""));
+        : entries.map(({ dir }) => (dir === undefined || dir === "" ? outDir : resolve(root, dir)));
+    const writes = options.write !== false;
+    const empties =
+      writes && (options.emptyOutDir ?? prepared.every((dir) => dir !== root && isWithin(root, dir)));
+    const copies = writes && !empties && options.copyPublicDir !== false && publicDir !== "";
 
-    return [
-      outDir,
-      ...entries.flatMap(({ dir }) =>
-        dir === undefined ? [] : [resolve(cwd, dir), ...(vitePrepares ? [resolve(root, dir)] : [])]
-      ),
-    ].flatMap((each) => watchedPaths(each));
+    return {
+      directories: [
+        outDir,
+        ...entries.flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir)])),
+        ...(empties ? prepared : []),
+      ],
+      copies: copies ? prepared : [],
+    };
   });
+
+  return {
+    directories: each.flatMap(({ directories }) => directories).flatMap((dir) => watchedPaths(dir)),
+    copies: each.flatMap(({ copies }) => copies).flatMap((dir) => watchedPaths(dir)),
+    publicDir,
+  };
+}
+
+// Whether `path` is a file Vite copies into a copy destination (`outputDirectories`) on each run that writes: below
+// one, at a path where `publicDir` holds a file now (vite 8.3.4, `copyDir`, dist/node/chunks/node.js:2424-2433, which
+// copies all but directories, run only while `publicDir` exists, `prepareOutDir`, :34268-34283).
+function isCopied(path: string, { copies, publicDir }: Outputs): boolean {
+  return (
+    publicDir !== "" &&
+    copies.some((destination) => {
+      const below = relative(destination, path);
+
+      return below !== "" && isWithin(destination, path) && isPublicFile(join(publicDir, below));
+    })
+  );
+}
+
+// Whether `path`, in `publicDir`, is a file Vite copies: anything but a directory, through links; not when it cannot
+// be read.
+function isPublicFile(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === false;
+  } catch {
+    return false;
+  }
+}
+
+// Each file in `publicDir` (`isPublicFile`), relative to it, as the watch's exclusion is set: none when it does not
+// exist or cannot be read.
+function publicFiles(publicDir: string): ReadonlyArray<string> {
+  if (publicDir === "") {
+    return [];
+  }
+
+  try {
+    return readdirSync(publicDir, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(publicDir, join(entry.parentPath, entry.name)));
+  } catch {
+    return [];
+  }
 }
 
 // Whether `path` is `directory` or lies under it.
@@ -360,10 +436,10 @@ function catalogInputs(config: string) {
 export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
   // Each build environment's catalog imports through a link: each request (its specifier, query included, its importer,
   // whether it is an entry and its kind) with Vite's id for it that `resolveId` proved is the path the import names,
-  // and each path so named with every file it was proven to be.
+  // and each path so named with every file it was proven to be that still exists.
   const proven = new WeakMap<
     Environment,
-    { readonly requests: Map<string, string>; readonly targets: Map<string, ReadonlySet<string>> }
+    { readonly requests: Map<string, string>; readonly targets: Map<string, Set<string>> }
   >();
 
   // A PO save's notice to open tabs is never held, whatever the dev watch is doing.
@@ -442,7 +518,7 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
 
       const known = proven.get(this.environment) ?? {
         requests: new Map<string, string>(),
-        targets: new Map<string, ReadonlySet<string>>(),
+        targets: new Map<string, Set<string>>(),
       };
       proven.set(this.environment, known);
 
@@ -451,8 +527,27 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       if (known.requests.get(request) !== resolved.id) {
         if (isSameFile(named, file)) {
           known.requests.set(request, resolved.id);
-          known.targets.set(named, new Set(known.targets.get(named)).add(file));
+          // A former target since deleted is no stale answer any more: the load hook watched it at its real path when
+          // it was proven (`catalogWatch`), Rolldown never unwatches a path (rolldown 1.2.19,
+          // crates/rolldown_fs_watcher/src/watcher.rs, which only adds), and on a deleted file it clears its resolver's
+          // cache before the next run (vite_resolve_plugin.rs:640-651). In the run under way when it goes, Vite may
+          // still answer it, and that import fails; the deletion's run resolves the path afresh. So the history holds
+          // only files that exist.
+          const targets = known.targets.get(named) ?? new Set<string>();
+          known.targets.set(named, targets);
+          targets.forEach((target) => {
+            if (!existsSync(target)) {
+              targets.delete(target);
+            }
+          });
+          targets.add(file);
         } else if (
+          // Accepted limit: a resolver that sends a never-proven request to a former target on purpose, with a loader
+          // that serves it as something else (text, say), gets the compiled catalog at the path as named. Its answer is
+          // Vite's stale answer to the letter, the same id and metadata, and only the next fresh resolution tells them
+          // apart: that needs Rolldown's resolver cache cleared on a changed file, where it is cleared only on a
+          // created or deleted one (rolldown 1.2.19,
+          // crates/rolldown_plugin_vite_resolve/src/vite_resolve_plugin.rs:640-651), which no plugin can do.
           known.targets.get(named)?.has(file) !== true ||
           !isStaleTarget(resolve(this.environment.config.root, options.config ?? CONFIG_FILE), named, file)
         ) {
@@ -557,20 +652,21 @@ type VitestCacheKeys = {
 };
 
 // The paths a build watch registers for `path` (`watchedPaths`), each apart, less those a build rewrites (`isBuilt`):
-// watched, a path in an output directory rebuilds itself, a bundle the config's `include` matches or a catalog each run
-// copies there from `publicDir`. Each on its own: a configured `dist/messages/nb.po` that links to `messages/nb.po`
+// watched, a path a build rewrites rebuilds itself, a bundle the config's `include` matches or a catalog each run
+// copies over from `publicDir`. Each on its own: a configured `dist/messages/nb.po` that links to `messages/nb.po`
 // outside the outputs is watched at its target, which a save to it changes, and a link outside them into an output at
 // neither (a watch of a link observes its target).
-function unbuiltPaths(path: string, outputs: ReadonlyArray<string>): ReadonlyArray<string> {
+function unbuiltPaths(path: string, outputs: Outputs): ReadonlyArray<string> {
   return watchedPaths(path).filter((each) => !isBuilt(each, outputs));
 }
 
-// Whether a build rewrites `path`: it lies in an output directory as written (each output as configured and canonical,
-// `outputDirectories`), or through the links of its directory (a link into an output from a path no output is
+// Whether a build rewrites `path`: it lies in a directory a build writes whole, or is a file Vite copies into a copy
+// destination (`isCopied`), as written (each output as configured and canonical, `outputDirectories`), or through the
+// links of its directory (a link into an output from a path no output is
 // configured at, `shared -> out/shared`, and no watcher reports a path as `out/…` that was registered as `shared/…`:
 // the poll watcher reports a path as registered), or the file it names (its real path, through its own last link)
 // does. A path that does not resolve (a drive that is not there) as written.
-function isBuilt(path: string, outputs: ReadonlyArray<string>): boolean {
+function isBuilt(path: string, outputs: Outputs): boolean {
   let located: ReadonlyArray<string>;
   try {
     located = [path, join(canonical(dirname(path)), basename(path)), canonical(path)];
@@ -578,18 +674,16 @@ function isBuilt(path: string, outputs: ReadonlyArray<string>): boolean {
     located = [path];
   }
 
-  return located.some((each) => outputs.some((output) => isWithin(output, each)));
+  return located.some(
+    (each) => outputs.directories.some((output) => isWithin(output, each)) || isCopied(each, outputs)
+  );
 }
 
 // What a build watch registers for a catalog input or an imported PO, `path`, from either hook: the path at each of its
 // paths, a link's target seeing a save through the link and the link's own path a save by rename over it, which
 // replaces the link and leaves its target as it was (#188), never one a build rewrites (`unbuiltPaths`); and, where the
 // watcher never reports a link's own path, the directory holding a link (`linkDirectory`).
-function catalogWatch(
-  path: string,
-  environment: Environment,
-  outputs: ReadonlyArray<string>
-): ReadonlyArray<string> {
+function catalogWatch(path: string, environment: Environment, outputs: Outputs): ReadonlyArray<string> {
   return [...unbuiltPaths(path, outputs), ...linkDirectory(path, environment, outputs)];
 }
 
@@ -623,17 +717,14 @@ function watchesLinksAtTarget(environment: Environment): boolean {
 // path at its real path, so the directory at both of its paths. Only there (`watchesLinksAtTarget`): Linux's inotify
 // watches the directory of every registered path already (src/inotify.rs:634-638), and polling stats the link's own
 // path, and both follow the links below a directory they watch, into an output, say. Never a directory that is, holds
-// or lies in an output directory at either of its paths, which every build rewrites, nor one that is or holds the root,
+// or lies in an output directory at either of its paths, which every build rewrites, a copy destination whole among
+// them (every copy Vite writes there is a change below the directory), nor one that is or holds the root,
 // whose watch would cover the whole project, its generated files included (catalogs configured as `{locale}.po` at the
 // root): there the native watcher on macOS misses a rename over the link. Where it is registered, it watches the whole
 // directory, recursively: an editor's temporary file beside the catalog (`nb.po.tmp`) starts one run more, and a build
 // hook that writes into the directory rebuilds in a loop. A file-only `build.watch.include` drops the directory
 // (crates/rolldown_watcher/src/watch_task.rs:243-249).
-function linkDirectory(
-  path: string,
-  environment: Environment,
-  outputs: ReadonlyArray<string>
-): ReadonlyArray<string> {
+function linkDirectory(path: string, environment: Environment, outputs: Outputs): ReadonlyArray<string> {
   if (!isLink(path) || !watchesLinksAtTarget(environment) || isBuilt(path, outputs)) {
     return [];
   }
@@ -642,7 +733,9 @@ function linkDirectory(
   const roots = watchedPaths(environment.config.root);
   const covers = (each: string) =>
     roots.some((top) => isWithin(each, top)) ||
-    outputs.some((output) => isWithin(each, output) || isWithin(output, each));
+    [...outputs.directories, ...outputs.copies].some(
+      (output) => isWithin(each, output) || isWithin(output, each)
+    );
 
   return directory.some((each) => covers(each)) ? [] : directory;
 }
