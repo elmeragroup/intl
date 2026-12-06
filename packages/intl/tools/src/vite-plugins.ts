@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { Environment, Plugin, ResolvedConfig, Rolldown, ViteDevServer } from "vite";
+import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
@@ -184,15 +184,18 @@ export function intlPlugins(
         const config = configPath(this.environment.config.root);
         // `vite build --watch` rebuilds when only the config or catalogs change, so a catalog repair unstalls it. A
         // missing input cannot be watched, so its nearest existing ancestor is (recursively), which sees it created.
-        // Each as the catalog plugin's load hook watches a PO (`catalogWatch`), all registered before the check can
-        // fail.
+        // Each catalog as the catalog plugin's load hook watches a PO (`catalogWatch`); the config and the formats
+        // module at each of their paths alone (`unbuiltPaths`), never the directory holding one that is a link, which
+        // the native watcher on macOS would watch recursively (`linkDirectory`) for no catalog. All registered before
+        // the check can fail.
         const outputs = outputDirectories(this.environment.getTopLevelConfig());
-        catalogInputs(config)
-          .map((input) => nearestExisting(input))
-          .flatMap((path) => catalogWatch(path, this.environment, outputs))
-          .forEach((path) => {
-            this.addWatchFile(path);
-          });
+        const { catalogs, others } = catalogInputs(config);
+        [
+          ...catalogs.flatMap((path) => catalogWatch(nearestExisting(path), this.environment, outputs)),
+          ...others.flatMap((path) => unbuiltPaths(nearestExisting(path), outputs)),
+        ].forEach((path) => {
+          this.addWatchFile(path);
+        });
         const result = await check(buildSessions, this.environment, config);
         // And each source the check read, so a repair of one rebuilds: a failed check stops the build before it loads
         // a module, and a source the build never imports is never in its graph. Each file itself, never a directory: a
@@ -277,11 +280,12 @@ type OutputBuild = {
 type OutputBundler = { readonly output?: OutputEntry | ReadonlyArray<OutputEntry> | undefined };
 type OutputEntry = { readonly dir?: string | undefined };
 
-// Every environment's output directories where the bundler writes them, each as configured and canonical
+// Every environment's output directories where a build writes them, each as configured and canonical
 // (`watchedPaths`): `build.outDir` against the root (Vite resolves it, and passes it as the `dir` of an entry without
-// one), and each bundler output entry's own `dir` against the bundler's working directory (Rolldown's `cwd`, else the
-// process's), as the bundler resolves it, not the root, which Vite's own watch assumes (`getResolvedOutDirs`). Vite
-// refuses `output.file`, so no output is a file. As configured too: an output that is a link (`outDir:
+// one), and each bundler output entry's own `dir` both where the bundler writes it, against its working directory
+// (Rolldown's `cwd`, else the process's), and where Vite empties it and copies `publicDir` into it, against the root
+// (vite 8.3.4, `prepareOutDirPlugin` through `getResolvedOutDirs`, dist/node/chunks/node.js:34261 and 16821-16825).
+// Vite refuses `output.file`, so no output is a file. As configured too: an output that is a link (`outDir:
 // "messages/output"`, `messages/output -> ../dist`) is written through it, so a directory that holds the link holds the
 // output (`linkDirectory`), which the canonical path alone does not show.
 function outputDirectories({ environments, root }: ResolvedConfig): Array<string> {
@@ -293,7 +297,9 @@ function outputDirectories({ environments, root }: ResolvedConfig): Array<string
 
     return [
       resolve(root, options.outDir),
-      ...[output].flat().flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir)])),
+      ...[output]
+        .flat()
+        .flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir), resolve(root, dir)])),
     ].flatMap((dir) => watchedPaths(dir));
   });
 }
@@ -305,22 +311,21 @@ function isWithin(directory: string, path: string): boolean {
   return below === "" || (below !== ".." && !below.startsWith(`..${sep}`) && !isAbsolute(below));
 }
 
-// The config, each locale's PO and the formats module; just the config when it is missing or invalid, so fixing it
-// rebuilds.
-function catalogInputs(config: string): Array<string> {
+// Each locale's PO, and the others: the config and the formats module; just the config when it is missing or invalid,
+// so fixing it rebuilds.
+function catalogInputs(config: string) {
   const loaded = loadConfig(config);
 
   if (loaded._tag === "ConfigInvalid") {
-    return [config];
+    return { catalogs: [], others: [config] };
   }
 
   const { formats, locales } = loaded.config;
 
-  return [
-    config,
-    ...locales.map((locale) => catalogPath(loaded.config, locale)),
-    ...(formats === undefined ? [] : [formats]),
-  ];
+  return {
+    catalogs: locales.map((locale) => catalogPath(loaded.config, locale)),
+    others: formats === undefined ? [config] : [config, formats],
+  };
 }
 
 /**
@@ -336,14 +341,29 @@ function catalogInputs(config: string): Array<string> {
  * @returns The plugin.
  */
 export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
-  // Each build environment's catalog imports through a link, each request (its specifier, query included, its importer
-  // and whether it is an entry) with Vite's id for it that `resolveId` proved is the path the import names.
+  // Each build environment's catalog imports through a link, each request (its specifier, query included, its importer,
+  // whether it is an entry and its kind) with Vite's id for it that `resolveId` proved is the path the import names.
   const proven = new WeakMap<Environment, Map<string, string>>();
 
   // A PO save's notice to open tabs is never held, whatever the dev watch is doing.
   return {
     name: `${NAME}:catalogs`,
     enforce: "pre",
+    // In `vite build --watch` only, whether the environment's watch polls, as Rolldown builds its watcher
+    // (`watchesLinksAtTarget`): from the options its `options` hooks return, a plugin's that turns polling on after
+    // Vite resolved the build's config included. Post-ordered, so after every hook that is not; a post-ordered hook of
+    // a plugin listed after this one still runs after it, unseen. `intl()` holds this plugin, so its check reads it too.
+    options: {
+      order: "post",
+      handler(input) {
+        if (this.environment.mode === "build" && this.meta.watchMode) {
+          buildWatchPolls.set(
+            this.environment,
+            input.watch !== false && input.watch?.watcher?.usePolling === true
+          );
+        }
+      },
+    },
     // In `vite build --watch` only, a catalog imported through a link keeps the path the import names as its module's
     // id, where Vite's resolver gives the link's target unless `resolve.preserveSymlinks` is set (vite 8.3.4,
     // `getRealPath`, dist/node/chunks/node.js:29591, and the `preserveSymlinks` it passes its native resolver, :29194).
@@ -354,14 +374,14 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
     // (an alias, which Vite substitutes before this hook sees it), that is the same file as Vite's result now, or Vite's
     // result is the very id it was proven to be before for the same request: asked again in the run after a rename over
     // the link, Vite's resolution still returns the link's old target (observed at vite 8.3.4, rolldown 1.2.19), no
-    // longer the same file. Only the same request: another one (a new query, a new importer) that a resolver sends to
-    // that old target, by then another catalog, was never proven to be the link. Any other result is Vite's own
-    // choice, kept: another plugin's virtual module (`\0`), a file that is no PO (a link to a `.pot` imported `?raw`),
-    // another catalog a resolver picks for the same specifier. And no path a build rewrites (`isBuilt`): once a run
-    // copies `publicDir` over a link in an output directory, the path is no longer the configured catalog. Any other
-    // specifier (a bare one, a `tsconfig` path, a root-relative one Vite resolves against the root) keeps Vite's
-    // result, as does every import in dev, under Vitest (whose PO saves `hotUpdate` handles by the resolved path) and
-    // in a one-shot build.
+    // longer the same file. Only the same request: another one (a new query, a new importer, the same specifier
+    // imported by `import()` where it was imported statically) that a resolver sends to that old target, by then
+    // another catalog, was never proven to be the link. Any other result is Vite's own choice, kept: another plugin's
+    // virtual module (`\0`), a file that is no PO (a link to a `.pot` imported `?raw`), another catalog a resolver
+    // picks for the same specifier. And no path a build rewrites (`isBuilt`): once a run copies `publicDir` over a link
+    // in an output directory, the path is no longer the configured catalog. Any other specifier (a bare one, a
+    // `tsconfig` path, a root-relative one Vite resolves against the root) keeps Vite's result, as does every import in
+    // dev, under Vitest (whose PO saves `hotUpdate` handles by the resolved path) and in a one-shot build.
     async resolveId(source, importer, resolveOptions) {
       const [specified = ""] = source.split("?", 1);
 
@@ -396,7 +416,7 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       const known = proven.get(this.environment) ?? new Map<string, string>();
       proven.set(this.environment, known);
 
-      const request = JSON.stringify([source, importer, resolveOptions.isEntry]);
+      const request = JSON.stringify([source, importer, resolveOptions.isEntry, resolveOptions.kind]);
 
       if (known.get(request) !== resolved.id) {
         if (!isSameFile(named, file)) {
@@ -538,25 +558,26 @@ function catalogWatch(
   return [...unbuiltPaths(path, outputs), ...linkDirectory(path, environment, outputs)];
 }
 
-// Whether the environment's build watch runs the native watcher on macOS, which watches a link at its target. Vite (8.2.0
-// and 8.3.4 alike) hands Rolldown, in place of any `build.watch.watcher`, the watcher of `build.watch.chokidar` merged over
-// `build.rolldownOptions.watch.chokidar` (vite 8.3.4, `buildEnvironment`, dist/node/chunks/node.js:34683-34694, and
-// `convertToWatcherOptions`, :16851-16857), and Rolldown polls only on its `usePolling` (rolldown 1.2.19,
-// `bindingifyWatch`, dist/shared/bindingify-input-options-BjFSnI07.mjs:2555-2561): `CHOKIDAR_USEPOLLING` reaches no
-// build watch.
-function watchesLinksAtTarget({ config: { build } }: Environment): boolean {
-  const own: ChokidarWatch | null = build.watch;
-  const bundler: ChokidarWatch | false | undefined = build.rolldownOptions.watch;
-  // Merged as Vite merges them, an own `usePolling: undefined` included.
-  const chokidar = { ...(bundler === false ? undefined : bundler?.chokidar), ...own?.chokidar };
+// Whether each build environment's watch polls, as the catalog plugin's `options` hook read it.
+const buildWatchPolls = new WeakMap<Environment, boolean>();
 
-  return process.platform === "darwin" && chokidar.usePolling !== true;
+// Whether the environment's build watch runs the native watcher on macOS, which watches a link at its target. Vite
+// (8.2.0 and 8.3.4 alike) hands Rolldown, in place of any `build.watch.watcher`, the watcher of `build.watch.chokidar`
+// merged over `build.rolldownOptions.watch.chokidar` (vite 8.3.4, `buildEnvironment`,
+// dist/node/chunks/node.js:34683-34694, and `convertToWatcherOptions`, :16851-16857): `CHOKIDAR_USEPOLLING` reaches no
+// build watch. Rolldown then passes those options through every plugin's `options` hook in order, `pre`, then
+// unordered, then `post`, each hook's returned options the next one's (rolldown 1.2.19, `createWatcher`,
+// dist/shared/watch-C1G4Q3kq.mjs:313-317, and `PluginDriver.callOptionsHook`,
+// dist/shared/create-bundler-option-BJCYFVUH.mjs:153-166, sorted by `getSortedPlugins`, :190-215), with the environment
+// in each hook's context (vite 8.3.4, `options` among `ROLLUP_HOOKS`, dist/node/chunks/node.js:655-656, wrapped by
+// `wrapEnvironmentHook`, :34963-34975), and builds its watcher from the last hook's, polling only on their
+// `watch.watcher.usePolling` (`createBundlerOptions`, dist/shared/create-bundler-option-BJCYFVUH.mjs:2274, and
+// `bindingifyWatch`, dist/shared/bindingify-input-options-BjFSnI07.mjs:2412 and 2555-2561). Read there, as no later
+// hook sees them: `buildStart`'s options carry no `watch`. Native only once read: a watch whose options were never read
+// registers no directory, as on the poll watcher.
+function watchesLinksAtTarget(environment: Environment): boolean {
+  return process.platform === "darwin" && buildWatchPolls.get(environment) === false;
 }
-
-// A build watch config with the `chokidar` options Vite reads, which Rolldown's `WatcherOptions` type leaves out.
-type ChokidarWatch = Rolldown.WatcherOptions & {
-  readonly chokidar?: { readonly usePolling?: boolean | undefined } | undefined;
-};
 
 // The directory holding `path` when `path` is itself a link, at its path as named and its real path, for the native
 // watcher on macOS to see the link replaced (#188). Rolldown 1.2.19 adds every registered path recursively and tracking

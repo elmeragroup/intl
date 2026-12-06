@@ -33,7 +33,7 @@ import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 
 // The Vite plugin tests' shared project and helpers: the plugins' builds, dev servers and Vitest runs
-// (`vite-plugin.test.ts`) and the build watch (`vite-build-watch.test.ts`).
+// (`vite-plugin.test.ts`) and the build watch (`vite-build-watch.test.ts`, `vite-build-watch-catalogs.test.ts`).
 
 /** The project's config: every source under `src`, one Norwegian catalog. */
 export const CONFIG = { include: ["src/**/*.{ts,tsx}"], catalogs: "messages/{locale}.po", locales: ["nb"] };
