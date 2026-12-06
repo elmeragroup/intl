@@ -40,7 +40,7 @@ const NEXT_SERVER = {
   // starts after the route's first compile, which shows only as a separate `Compiling <route> ...` once compiling
   // passes 3 s; overlapping compiles share that message, naming the batch's first route, not always this one.
   // `application-code` starts when Next's route wrapper is entered, before the route module loads.
-  stdout: "pipe",
+  stdout: "pipe" as const,
   reuseExistingServer: false,
   timeout: 120_000,
 };
