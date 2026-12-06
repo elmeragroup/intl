@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import type { Environment, Plugin, ResolvedConfig, Rolldown, ViteDevServer } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
@@ -184,16 +184,12 @@ export function intlPlugins(
         const config = configPath(this.environment.config.root);
         // `vite build --watch` rebuilds when only the config or catalogs change, so a catalog repair unstalls it. A
         // missing input cannot be watched, so its nearest existing ancestor is (recursively), which sees it created.
-        // Each at its path as configured and at its real path: a link's target sees a save through the link, the link's
-        // own path a save by rename over it, which replaces the link and leaves its target as it was (#188); and a
-        // configured path that is itself a link, also through the directory holding it, where the native watcher on
-        // macOS never reports the link's own path (`linkDirectory`). All registered before the check can fail, and
-        // each path apart, never one a build rewrites (`unbuiltPaths`).
-        const { root } = this.environment.config;
+        // Each as the catalog plugin's load hook watches a PO (`catalogWatch`), all registered before the check can
+        // fail.
         const outputs = outputDirectories(this.environment.getTopLevelConfig());
         catalogInputs(config)
           .map((input) => nearestExisting(input))
-          .flatMap((path) => [...unbuiltPaths(path, outputs), ...linkDirectory(path, root, outputs)])
+          .flatMap((path) => catalogWatch(path, this.environment, outputs))
           .forEach((path) => {
             this.addWatchFile(path);
           });
@@ -281,10 +277,13 @@ type OutputBuild = {
 type OutputBundler = { readonly output?: OutputEntry | ReadonlyArray<OutputEntry> | undefined };
 type OutputEntry = { readonly dir?: string | undefined };
 
-// Every environment's output directories, canonical, where the bundler writes them: `build.outDir` against the root
-// (Vite resolves it, and passes it as the `dir` of an entry without one), and each bundler output entry's own `dir`
-// against the bundler's working directory (Rolldown's `cwd`, else the process's), as the bundler resolves it, not the
-// root, which Vite's own watch assumes (`getResolvedOutDirs`). Vite refuses `output.file`, so no output is a file.
+// Every environment's output directories where the bundler writes them, each as configured and canonical
+// (`watchedPaths`): `build.outDir` against the root (Vite resolves it, and passes it as the `dir` of an entry without
+// one), and each bundler output entry's own `dir` against the bundler's working directory (Rolldown's `cwd`, else the
+// process's), as the bundler resolves it, not the root, which Vite's own watch assumes (`getResolvedOutDirs`). Vite
+// refuses `output.file`, so no output is a file. As configured too: an output that is a link (`outDir:
+// "messages/output"`, `messages/output -> ../dist`) is written through it, so a directory that holds the link holds the
+// output (`linkDirectory`), which the canonical path alone does not show.
 function outputDirectories({ environments, root }: ResolvedConfig): Array<string> {
   return Object.values(environments).flatMap(({ build }) => {
     const options: OutputBuild = build;
@@ -295,7 +294,7 @@ function outputDirectories({ environments, root }: ResolvedConfig): Array<string
     return [
       resolve(root, options.outDir),
       ...[output].flat().flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir)])),
-    ].map((dir) => canonical(dir));
+    ].flatMap((dir) => watchedPaths(dir));
   });
 }
 
@@ -337,7 +336,8 @@ function catalogInputs(config: string): Array<string> {
  * @returns The plugin.
  */
 export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
-  // Each build environment's catalog paths through a link, each with the file of Vite's that `resolveId` proved it is.
+  // Each build environment's catalog imports through a link, each request (its specifier, query included, its importer
+  // and whether it is an entry) with Vite's id for it that `resolveId` proved is the path the import names.
   const proven = new WeakMap<Environment, Map<string, string>>();
 
   // A PO save's notice to open tabs is never held, whatever the dev watch is doing.
@@ -352,14 +352,16 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
     // link, the rename changes the module's own file, and the load hook watches it there. The path as named only once
     // it is proven Vite's file: a relative specifier against its importer's directory, or an absolute one as it arrives
     // (an alias, which Vite substitutes before this hook sees it), that is the same file as Vite's result now, or Vite's
-    // result is the very file it was proven to be before: asked again in the run after a rename over the link, Vite's
-    // resolution still returns the link's old target (observed at vite 8.3.4, rolldown 1.2.19), no longer the same
-    // file. Any other result is Vite's own choice, kept: another plugin's virtual module (`\0`), a file that is no PO
-    // (a link to a `.pot` imported `?raw`), another catalog a resolver picks for the same specifier. And no path a
-    // build rewrites (`isBuilt`): once a run copies `publicDir` over a link in an output directory, the path is no
-    // longer the configured catalog. Any other specifier (a bare one, a `tsconfig` path, a root-relative one Vite
-    // resolves against the root) keeps Vite's result, as does every import in dev, under Vitest (whose PO saves
-    // `hotUpdate` handles by the resolved path) and in a one-shot build.
+    // result is the very id it was proven to be before for the same request: asked again in the run after a rename over
+    // the link, Vite's resolution still returns the link's old target (observed at vite 8.3.4, rolldown 1.2.19), no
+    // longer the same file. Only the same request: another one (a new query, a new importer) that a resolver sends to
+    // that old target, by then another catalog, was never proven to be the link. Any other result is Vite's own
+    // choice, kept: another plugin's virtual module (`\0`), a file that is no PO (a link to a `.pot` imported `?raw`),
+    // another catalog a resolver picks for the same specifier. And no path a build rewrites (`isBuilt`): once a run
+    // copies `publicDir` over a link in an output directory, the path is no longer the configured catalog. Any other
+    // specifier (a bare one, a `tsconfig` path, a root-relative one Vite resolves against the root) keeps Vite's
+    // result, as does every import in dev, under Vitest (whose PO saves `hotUpdate` handles by the resolved path) and
+    // in a one-shot build.
     async resolveId(source, importer, resolveOptions) {
       const [specified = ""] = source.split("?", 1);
 
@@ -394,11 +396,13 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       const known = proven.get(this.environment) ?? new Map<string, string>();
       proven.set(this.environment, known);
 
-      if (known.get(named) !== file) {
+      const request = JSON.stringify([source, importer, resolveOptions.isEntry]);
+
+      if (known.get(request) !== resolved.id) {
         if (!isSameFile(named, file)) {
           return resolved;
         }
-        known.set(named, file);
+        known.set(request, resolved.id);
       }
 
       return existsSync(named) ? { ...resolved, id: `${named}${resolved.id.slice(file.length)}` } : resolved;
@@ -417,21 +421,18 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       return Promise.try(() => {
         // In `vite build --watch` only, the PO itself, first, so a compile that throws (an unreadable PO) still
         // rebuilds on its repair: at vite 8.3.4 the build watch never rebuilt on a PO-only save without it (#166), and
-        // a `?source` id names no file. Both of its paths: a PO imported through a link has the link as its id there
-        // (`resolveId`), so its target sees a save through the link (#166) and the link's own path a save by rename
-        // over it (#188), as does the directory holding the link (`linkDirectory`), where the native watcher on macOS
-        // never reports the link's own path. Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO
-        // saves `hotUpdate` handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce
-        // each save twice, once per watched path. Never a path a build rewrites (a catalog each run copies into an
-        // output directory from `publicDir`, say): watched, it rebuilds itself (`unbuiltPaths`). The check plugin's
-        // buildStart keeps such a source, and such a catalog input, out of its watch by the same rule.
+        // a `?source` id names no file. As the check plugin's buildStart watches each catalog input (`catalogWatch`): a
+        // PO imported through a link has the link as its id here (`resolveId`), so its target sees a save through the
+        // link (#166) and the link's own path a save by rename over it (#188). Not in dev or under Vitest
+        // (`meta.watchMode` is set in dev too), whose PO saves `hotUpdate` handles: a PO linked from outside the root
+        // under `resolve.preserveSymlinks` would announce each save twice, once per watched path. The check plugin's
+        // buildStart keeps a source a build rewrites out of its watch by the same rule (`unbuiltPaths`).
         if (this.environment.mode === "build" && this.meta.watchMode) {
-          const outputs = outputDirectories(this.environment.getTopLevelConfig());
-
-          for (const path of [
-            ...unbuiltPaths(file, outputs),
-            ...linkDirectory(file, this.environment.config.root, outputs),
-          ]) {
+          for (const path of catalogWatch(
+            file,
+            this.environment,
+            outputDirectories(this.environment.getTopLevelConfig())
+          )) {
             this.addWatchFile(path);
           }
         }
@@ -509,10 +510,11 @@ function unbuiltPaths(path: string, outputs: ReadonlyArray<string>): ReadonlyArr
   return watchedPaths(path).filter((each) => !isBuilt(each, outputs));
 }
 
-// Whether a build rewrites `path`: it lies in an output directory as written, or through the links of its directory
-// (`dist -> out`, whose canonical `out` the exclusion in `configResolved` matches, and no watcher reports a path as
-// `out/…` that was registered as `dist/…`: the poll watcher reports a path as registered), or the file it names (its
-// real path, through its own last link) does. A path that does not resolve (a drive that is not there) as written.
+// Whether a build rewrites `path`: it lies in an output directory as written (each output as configured and canonical,
+// `outputDirectories`), or through the links of its directory (a link into an output from a path no output is
+// configured at, `shared -> out/shared`, and no watcher reports a path as `out/…` that was registered as `shared/…`:
+// the poll watcher reports a path as registered), or the file it names (its real path, through its own last link)
+// does. A path that does not resolve (a drive that is not there) as written.
 function isBuilt(path: string, outputs: ReadonlyArray<string>): boolean {
   let located: ReadonlyArray<string>;
   try {
@@ -524,25 +526,64 @@ function isBuilt(path: string, outputs: ReadonlyArray<string>): boolean {
   return located.some((each) => outputs.some((output) => isWithin(output, each)));
 }
 
-// The directory holding `path` when `path` is itself a link, at its path as named and its real path, for a build watch
-// to see the link replaced (#188). Rolldown 1.2.19 adds every registered path recursively and tracking its path
-// (crates/rolldown_fs_watcher/src/notify/mod.rs:81-90) and rebuilds on a change at or below one, spelled as registered
-// (crates/rolldown_fs_watcher/src/watcher.rs:74-76). The native watcher on macOS registers a path at its real path
+// What a build watch registers for a catalog input or an imported PO, `path`, from either hook: the path at each of its
+// paths, a link's target seeing a save through the link and the link's own path a save by rename over it, which
+// replaces the link and leaves its target as it was (#188), never one a build rewrites (`unbuiltPaths`); and, where the
+// watcher never reports a link's own path, the directory holding a link (`linkDirectory`).
+function catalogWatch(
+  path: string,
+  environment: Environment,
+  outputs: ReadonlyArray<string>
+): ReadonlyArray<string> {
+  return [...unbuiltPaths(path, outputs), ...linkDirectory(path, environment, outputs)];
+}
+
+// Whether the environment's build watch runs the native watcher on macOS, which watches a link at its target. Vite (8.2.0
+// and 8.3.4 alike) hands Rolldown, in place of any `build.watch.watcher`, the watcher of `build.watch.chokidar` merged over
+// `build.rolldownOptions.watch.chokidar` (vite 8.3.4, `buildEnvironment`, dist/node/chunks/node.js:34683-34694, and
+// `convertToWatcherOptions`, :16851-16857), and Rolldown polls only on its `usePolling` (rolldown 1.2.19,
+// `bindingifyWatch`, dist/shared/bindingify-input-options-BjFSnI07.mjs:2555-2561): `CHOKIDAR_USEPOLLING` reaches no
+// build watch.
+function watchesLinksAtTarget({ config: { build } }: Environment): boolean {
+  const own: ChokidarWatch | null = build.watch;
+  const bundler: ChokidarWatch | false | undefined = build.rolldownOptions.watch;
+  // Merged as Vite merges them, an own `usePolling: undefined` included.
+  const chokidar = { ...(bundler === false ? undefined : bundler?.chokidar), ...own?.chokidar };
+
+  return process.platform === "darwin" && chokidar.usePolling !== true;
+}
+
+// A build watch config with the `chokidar` options Vite reads, which Rolldown's `WatcherOptions` type leaves out.
+type ChokidarWatch = Rolldown.WatcherOptions & {
+  readonly chokidar?: { readonly usePolling?: boolean | undefined } | undefined;
+};
+
+// The directory holding `path` when `path` is itself a link, at its path as named and its real path, for the native
+// watcher on macOS to see the link replaced (#188). Rolldown 1.2.19 adds every registered path recursively and tracking
+// its path (crates/rolldown_fs_watcher/src/notify/mod.rs:81-90) and rebuilds on a change at or below one, spelled as
+// registered (crates/rolldown_fs_watcher/src/watcher.rs:74-76). That watcher registers a path at its real path
 // (rolldown-notify 11.0.0, src/fsevent.rs:495-513) and handles an event only at or below one (:764-775), so a link's
 // watch is its target's, and a rename over the link, an event at the link's own path, is dropped; FSEvents reports a
-// path at its real path, so the directory at both of its paths. Linux's inotify watches the directory of every
-// registered path already (src/inotify.rs:634-638), and polling stats the link's own path. Never a directory that is,
-// holds or lies in an output directory, which every build rewrites, nor one that is or holds the root, whose watch
-// would cover the whole project, its generated files included (catalogs configured as `{locale}.po` at the root): there
-// a rename over the link is seen only where the platform's watcher reports the link's own path. A file-only
-// `build.watch.include` drops the directory too (crates/rolldown_watcher/src/watch_task.rs:243-249).
-function linkDirectory(path: string, root: string, outputs: ReadonlyArray<string>): ReadonlyArray<string> {
-  if (!isLink(path) || isBuilt(path, outputs)) {
+// path at its real path, so the directory at both of its paths. Only there (`watchesLinksAtTarget`): Linux's inotify
+// watches the directory of every registered path already (src/inotify.rs:634-638), and polling stats the link's own
+// path, and both follow the links below a directory they watch, into an output, say. Never a directory that is, holds
+// or lies in an output directory at either of its paths, which every build rewrites, nor one that is or holds the root,
+// whose watch would cover the whole project, its generated files included (catalogs configured as `{locale}.po` at the
+// root): there the native watcher on macOS misses a rename over the link. Where it is registered, it watches the whole
+// directory, recursively: an editor's temporary file beside the catalog (`nb.po.tmp`) starts one run more, and a build
+// hook that writes into the directory rebuilds in a loop. A file-only `build.watch.include` drops the directory
+// (crates/rolldown_watcher/src/watch_task.rs:243-249).
+function linkDirectory(
+  path: string,
+  environment: Environment,
+  outputs: ReadonlyArray<string>
+): ReadonlyArray<string> {
+  if (!isLink(path) || !watchesLinksAtTarget(environment) || isBuilt(path, outputs)) {
     return [];
   }
 
   const directory = watchedPaths(dirname(path));
-  const roots = watchedPaths(root);
+  const roots = watchedPaths(environment.config.root);
   const covers = (each: string) =>
     roots.some((top) => isWithin(each, top)) ||
     outputs.some((output) => isWithin(each, output) || isWithin(output, each));

@@ -57,21 +57,33 @@ function linkCatalog(project: Project): string {
   return po;
 }
 
-// Each build watcher a test runs on: Rolldown's poll watcher, and the platform's own, Vite's default (FSEvents on
-// macOS, inotify on Linux), which has no ready signal.
-const WATCHERS = [
-  { watcher: "the poll watcher", watch: BUILD_WATCH },
-  { watcher: "the default watcher", watch: {} },
-];
-
 // `relative` under the project's canonical root: Vite resolves its root through links, so the check's sources are
 // joined to it.
 function canonicalPath(project: Project, relative: string): string {
   return join(realpathSync(project.root), relative);
 }
 
-// intl()'s plugins, with each path its check plugin's buildStart passes to `addWatchFile` recorded as the call goes on
-// to the real context.
+// A hook's `context`, with each path passed to its `addWatchFile` recorded in `watched` as the call goes on to the real
+// context.
+function recording<Context extends { addWatchFile: (id: string) => void }>(
+  context: Context,
+  watched: Set<string>
+): Context {
+  const forward = context.addWatchFile.bind(context);
+
+  // SAFETY: Object.create types its result `any`. The object inherits every member of the hook's context and overrides
+  // only addWatchFile, which records the path and forwards the call.
+  return Object.create(context, {
+    addWatchFile: {
+      value: (id: string) => {
+        watched.add(id);
+        forward(id);
+      },
+    },
+  }) as Context;
+}
+
+// intl()'s plugins, with each path its check plugin's buildStart passes to `addWatchFile` recorded (`recording`).
 function recordWatchFiles() {
   const watched = new Set<string>();
   const plugins = intl().map((plugin): Plugin => {
@@ -85,24 +97,30 @@ function recordWatchFiles() {
     return {
       ...plugin,
       buildStart(options) {
-        const forward = this.addWatchFile.bind(this);
-        // SAFETY: Object.create types its result `any`. The object inherits every member of the hook's context and
-        // overrides only addWatchFile, which records the path and forwards the call.
-        const context = Object.create(this, {
-          addWatchFile: {
-            value: (id: string) => {
-              watched.add(id);
-              forward(id);
-            },
-          },
-        }) as ThisParameterType<typeof buildStart>;
-
-        return buildStart.call(context, options);
+        return buildStart.call(recording(this, watched), options);
       },
     };
   });
 
   return { plugins, watched };
+}
+
+// intlCatalogs(), with each path its load hook passes to `addWatchFile` recorded (`recording`).
+function recordLoadWatchFiles() {
+  const watched = new Set<string>();
+  const plugin = intlCatalogs();
+  const { load: hook } = plugin;
+  const load = hook === undefined || !("handler" in hook) ? hook : hook.handler;
+
+  return {
+    plugin: {
+      ...plugin,
+      load(id, options) {
+        return load?.call(recording(this, watched), id, options);
+      },
+    } satisfies Plugin,
+    watched,
+  };
 }
 
 // An inert entry (no message) and, in each of `dirs`, its bundle as a build writes it, with the config's `include`
@@ -142,8 +160,7 @@ function bundleBuild(
 }
 
 // Unit under test: the intl() build plugin in `vite build --watch`. Oracle: the check's problem codes, Intl's currency
-// rules and Rolldown's poll watcher (or the platform's own, where a test names it), which reports a change only to a
-// file the build watches.
+// rules and Rolldown's poll watcher, which reports a change only to a file the build watches.
 describe("intl() vite build watch", { timeout: 15_000 }, () => {
   it("checks the catalogs again after a watch rebuild, and rebuilds on a catalog-only repair", async ({
     project,
@@ -168,40 +185,37 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
   // `messages/nb.po -> ../shared/nb.po`, a catalog no module imports, so only the check's own watch of its inputs can
   // rebuild on it. Oracle, also: the check's problem codes. Staged before the watch starts: an untranslated message,
   // extracted through the link (the link stays), so the first run fails on it alone. The watch is proven live by an
-  // unchanged source the check read, saved until reported (`untilReported`): neither watcher reports a save made before
-  // it watches (the poll watcher takes its baseline on a scan after the first run's END, rolldown 1.2.19,
-  // crates/rolldown_fs_watcher/src/watcher.rs:58-70; a native watcher has no ready signal), and the source shares its
-  // registration with the catalog's, so the catalog is watched too. The repair then replaces the link with a file of
-  // its own, leaving the link's target as it was, and is saved once: its report at the link's path is awaited first, so
-  // no later run started by anything else can pass for it, then the run it starts passes. With a watch of the link and
-  // its target alone (main's plugin before #188 watched the target alone), the native watcher on macOS never reports
-  // the link's path (it watches a link at its target), and that row goes red at the report's wait.
-  it.for(WATCHERS)(
-    "rebuilds on a catalog-only repair saved by rename over a linked catalog path, on $watcher",
-    async ({ watch }, { project }) => {
-      linkCatalog(project);
-      project.write("src/page.tsx", component("Untranslated"));
-      await extract(project);
-      const [log] = await watchBuild(project, {}, watch);
-      expect(log).toBeDefined();
-      if (log === undefined) {
-        return;
-      }
-      await expect.poll(() => quiet(log), project.guard()).toBe(true);
-      expect(log.outcomes.at(-1)).toMatch(/TranslationMissing/u);
-      await untilReported(project, [log], "src/page.tsx", project.read("src/page.tsx"));
-      expect(log.outcomes.at(-1)).toMatch(/TranslationMissing/u);
-
-      const repaired = project
-        .read(PO)
-        .replace(`msgid "Untranslated"\nmsgstr ""`, `msgid "Untranslated"\nmsgstr "Uoversatt"`);
-      const from = log.changes.length;
-      writeNewer(project, `${PO}.next`, repaired, PO);
-      renameSync(project.path(`${PO}.next`), project.path(PO));
-      await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
-      await expect.poll(() => log.outcomes.at(-1), project.guard()).toBe("BUNDLE_END");
+  // unchanged source the check read, saved until reported (`untilReported`): the poll watcher reports no save made
+  // before it takes its baseline, on a scan after the first run's END (rolldown 1.2.19,
+  // crates/rolldown_fs_watcher/src/watcher.rs:58-70), and the source shares its registration with the catalog's, so
+  // the catalog is watched too. The repair then replaces the link with a file of its own, leaving the link's target as
+  // it was, and is saved once: its report at the link's path is awaited first, so no later run started by anything
+  // else can pass for it, then the run it starts passes. With a watch of the link's target alone (main's plugin before
+  // #188), the test goes red at the report's wait. The native watcher on macOS sees the rename only through the link's
+  // directory, whose registration the last block of this file asserts.
+  it("rebuilds on a catalog-only repair saved by rename over a linked catalog path", async ({ project }) => {
+    linkCatalog(project);
+    project.write("src/page.tsx", component("Untranslated"));
+    await extract(project);
+    const [log] = await watchBuild(project);
+    expect(log).toBeDefined();
+    if (log === undefined) {
+      return;
     }
-  );
+    await expect.poll(() => quiet(log), project.guard()).toBe(true);
+    expect(log.outcomes.at(-1)).toMatch(/TranslationMissing/u);
+    await untilReported(project, [log], "src/page.tsx", project.read("src/page.tsx"));
+    expect(log.outcomes.at(-1)).toMatch(/TranslationMissing/u);
+
+    const repaired = project
+      .read(PO)
+      .replace(`msgid "Untranslated"\nmsgstr ""`, `msgid "Untranslated"\nmsgstr "Uoversatt"`);
+    const from = log.changes.length;
+    writeNewer(project, `${PO}.next`, repaired, PO);
+    renameSync(project.path(`${PO}.next`), project.path(PO));
+    await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
+    await expect.poll(() => log.outcomes.at(-1), project.guard()).toBe("BUNDLE_END");
+  });
 
   // Unit under test: the check's watch of a configured catalog path in an output directory, each of its paths apart.
   // Oracle, also: the check's problem codes; by hand, the PO the link names lies outside every output, so a save to it
@@ -541,14 +555,15 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
   // (`dist -> out`, `out` being the output as the bundler resolves it), a path that is itself a link to a PO outside
   // the output. Oracle: Rolldown's poll watcher reports each change to a file the build watches at the path it was
   // registered at, and a change it reports starts a run; each run empties `dist` and copies `public` into it (vite
-  // 8.3.4, `prepareOutDirPlugin`), so a watched `dist/messages/nb.po` is reported after every run, in a loop: the
-  // exclusion of the outputs matches `out` alone. Idle, as for a bundle (above): every reported change is the entry, and
-  // every run passes. The catalog configured at that path (the check's watch), and imported through it with the
-  // catalogs where they lie (the catalog plugin's, whose module at that path is, once the copy replaces the link, no
-  // configured catalog). One bundle (`sharedConfigBuild`, as `catalogWatch` explains): of two identical tasks, the
-  // second resolves the import after the first one's copy, to the copy itself, which is no configured catalog either.
-  // With the link's own path watched, as neither of its paths lies in `out` as written, the test goes red on that path
-  // among the changes, and the import also on its failed runs.
+  // 8.3.4, `prepareOutDirPlugin`), so a watched `dist/messages/nb.po` is reported after every run, in a loop. Idle, as
+  // for a bundle (above): every reported change is the entry, and every run passes. The catalog configured at that path
+  // (the check's watch), and imported through it with the catalogs where they lie (the catalog plugin's, whose module
+  // at that path is, once the copy replaces the link, no configured catalog). One bundle (`sharedConfigBuild`, as
+  // `catalogWatch` explains): of two identical tasks, the second resolves the import after the first one's copy, to the
+  // copy itself, which is no configured catalog either. Two rules each keep the link's own path out: the outputs
+  // matched at `dist` as configured (by the exclusion and `isBuilt` alike), and `isBuilt`'s match through the links of
+  // the path's directory. With neither, the link's own path is watched, and the test goes red on that path among the
+  // changes, and the import also on its failed runs.
   it.for([
     {
       path: "a configured catalog path",
@@ -583,6 +598,70 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
       }
       await expect.poll(() => quiet(log), project.guard()).toBe(true);
       const entry = project.read("src/main.ts");
+      await untilReported(project, [log], "src/main.ts", entry);
+      await untilReported(project, [log], "src/main.ts", entry);
+
+      expect({
+        outcomes: log.runs.map((run) => run.outcomes.at(-1)),
+        changes: log.changes.filter((change) => change !== "src/main.ts"),
+      }).toEqual({ outcomes: log.runs.map(() => "BUNDLE_END"), changes: [] });
+    }
+  );
+
+  // Unit under test: the build plugins' watch of a configured catalog path that is a link, on the poll watcher, which
+  // stats the link's own path and so watches no directory for it. Oracle: Rolldown's poll watcher reports each change
+  // to a file the build watches, walking the links below a directory it watches, and a change it reports starts a run.
+  // Each row puts beside the link in `messages/` a file the build does not read: an output reached through a link
+  // there (`build.outDir` set at the link, or left at `dist`, the link's target), which every run rewrites, so a watch
+  // of `messages/` rebuilds in a loop; or an unrelated file, saved once after the first report of the entry. Idle, as
+  // for a bundle (above): the entry is saved as it is until reported, twice, and every reported change is the entry.
+  // With the directory holding the link watched on the poll watcher, the test goes red on the output's or the file's
+  // path among the changes.
+  it.for([
+    {
+      beside: "the output directory, configured through a link",
+      prepare: (project: Project): BuildEnvironmentOptions => {
+        symlinkSync("../dist", project.path("messages/output"));
+
+        return { outDir: "messages/output" };
+      },
+      save: (_project: Project) => undefined,
+    },
+    {
+      beside: "a link to the output directory",
+      prepare: (project: Project): BuildEnvironmentOptions => {
+        symlinkSync("../dist", project.path("messages/build"));
+
+        return {};
+      },
+      save: (_project: Project) => undefined,
+    },
+    {
+      beside: "an unrelated file",
+      prepare: (project: Project): BuildEnvironmentOptions => {
+        project.write("messages/notes.txt", "Before");
+
+        return {};
+      },
+      save: (project: Project) => {
+        writeNewer(project, "messages/notes.txt", "After an unrelated edit");
+      },
+    },
+  ])(
+    "does not rebuild on $beside beside a linked catalog path, on the poll watcher",
+    async ({ prepare, save }, { project }) => {
+      linkCatalog(project);
+      project.write("dist/.keep", "");
+      const build = prepare(project);
+      const [log] = await watchBuild(project, { builder: { sharedConfigBuild: true } }, BUILD_WATCH, build);
+      expect(log).toBeDefined();
+      if (log === undefined) {
+        return;
+      }
+      await expect.poll(() => quiet(log), project.guard()).toBe(true);
+      const entry = project.read("src/main.ts");
+      await untilReported(project, [log], "src/main.ts", entry);
+      save(project);
       await untilReported(project, [log], "src/main.ts", entry);
       await untilReported(project, [log], "src/main.ts", entry);
 
@@ -637,7 +716,7 @@ function readsDenied(): boolean {
 // timeout with every 2 s step a save adds, so no write's own time (the clock's) reaches it while the test runs.
 const SEED_AHEAD_S = 3600;
 
-// A `vite build --watch` with `intlCatalogs()` alone (and `more` plugins after it), on `watch`, of an entry that
+// A `vite build --watch` with `catalogs` (`intlCatalogs()`) alone (and `more` plugins after it), on `watch`, of an entry that
 // re-exports the PO import `specifier`, once its first run has ended. One bundle, so one poll watcher: without `sharedConfigBuild`, Vite 8.3.4's builder resolves the
 // inline config again for each environment (`createBuilder`), and that resolution doubles `build.lib.formats` to
 // `["es", "es"]`, so Rolldown runs two identical tasks, each on a poll watcher of its own that reports each save once,
@@ -647,13 +726,17 @@ const SEED_AHEAD_S = 3600;
 async function catalogWatch(
   project: Project,
   specifier: string,
-  { watch = BUILD_WATCH, more = [] }: { watch?: BuildEnvironmentOptions["watch"]; more?: Array<Plugin> } = {}
+  {
+    watch = BUILD_WATCH,
+    catalogs = intlCatalogs(),
+    more = [],
+  }: { watch?: BuildEnvironmentOptions["watch"]; catalogs?: Plugin; more?: Array<Plugin> } = {}
 ): Promise<WatchLog> {
   project.write("src/page.tsx", `export { default as C } from ${JSON.stringify(specifier)};\n`);
   const builds = await watchBuild(
     project,
     {
-      plugins: [intlCatalogs(), ...more],
+      plugins: [catalogs, ...more],
       builder: { sharedConfigBuild: true },
       resolve: { alias: { "@messages": canonicalPath(project, "messages") } },
     },
@@ -780,27 +863,6 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
     }
   );
 
-  // The save by rename over the link, on the platform's own watcher, Vite's default. The entry, registered with the PO
-  // in one commit, is saved until reported, which proves the watch live (a native watcher has no ready signal); then
-  // the rename is saved once, its report at the link's path awaited before the bundle's text, so no run started by a
-  // late report of the entry can pass for it. With the link and its target watched alone, the native watcher on macOS
-  // never reports the link's path (FSEvents watches a link at its target), and the test goes red at the report's wait;
-  // Linux's inotify watches every registered path's directory and reports it.
-  it("rebuilds ../messages/nb.po through a linked catalog path on a save by rename, on the default watcher", async ({
-    project,
-  }) => {
-    const po = linkCatalog(project);
-    const log = await catalogWatch(project, "../messages/nb.po", { watch: {} });
-    expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
-    await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
-
-    const from = log.changes.length;
-    writeNewer(project, `${PO}.next`, translated(po, "Edited by rename"), PO);
-    renameSync(project.path(`${PO}.next`), project.path(PO));
-    await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
-    await untilEmitted(project, "Edited by rename");
-  });
-
   // Unit under test: which file the hook keeps as a linked catalog's module: the link's path only where Vite's result is
   // the file proven to be it. Oracle, by hand: a resolver that picks `sv.po` for the linked `nb.po`'s specifier from the
   // second run on, so that run's bundle holds the Swedish translation. With the link's path kept as the id once proven,
@@ -825,6 +887,44 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
     swedish = true;
     await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
     await untilEmitted(project, "Hejsan");
+  });
+
+  // The same, for a request never proven: a new import, `../messages/nb.po?previous`, that a resolver sends to the
+  // link's old target once a rename over the link has replaced it, by then the `sv` catalog (`messages/sv.po` links
+  // to it). Oracle, by hand: that target still holds "Hei", the link's own path "Ny etter lagring", so the bundle holds
+  // "Hei" once a run compiled the new import from the resolver's file. With the proof kept per link path, whatever the
+  // request, the target the first run proved the link to be is taken for the link again, the bundle holds the
+  // Norwegian text, and the test goes red at its last wait.
+  it("keeps the catalog a resolver picks for a new request to a linked catalog's old target", async ({
+    project,
+  }) => {
+    const po = linkCatalog(project);
+    const pick: Plugin = {
+      name: "pick-previous",
+      enforce: "pre",
+      resolveId(source) {
+        return source === "../messages/nb.po?previous" ? canonicalPath(project, "shared/nb.po") : null;
+      },
+    };
+    const log = await catalogWatch(project, "../messages/nb.po", { more: [pick] });
+    await untilEmitted(project, "Hei");
+
+    await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
+    const from = log.changes.length;
+    writeNewer(project, `${PO}.next`, translated(po, "Ny etter lagring"), PO);
+    renameSync(project.path(`${PO}.next`), project.path(PO));
+    await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
+    await untilEmitted(project, "Ny etter lagring");
+
+    symlinkSync("../shared/nb.po", project.path("messages/sv.po"));
+    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb", "sv"] }));
+    await untilReported(
+      project,
+      [log],
+      "src/page.tsx",
+      'export { default as C } from "../messages/nb.po?previous";\n'
+    );
+    await untilEmitted(project, "Hei");
   });
 
   // A link to a file that is no PO keeps Vite's result: `messages/nb.po -> ../shared/nb.pot` imported `?raw` is the
@@ -925,4 +1025,164 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
       changes: log.changes.filter((change) => change !== "src/main.ts"),
     }).toEqual({ outcomes: log.runs.map(() => "BUNDLE_END"), changes: [] });
   });
+});
+
+// The directories among `paths`, each as registered (one reached through a link included).
+function directories(paths: ReadonlySet<string>): Array<string> {
+  return [...paths].filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true);
+}
+
+// Whether the build watch here runs the native watcher on macOS, the one that watches a link at its target.
+const FSEVENTS = process.platform === "darwin";
+
+// What the check's buildStart registers in the first run of a `vite build --watch` on `watch` and `build`, whose check
+// passes.
+async function checkRegistrations(
+  project: Project,
+  watch: BuildEnvironmentOptions["watch"],
+  build: BuildEnvironmentOptions
+): Promise<ReadonlySet<string>> {
+  const { plugins, watched } = recordWatchFiles();
+  const [log] = await watchBuild(project, { plugins, builder: { sharedConfigBuild: true } }, watch, build);
+  if (log === undefined) {
+    throw new Error("expected one environment's watch build");
+  }
+  await expect.poll(() => quiet(log), project.guard()).toBe(true);
+  expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
+
+  return watched;
+}
+
+// What the catalog plugin's load registers in the first run of a `vite build --watch` on `watch` (`catalogWatch`) of
+// an entry that imports the configured catalog by a relative path.
+async function loadRegistrations(
+  project: Project,
+  watch: BuildEnvironmentOptions["watch"]
+): Promise<ReadonlySet<string>> {
+  const { plugin, watched } = recordLoadWatchFiles();
+  const log = await catalogWatch(project, "../messages/nb.po", { watch, catalogs: plugin });
+  expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
+
+  return watched;
+}
+
+// The configured catalog path as a link (`linkCatalog`), built with the default options.
+function linkedOnly(project: Project): BuildEnvironmentOptions {
+  linkCatalog(project);
+
+  return {};
+}
+
+// Unit under test: what both hooks register for a catalog path that is a link (#188): the directory holding it, at its
+// path as named and its real path, only for the native watcher on macOS, which watches a link at its target and so
+// reports a rename over it only through its directory; not on the poll watcher, which stats the link's own path, nor on
+// Linux's inotify, which watches each registered path's directory already, nor for a catalog path that is no link, nor
+// where the directory holds an output directory at its configured path (`outDir: "messages/output"`, a link to
+// `../dist`), whose writes it would report. Asserted on what each hook passes to `addWatchFile` in the first run
+// (`recording`), with no wait on an event: FSEvents may replace a rename's event with a rescan notice, which Rolldown
+// 1.2.19 drops, as `watch-native.test.ts` keeps macOS out of its native test for. Oracle, by hand: the directories each
+// row's project holds, and the platform it runs on. The check's buildStart registers for the configured catalog, the
+// catalog plugin's load for the PO an entry imports through the link (`resolveId` keeps it at the link's path). With no
+// directory registered (the plugin before this registration), the macOS rows on the default watcher that expect it go
+// red; with it registered whatever the watcher, the poll rows go red everywhere and the default ones on Linux; with it
+// registered for every catalog, the row of a plain catalog; with the outputs matched at their real paths alone, the row
+// of the output beside the link, on macOS.
+describe("build watch registration of a linked catalog's directory", { timeout: 15_000 }, () => {
+  const holding = (project: Project) => (FSEVENTS ? [canonicalPath(project, "messages")] : []);
+  const none = (_project: Project): Array<string> => [];
+
+  it.for([
+    {
+      catalog: "a linked catalog path",
+      hook: "the check",
+      register: checkRegistrations,
+      registers: "its directory on macOS alone",
+      watcher: "the default watcher",
+      watch: {},
+      prepare: linkedOnly,
+      expected: holding,
+    },
+    {
+      // Named through a directory link, so the directory's named and real paths differ.
+      catalog: "a linked catalog path in a linked directory",
+      hook: "the check",
+      register: checkRegistrations,
+      registers: "its directory at both paths on macOS alone",
+      watcher: "the default watcher",
+      watch: {},
+      prepare: (project: Project): BuildEnvironmentOptions => {
+        linkCatalog(project);
+        symlinkSync("messages", project.path("catalogs"));
+        project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, catalogs: "catalogs/{locale}.po" }));
+
+        return {};
+      },
+      expected: (project: Project) =>
+        FSEVENTS ? [canonicalPath(project, "catalogs"), canonicalPath(project, "messages")] : [],
+    },
+    {
+      catalog: "a linked catalog path",
+      hook: "the check",
+      register: checkRegistrations,
+      registers: "no directory",
+      watcher: "the poll watcher",
+      watch: BUILD_WATCH,
+      prepare: linkedOnly,
+      expected: none,
+    },
+    {
+      catalog: "a catalog path that is no link",
+      hook: "the check",
+      register: checkRegistrations,
+      registers: "no directory",
+      watcher: "the default watcher",
+      watch: {},
+      prepare: (_project: Project): BuildEnvironmentOptions => ({}),
+      expected: none,
+    },
+    {
+      catalog: "a linked catalog path beside the output directory configured through a link",
+      hook: "the check",
+      register: checkRegistrations,
+      registers: "no directory",
+      watcher: "the default watcher",
+      watch: {},
+      prepare: (project: Project): BuildEnvironmentOptions => {
+        linkCatalog(project);
+        project.write("dist/.keep", "");
+        symlinkSync("../dist", project.path("messages/output"));
+
+        return { outDir: "messages/output" };
+      },
+      expected: none,
+    },
+    {
+      catalog: "a linked catalog path",
+      hook: "the catalog load",
+      register: loadRegistrations,
+      registers: "its directory on macOS alone",
+      watcher: "the default watcher",
+      watch: {},
+      prepare: linkedOnly,
+      expected: holding,
+    },
+    {
+      catalog: "a linked catalog path",
+      hook: "the catalog load",
+      register: loadRegistrations,
+      registers: "no directory",
+      watcher: "the poll watcher",
+      watch: BUILD_WATCH,
+      prepare: linkedOnly,
+      expected: none,
+    },
+  ])(
+    "registers $registers for $catalog from $hook, on $watcher",
+    async ({ register, watch, prepare, expected }, { project }) => {
+      const build = prepare(project);
+      const registered = await register(project, watch, build);
+
+      expect(directories(registered).toSorted()).toEqual(expected(project).toSorted());
+    }
+  );
 });
