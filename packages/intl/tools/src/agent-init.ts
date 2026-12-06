@@ -4,12 +4,13 @@
 import * as Effect from "effect/Effect";
 import { join } from "node:path";
 
-import { CatalogFiles, decodeUtf8, sameBytes } from "./catalog-files";
+import { CatalogFiles, sameBytes } from "./catalog-files";
 import { dieOnUnclassifiedIo, refuseCommand } from "./command-run";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
 import { readConfig } from "./project-config-read";
 import { Reporter } from "./reporter";
+import { decodeUtf8 } from "./utf8";
 
 /** The file the block goes in, beside the config: the name coding agents read, not ours to prefix. */
 const AGENTS_MD = "AGENTS.md";

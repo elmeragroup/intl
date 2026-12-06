@@ -1,7 +1,18 @@
 import { describe, expect } from "@effect/vitest";
+import { Buffer } from "node:buffer";
 import type { ChildProcess } from "node:child_process";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { execPath } from "node:process";
 import { Readable } from "node:stream";
@@ -232,6 +243,36 @@ msgstr ""
 
     project.write("src/broken.tsx", component("Fixed"));
     await expect.poll(() => project.read("messages/nb.po"), project.guard()).toContain(`msgid "Fixed"`);
+  });
+
+  // A catalog the watch left holding a literal U+FFFD (EF BF BD), which an editor saves again in Windows-1252: the same
+  // text but that character, now an isolated 0xE9. Only the catalog's bytes change, no source. Read leniently, the save
+  // reads as the very text the sync left, so the watch would take it for its own write and never sync. Oracle: the
+  // contract by hand (#146): the save is a change, so the next sync reads the catalog and refuses it, printing the
+  // CatalogUnreadable problem naming the catalog in its printed form (problem.ts), and keeps the file byte for byte.
+  it("syncs a catalog saved as not UTF-8, prints its problem, and keeps its bytes", async ({ project }) => {
+    await extractTranslated(project, [["Hello", "Caf\uFFFD"]]);
+    // A message pending, so the first sync writes the catalog and leaves a record of the text it wrote: a watch whose
+    // first sync failed holds none, and would sync on any change, lenient or not.
+    project.write("src/new.tsx", component("New"));
+    const { startup, output } = await startWatch(project);
+    expect(startup()).toBe(
+      `wrote messages/nb.po\nwatching ${realpathSync(project.root)} for message changes; Ctrl-C stops\n`
+    );
+    const utf8 = readFileSync(project.path("messages/nb.po"));
+    const at = utf8.indexOf(Buffer.from("\uFFFD", "utf8"));
+    const saved = Buffer.concat([utf8.subarray(0, at), Buffer.from([0xe9]), utf8.subarray(at + 3)]);
+    writeFileSync(project.path("messages/nb.po"), saved);
+    await expect
+      .poll(() => output().stderr, project.guard())
+      .toContain(
+        "messages/nb.po: CatalogUnreadable: messages/nb.po cannot be read: not UTF-8 text\n  fix: save messages/nb.po as UTF-8\n"
+      );
+
+    expect({ found: at > 0, bytes: readFileSync(project.path("messages/nb.po")) }).toEqual({
+      found: true,
+      bytes: saved,
+    });
   });
 
   it("ends a 300-file burst with every new message and every existing translation", async ({ project }) => {

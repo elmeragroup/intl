@@ -15,7 +15,7 @@ import {
   sameBytes,
   sharedCatalogProblems,
 } from "./catalog-files";
-import type { CatalogContent, CatalogPlan, CatalogText, WrittenCatalog } from "./catalog-plan";
+import type { CatalogPlan, CatalogSnapshot, CatalogRead, WrittenCatalog } from "./catalog-plan";
 import { catalogShared, mergeCatalogs } from "./catalog-plan";
 import type { UnusedEntries } from "./po";
 import type { Problem } from "./problem";
@@ -226,7 +226,7 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   // is a string of its own, which the config guarantees (`sharedCatalogPath`: unique locale identifiers, no `..` after
   // `{locale}`), and no two name one file (`sharedCatalogProblems`), so each is read once with no dedupe. A write can
   // still make a path reach another's file (a directory it creates completes a link), which each write checks itself.
-  const catalogs: Array<CatalogText> = [];
+  const catalogs: Array<CatalogRead> = [];
   for (const locale of config.locales) {
     catalogs.push(yield* readCatalog(config, locale));
   }
@@ -318,7 +318,7 @@ type Ending = "completed" | "superseded";
  * @returns The record.
  */
 function captureRecord(sync: {
-  readonly read: ReadonlyMap<string, CatalogContent | undefined>;
+  readonly read: ReadonlyMap<string, CatalogSnapshot | undefined>;
   readonly written: ReadonlyMap<string, string>;
   readonly own: OwnWrites;
   readonly ended: Ending;
@@ -341,6 +341,7 @@ function captureRecord(sync: {
     untouched: (path) => {
       const ours = texts.get(path);
 
+      // A catalog that is not UTF-8 reads as undefined, never the sync's own: the next sync reads it and refuses it.
       return ours !== undefined && readRegularText(path) === ours;
     },
   };

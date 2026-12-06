@@ -199,29 +199,218 @@ describe("extract writes over a catalog saved while it runs", () => {
       expect(nb).toMatch(/msgid "Hello"\nmsgstr ""\n[\s\S]*msgid "Ready"\nmsgstr ""/u);
     })
   );
-});
 
-// A catalog in sync whose bytes are not all UTF-8 (a translator's Latin-1 `å`, the lone byte 0xE5) reads, decoded
-// leniently, as the text `extract` would write. Unit under test: `oneShot("extract")` on the project's services on
-// Node. Oracle: the contract by hand (a catalog that already holds its text is not written): nothing is written, and
-// the catalog keeps its bytes, the 0xE5 included, never U+FFFD in its place.
-describe("extract on a catalog in sync that is not all UTF-8", () => {
-  it.effect("leaves its bytes as they are", ({ project }) =>
+  // A save after the planning read that is not UTF-8 is overwritten too, as the changeset documents, not refused: its
+  // bytes are not the planned text's, even where a lenient decoding reads them alike (a lone 0xE9 and the planned
+  // U+FFFD, EF BF BD, both decode to U+FFFD), so the write is never reported unchanged while the bytes differ.
+  it.effect("writes its planned catalog over a save after its read that is not UTF-8", ({ project }) =>
     Effect.gen(function* () {
       yield* run(project, "extract", CatalogFiles.layer());
-      const nb = project.path("messages/nb.po");
-      const latin1 = Buffer.from(
-        readFileSync(nb, "latin1").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "P\u00E5"`),
-        "latin1"
+      const path = project.path("messages/nb.po");
+      const planned = Buffer.from(
+        readFileSync(path, "utf8").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "Caf\uFFFD"`),
+        "utf8"
       );
-      writeFileSync(nb, latin1);
+      writeFileSync(path, planned);
+      const replacement = Buffer.from([0xef, 0xbf, 0xbd]);
+      const at = planned.indexOf(replacement);
+      const saved = Buffer.concat([planned.subarray(0, at), Buffer.from([0xe9]), planned.subarray(at + 3)]);
+
+      // The collision this test depends on: decoded leniently, the save is the planned text, though its bytes differ.
+      expect({
+        lenient: saved.toString("utf8") === planned.toString("utf8"),
+        sameBytes: saved.equals(planned),
+      }).toEqual({
+        lenient: true,
+        sameBytes: false,
+      });
+      const { exit, output } = yield* run(
+        project,
+        "extract",
+        afterFirst(project, "read", () => {
+          writeFileSync(path, saved);
+        })
+      );
+
+      expect({ exit, output, nb: readFileSync(path) }).toEqual({
+        exit: Exit.succeed("ok"),
+        output: "1 messages; wrote 1 file(s)\n",
+        nb: planned,
+      });
+    })
+  );
+});
+
+// A catalog whose bytes are not all UTF-8: a translator's editor saved "Hello"'s msgstr in Windows-1252, its `é` the
+// byte 0xE9, isolated: it would start a three-byte UTF-8 sequence, but the ASCII `"` after it ends that sequence.
+// Decoded leniently, that byte reads as U+FFFD, and a write of that text would put U+FFFD in its place for good (#146).
+// Unit under test: `oneShot("extract")` and `oneShot("check")` on the project's services on Node. Oracle: the contract
+// by hand: the catalog is refused as `CatalogUnreadable` "not UTF-8 text", naming the file, with the fix to save it as
+// UTF-8 (the problem's printed form, problem.ts), and before anything is written, so every catalog keeps its bytes; a
+// correctly encoded U+FFFD (EF BF BD) is UTF-8 like any other character, and reads as it is.
+describe("a catalog that is not UTF-8", () => {
+  const unreadable = (file: string) =>
+    `${file}: CatalogUnreadable: ${file} cannot be read: not UTF-8 text\n  fix: save ${file} as UTF-8\n`;
+
+  // The locale's catalog with "Hello" translated as `text`, encoded as `encoding`: every other character is ASCII.
+  const translated = (project: Project, locale: string, text: string, encoding: "latin1" | "utf8") => {
+    const path = project.path(`messages/${locale}.po`);
+    const bytes = Buffer.from(
+      readFileSync(path, "utf8").replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "${text}"`),
+      encoding
+    );
+    writeFileSync(path, bytes);
+
+    return bytes;
+  };
+
+  // A catalog in sync: a lenient read would find nothing to write, so this is the refusal alone.
+  it.effect("extract refuses it in sync, its bytes as they were", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      const bytes = translated(project, "nb", "Caf\u00E9", "latin1");
       const { exit, output } = yield* run(project, "extract", CatalogFiles.layer());
 
-      expect({ exit, output, bytes: readFileSync(nb) }).toEqual({
-        exit: Exit.succeed("ok"),
-        output: "1 messages; wrote 0 file(s)\n",
-        bytes: latin1,
+      expect(bytes).toContain(0xe9);
+      expect({ exit, output, bytes: readFileSync(project.path("messages/nb.po")) }).toEqual({
+        exit: Exit.succeed("problems"),
+        output: `${unreadable("messages/nb.po")}1 messages; wrote 0 file(s)\n`,
+        bytes,
       });
+    })
+  );
+
+  // The earlier locale's rewrite is due (a new message), the later one's catalog is not UTF-8: the plan is refused
+  // whole, so the earlier catalog is not written either.
+  it.effect("extract writes no catalog when a later one is not UTF-8", ({ project }) =>
+    Effect.gen(function* () {
+      project.write(
+        "elmera-intl.json",
+        '{ "include": ["src/**/*.{ts,tsx}"], "catalogs": "messages/{locale}.po", "locales": ["nb", "sv"] }'
+      );
+      yield* run(project, "extract", CatalogFiles.layer());
+      project.write("src/ready.tsx", component("Ready"));
+      const nb = readFileSync(project.path("messages/nb.po"));
+      const sv = translated(project, "sv", "Caf\u00E9", "latin1");
+      const { exit, output } = yield* run(project, "extract", CatalogFiles.layer());
+
+      expect({
+        exit,
+        output,
+        nb: readFileSync(project.path("messages/nb.po")),
+        sv: readFileSync(project.path("messages/sv.po")),
+      }).toEqual({
+        exit: Exit.succeed("problems"),
+        output: `${unreadable("messages/sv.po")}2 messages; wrote 0 file(s)\n`,
+        nb,
+        sv,
+      });
+    })
+  );
+
+  // Saved as UTF-8 again right after the rules read it, so the refusal is the rules read's own: a compile's read of
+  // the PO would find it valid.
+  it.effect("check reports it", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      const path = project.path("messages/nb.po");
+      const valid = readFileSync(path, "utf8").replace(
+        `msgid "Hello"\nmsgstr ""`,
+        `msgid "Hello"\nmsgstr "Caf\u00E9"`
+      );
+      translated(project, "nb", "Caf\u00E9", "latin1");
+      let restored = false;
+      const { exit, output } = yield* run(
+        project,
+        "check",
+        afterFirst(project, "read", () => {
+          writeFileSync(path, valid, "utf8");
+          restored = true;
+        })
+      );
+
+      expect({ restored, exit, output }).toEqual({
+        restored: true,
+        exit: Exit.succeed("problems"),
+        output: `${unreadable("messages/nb.po")}1 messages; 1 problem(s)\n`,
+      });
+    })
+  );
+
+  // `check` reads each PO again to compile it (above). A save in Windows-1252 after its rules' read is refused at nb's
+  // compile, once: the English pass, which compiles from nb's PO, does not read a refused file again. Left in place, a
+  // second read would report it twice; removed after nb's compile read it, a second read would crash the run on its
+  // ENOENT, the problem lost.
+  it.effect.each([
+    { after: "left in place", removeAfterCompileRead: false },
+    { after: "removed after its first compile read", removeAfterCompileRead: true },
+  ])(
+    "check reports it once when saved after the rules read it, then $after",
+    ({ removeAfterCompileRead }, { project }) =>
+      Effect.gen(function* () {
+        yield* run(project, "extract", CatalogFiles.layer());
+        translated(project, "nb", "Hei", "utf8");
+        const nb = project.path("messages/nb.po");
+        const saved = Buffer.from(
+          readFileSync(nb, "utf8").replace(`msgstr "Hei"`, `msgstr "Caf\u00E9"`),
+          "latin1"
+        );
+        let compileReads = 0;
+        const files = wrapped((live) => ({
+          ...live,
+          read: (path: string) =>
+            live.read(path).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (path === nb) {
+                    writeFileSync(nb, saved);
+                  }
+                })
+              )
+            ),
+          readExisting: (path: string) =>
+            live.readExisting(path).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (path === nb) {
+                    compileReads += 1;
+
+                    if (removeAfterCompileRead) {
+                      rmSync(nb);
+                    }
+                  }
+                })
+              )
+            ),
+        }));
+        const { exit, output } = yield* run(project, "check", files);
+
+        expect({ compileReads, exit, output }).toEqual({
+          compileReads: 1,
+          exit: Exit.succeed("problems"),
+          output: `${unreadable("messages/nb.po")}1 messages; 1 problem(s)\n`,
+        });
+      })
+  );
+
+  it.effect("extract and check read a U+FFFD encoded as UTF-8 as it is", ({ project }) =>
+    Effect.gen(function* () {
+      yield* run(project, "extract", CatalogFiles.layer());
+      translated(project, "nb", "Caf\uFFFD", "utf8");
+      const checked = yield* run(project, "check", CatalogFiles.layer());
+      project.write("src/ready.tsx", component("Ready"));
+      const extracted = yield* run(project, "extract", CatalogFiles.layer());
+
+      expect({ checked: checked.exit, extracted: extracted.exit }).toEqual({
+        checked: Exit.succeed("ok"),
+        extracted: Exit.succeed("ok"),
+      });
+      // Bytes, not text: read leniently, a Windows-1252 `é` would read as U+FFFD too.
+      const nb = readFileSync(project.path("messages/nb.po"));
+      expect({
+        hello: nb.includes(Buffer.from(`msgid "Hello"\nmsgstr "Caf\uFFFD"`, "utf8")),
+        ready: nb.includes(Buffer.from(`msgid "Ready"\nmsgstr ""`, "utf8")),
+      }).toEqual({ hello: true, ready: true });
     })
   );
 });

@@ -17,12 +17,18 @@ type LoaderContext = {
 };
 
 /**
+ * The loader takes the file's bytes, not text the host decoded (webpack's `raw` loader flag, which loader-runner and
+ * Turbopack honour): the import decodes them strictly, so a PO that is not UTF-8 fails rather than compile U+FFFD.
+ */
+export const raw = true;
+
+/**
  * Compile one PO file to the module exporting its catalog, for the locale its path names (or English, with
  * `?source`, when `en` is not configured), with the app's `formats`.
  *
- * @param po - The file's text.
+ * @param po - The file's bytes (`raw`).
  */
-export default function poLoader(this: LoaderContext, po: string): void {
+export default function poLoader(this: LoaderContext, po: Uint8Array): void {
   void run(this, po, this.async());
 }
 
@@ -33,7 +39,7 @@ export default function poLoader(this: LoaderContext, po: string): void {
 // module with Node's sync fs and keeps the formats memo for the worker's life (project-formats.ts).
 async function run(
   context: LoaderContext,
-  po: string,
+  po: Uint8Array,
   callback: (error: Error | null, code?: string) => void
 ): Promise<void> {
   let outcome: CatalogImport["outcome"];
@@ -54,7 +60,7 @@ async function run(
 // The import's outcome, every dependency it reports inside Turbopack's roots registered first, failed or not. Turbopack
 // fails an import on a dependency outside its roots with its own error, before the callback's, so the loader registers
 // none and fails the import with the placement instead, whatever its own outcome.
-function compile(context: LoaderContext, po: string): CatalogImport["outcome"] {
+function compile(context: LoaderContext, po: Uint8Array): CatalogImport["outcome"] {
   const { config, source, roots } = context.getOptions();
   const { dependencies, outcome } = compileCatalogImport({
     config,

@@ -1,6 +1,8 @@
-import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { mkdirSync, readFile, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 
 import type { Catalog } from "@elmeragroup/intl/core";
@@ -45,7 +47,7 @@ type Loaded = {
 };
 
 // Turbopack's webpack-loader call: the loader's options, the file (relative to the project, or absolute), and its result
-// through `async()`.
+// through `async()`. The loader is `raw`, so it is handed the PO's bytes.
 async function load(project: Project, resource: string, given?: PoLoaderOptions): Promise<Loaded> {
   const options = given ?? { config: project.path("elmera-intl.json"), source: false };
   const done = Promise.withResolvers<Loaded>();
@@ -61,7 +63,7 @@ async function load(project: Project, resource: string, given?: PoLoaderOptions)
         done.resolve({ error, code, dependencies: new Set(dependencies) });
       },
     },
-    PO
+    Buffer.from(PO)
   );
 
   return project.within(done.promise, "the loader's callback");
@@ -167,6 +169,93 @@ it("fails under an invalid config, depending on the config", async ({ project })
   expect(error).not.toBeNull();
   expect(dependencies).toEqual(new Set([project.path("elmera-intl.json")]));
 });
+
+const STRICT_ROWS = [
+  {
+    encoding: "latin1",
+    text: "Caf\u00E9",
+    outcome: {
+      error:
+        "intl/nb.po: CatalogUnreadable: intl/nb.po cannot be read: not UTF-8 text\n  fix: save intl/nb.po as UTF-8",
+    },
+  },
+  { encoding: "utf8", text: "Caf\uFFFD", outcome: { hello: "Caf\uFFFD" } },
+] as const;
+
+// The nb PO translating "Hello" as `text`, in `encoding`: every other character is ASCII.
+function helloPo(text: string, encoding: "latin1" | "utf8"): Buffer {
+  return Buffer.from(
+    formatPo("nb", [
+      { source: "Hello", context: undefined, translation: text, references: [], comments: [], flags: [] },
+    ]),
+    encoding
+  );
+}
+
+/** What a compile ended with, as the rows state it: the failure's text, or how the catalog renders "Hello". */
+type StrictOutcome = { readonly error: string } | { readonly hello: string };
+
+async function strictOutcome(error: Error | null, code: string | undefined): Promise<StrictOutcome> {
+  if (error !== null) {
+    return { error: error.message };
+  }
+
+  const module: unknown = await import(`data:text/javascript,${encodeURIComponent(code ?? "")}`);
+  // SAFETY: the loader's module default is the compiled catalog this test renders; a wrong value fails the render.
+  const catalog = new Map<string, unknown>(Object.entries(new Object(module))).get("default") as Catalog;
+
+  return { hello: createIntl({ locale: "nb", catalog, timeZone: "UTC" }).t("Hello") };
+}
+
+/** The part of loader-runner's API the row below uses. */
+type RunLoaders = (
+  options: {
+    readonly resource: string;
+    readonly loaders: ReadonlyArray<{ readonly loader: string; readonly options: PoLoaderOptions }>;
+    readonly context: { readonly getOptions: () => PoLoaderOptions };
+    readonly readResource: typeof readFile;
+  },
+  callback: (error: Error | null, result: { readonly result?: ReadonlyArray<string> } | undefined) => void
+) => void;
+
+// Unit under test: the built loader, as withIntl's rule names it (dist/tools/po-loader.js beside the built
+// `/next/plugin` entry), run by the loader runner Next ships, which reads the file and hands a loader its bytes only
+// when the module exports `raw`. Oracle: the contract by hand (#146): bytes that are not UTF-8 (a Windows-1252 `é`, an
+// isolated 0xE9) fail the import with the CatalogUnreadable problem naming the PO, in its printed form (problem.ts),
+// where a lenient decoding would compile U+FFFD in the byte's place; a correctly encoded U+FFFD (EF BF BD) is UTF-8,
+// and renders as it is. That row also guards `raw`: given text, the loader cannot decode it strictly, and refuses.
+const BUILT_LOADER = fileURLToPath(new URL("../../dist/tools/po-loader.js", import.meta.url));
+// SAFETY: Next's compiled loader-runner is loader-runner itself, whose `runLoaders` takes these options and passes the
+// loader's results through, here the one module code the loader calls back with; a wrong shape fails every row.
+const { runLoaders } = require(join(NEXT, "dist/compiled/loader-runner")) as {
+  readonly runLoaders: RunLoaders;
+};
+
+it.for(STRICT_ROWS)(
+  "reads a PO whose msgstr is $text in $encoding strictly, through loader-runner and the built loader",
+  async ({ encoding, text, outcome }, { project }) => {
+    useMoney(project, "NOK");
+    mkdirSync(project.path("intl"), { recursive: true });
+    writeFileSync(project.path("intl/nb.po"), helloPo(text, encoding));
+    const options: PoLoaderOptions = { config: project.path("elmera-intl.json"), source: false };
+    const done = Promise.withResolvers<{ readonly error: Error | null; readonly code: string | undefined }>();
+    runLoaders(
+      {
+        resource: project.path("intl/nb.po"),
+        loaders: [{ loader: BUILT_LOADER, options }],
+        context: { getOptions: () => options },
+        readResource: readFile,
+      },
+      (error, result) => {
+        // The built loader's one result is its module's code, a string.
+        done.resolve({ error, code: result?.result?.[0] });
+      }
+    );
+    const { error, code } = await project.within(done.promise, "loader-runner's callback");
+
+    expect(await strictOutcome(error, code)).toEqual(outcome);
+  }
+);
 
 // A project laid out for the placement rows: the Next app, which is Turbopack's root, at `app`, with its catalogs at
 // `app/intl`, and outside the root the directories `outside` and `other`.

@@ -4,7 +4,7 @@ import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import type { Formats, ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 
-import type { CatalogText } from "./catalog-plan";
+import type { CatalogRead } from "./catalog-plan";
 import {
   catalogMissingProblem,
   duplicateEntryProblem,
@@ -245,7 +245,7 @@ function categoryProblems(
  * @returns Every problem found, each naming its fix.
  */
 export function checkLocale(
-  catalog: CatalogText,
+  catalog: CatalogRead,
   sources: ReadonlyArray<CompiledSource>,
   formats: ResolvedFormats
 ): Array<Problem> {

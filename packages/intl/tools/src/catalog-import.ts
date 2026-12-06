@@ -11,6 +11,7 @@ import { describeProblem } from "./problem";
 import { catalogLocales, isSourceLocale } from "./project-catalogs";
 import { loadConfig } from "./project-config";
 import { loadFormats } from "./project-formats";
+import { decodeUtf8, notUtf8Problem } from "./utf8";
 
 /** One `*.po` import, as a host hands it over. */
 export type CatalogImportRequest = {
@@ -18,8 +19,11 @@ export type CatalogImportRequest = {
   readonly config: string;
   /** Absolute path of the imported PO. */
   readonly file: string;
-  /** The PO's text, read only once the config, the locale and the formats hold. A throw propagates as it is. */
-  readonly readPo: () => string;
+  /**
+   * The PO's bytes, read only once the config, the locale and the formats hold, and decoded strictly here: a PO that is
+   * not UTF-8 fails as `CatalogUnreadable`, as every command refuses it. A throw propagates as it is.
+   */
+  readonly readPo: () => Uint8Array;
   /** Compile the msgids as the English catalog (`?source`), when `en` is not configured. */
   readonly source: boolean;
 };
@@ -100,7 +104,13 @@ export function compileCatalogImport(request: CatalogImportRequest): CatalogImpo
     return failed(dependencies, new Error(describeProblem(formats.problem)));
   }
 
-  const compiled = compileCatalog(request.readPo(), request.source ? SOURCE_LOCALE : locale, {
+  const po = decodeUtf8(request.readPo());
+
+  if (po === undefined) {
+    return failed(dependencies, new Error(describeProblem(notUtf8Problem({ file, locale }))));
+  }
+
+  const compiled = compileCatalog(po, request.source ? SOURCE_LOCALE : locale, {
     formats: formats.formats,
   });
 

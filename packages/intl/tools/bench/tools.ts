@@ -8,6 +8,7 @@
 //   first call (a fresh worker or dev server, which evaluates the formats module in a child Node) and the mean of the
 //   calls after it. Each runs in its own process, so neither inherits the other's memo.
 // - Each built entry's cold import, in a fresh process: the cost a host pays to load the plugin or loader at all.
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -211,12 +212,12 @@ async function verifyCatalog(host: string, code: string | undefined, sample: num
   }
 }
 
-// Times one compile per PO revision, written to the catalog's path (where the Vite hook reads it) and passed as text
-// (as the loader receives it) before the clock starts; the original PO is restored afterwards.
+// Times one compile per PO revision, written to the catalog's path (where the Vite hook reads it) and passed as bytes
+// (as the loader receives them, `raw`) before the clock starts; the original PO is restored afterwards.
 async function timeCompiles(
   host: string,
   root: string,
-  compile: (po: string) => Promise<string | undefined>
+  compile: (po: Uint8Array) => Promise<string | undefined>
 ): Promise<CompileTimes> {
   const path = join(root, "messages/nb.po");
   const original = readFileSync(path, "utf8");
@@ -228,8 +229,9 @@ async function timeCompiles(
   const time = async (sample: number): Promise<number> => {
     const po = original.replace(PROBE_MSGSTR, `msgstr "${probeTranslation(sample)}"`);
     writeFileSync(path, po);
+    const bytes = Buffer.from(po);
     const start = performance.now();
-    const code = await compile(po);
+    const code = await compile(bytes);
     const elapsed = performance.now() - start;
     await verifyCatalog(host, code, sample);
 
