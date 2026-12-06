@@ -142,6 +142,39 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     await expect.poll(() => outcomes.at(-1), project.guard()).toBe("BUNDLE_END");
   });
 
+  // The same repair saved as an editor saves it, by rename over a configured catalog path that is a link (#188):
+  // `messages/nb.po -> ../shared/nb.po`, a catalog no module imports, so only the check's own watch of its inputs can
+  // rebuild on it. Oracle, also: the check's problem codes. The extract writes through the link (the link stays), and
+  // the run at rest after the watcher reported that write fails on the untranslated message alone; the repair then
+  // replaces the link with a file of its own, leaving the link's target as it was, so a watch of the target alone never
+  // sees it and the build stays failed.
+  it("rebuilds on a catalog-only repair saved by rename over a linked catalog path", async ({ project }) => {
+    project.write("shared/nb.po", project.read("messages/nb.po"));
+    rmSync(project.path("messages/nb.po"));
+    symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+    const [log] = await watchBuild(project);
+    expect(log).toBeDefined();
+    if (log === undefined) {
+      return;
+    }
+    await expect.poll(() => log.outcomes, project.guard()).toContain("BUNDLE_END");
+    project.write("src/page.tsx", component("Untranslated"));
+    await expect.poll(() => log.outcomes.at(-1), project.guard()).toContain("CatalogOutOfSync");
+
+    const from = log.changes.length;
+    await extract(project);
+    await expect.poll(() => log.changes.slice(from).includes("shared/nb.po"), project.guard()).toBe(true);
+    await expect.poll(() => quiet(log), project.guard()).toBe(true);
+    expect(log.outcomes.at(-1)).toMatch(/TranslationMissing/u);
+
+    const repaired = project
+      .read("messages/nb.po")
+      .replace(`msgid "Untranslated"\nmsgstr ""`, `msgid "Untranslated"\nmsgstr "Uoversatt"`);
+    writeNewer(project, "messages/nb.po.next", repaired, "messages/nb.po");
+    renameSync(project.path("messages/nb.po.next"), project.path("messages/nb.po"));
+    await expect.poll(() => log.outcomes.at(-1), project.guard()).toBe("BUNDLE_END");
+  });
+
   // Oracle: Intl rejects the currency "NOKK". The edit touches only the formats module.
   it("checks the catalogs with the edited formats module after a watch rebuild", async ({ project }) => {
     await useMoneyFormats(project, "NOK");
@@ -499,12 +532,18 @@ const SEED_AHEAD_S = 3600;
 // first run has ended. One bundle, so one poll watcher: without `sharedConfigBuild`, Vite 8.3.4's builder resolves the
 // inline config again for each environment (`createBuilder`), and that resolution doubles `build.lib.formats` to
 // `["es", "es"]`, so Rolldown runs two identical tasks, each on a poll watcher of its own that reports each save once,
-// at its own time: a report of one save could then land after the next save's mark.
+// at its own time: a report of one save could then land after the next save's mark. `@messages` is an alias of the
+// catalog directory under the canonical root, as Vite resolves the root, so its imports name the paths the watcher
+// reports.
 async function catalogWatch(project: Project, specifier: string): Promise<WatchLog> {
   project.write("src/page.tsx", `export { default as C } from ${JSON.stringify(specifier)};\n`);
   const builds = await watchBuild(
     project,
-    { plugins: [intlCatalogs()], builder: { sharedConfigBuild: true } },
+    {
+      plugins: [intlCatalogs()],
+      builder: { sharedConfigBuild: true },
+      resolve: { alias: { "@messages": canonicalPath(project, "messages") } },
+    },
     BUILD_WATCH,
     {
       lib: { entry: "src/main.ts", formats: ["es"], fileName: () => BUNDLE },
@@ -526,71 +565,107 @@ function withMsgid(po: string, text: string): string {
   return po.replace('msgid "Hello"', `msgid ${JSON.stringify(`${text} {name}`)}`);
 }
 
+// The PO with `text` as the translation of "Hello": the `nb` catalog holds it.
+function translated(po: string, text: string): string {
+  return po.replace('msgstr "Hei"', `msgstr ${JSON.stringify(text)}`);
+}
+
 // Each PO import a build watch re-exports, and the PO with `text` as the message of "Hello" its catalog holds.
 const IMPORTS = [
-  {
-    specifier: "../messages/nb.po",
-    // The translation of "Hello".
-    edit: (po: string, text: string) => po.replace('msgstr "Hei"', `msgstr ${JSON.stringify(text)}`),
-  },
+  { specifier: "../messages/nb.po", edit: translated },
   { specifier: "../messages/nb.po?source", edit: withMsgid },
 ];
 
-// Unit under test: the `*.po` load hook of `intlCatalogs()` alone (as a Vitest config or a development build uses it)
-// in `vite build --watch` (#166): its watch of the imported PO. Oracle, by hand: the text each save writes to the PO,
-// whose message (a translation for the `nb` import, a msgid for `?source`) the compiled catalog holds verbatim, so the
-// bundle holds it once a run compiled that save (`untilEmitted`). Only the PO changes, so only a watch on it rebuilds:
-// without one (main's plugin before #166), the watcher never reports the PO and no run writes the text, so each save
-// test goes red at its hang guard, at its first wait for the PO's report. The last test is the watch's other side: a PO
-// the build itself rewrites is never watched.
+// The configured catalog path as a link to a PO elsewhere in the project (#188), and the file an in-place save through
+// it writes, as the watcher reports it: the link's target.
+const LINKED = {
+  path: "a linked catalog path",
+  prepare: (project: Project) => {
+    project.write("shared/nb.po", project.read(PO));
+    rmSync(project.path(PO));
+    symlinkSync("../shared/nb.po", project.path(PO));
+  },
+  target: "shared/nb.po",
+};
+
+// Each import of each catalog path a save test builds: the PO itself, the link to it, and the link imported through
+// the `@messages` alias `catalogWatch` declares, which Vite substitutes before any plugin resolves the import.
+const SAVES = [
+  ...IMPORTS.map((imported) => ({
+    ...imported,
+    path: "a catalog path",
+    prepare: (_project: Project) => undefined,
+    target: PO,
+  })),
+  ...IMPORTS.map((imported) => ({ ...imported, ...LINKED })),
+  { specifier: "@messages/nb.po", edit: translated, ...LINKED },
+];
+
+// Unit under test: the `*.po` hooks of `intlCatalogs()` alone (as a Vitest config or a development build uses it) in
+// `vite build --watch` (#166, #188): its watch of the imported PO, and of the catalog path a linked PO is imported
+// through. Oracle, by hand: the text each save writes to the PO, whose message (a translation for the `nb` import, a
+// msgid for `?source`) the compiled catalog holds verbatim, so the bundle holds it once a run compiled that save
+// (`untilEmitted`). Only the PO changes, so only a watch on it rebuilds: without one (main's plugin before #166), the
+// watcher never reports the PO and no run writes the text, so each save test goes red at its hang guard, at its first
+// wait for the PO's report. Through a link, the save by rename replaces the link and leaves its target as it was: with
+// the import's module at the target (main's plugin before #188), the watcher never reports the catalog path, and that
+// test goes red at the rename's wait. The last test is the watch's other side: a PO the build itself rewrites is never
+// watched.
 describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
-  it.for(IMPORTS)(
-    "rebuilds $specifier on an in-place save, a save by rename and a save after it",
-    async ({ specifier, edit }, { project }) => {
+  it.for(SAVES)(
+    "rebuilds $specifier through $path on an in-place save, a save by rename and a save after it",
+    async ({ specifier, edit, prepare, target }, { project }) => {
       const po = project.read(PO);
-      // Dated ahead of the clock before the watch takes its baseline, so each save below is one report from the one
-      // poll watcher: it reports a file only when a scan finds its modification time newer than the last scan's
-      // (rolldown-notify 11.0.0, src/poll.rs:287-296 and 493-504; content comparison is off), and every save is
-      // `writeNewer`'s, whose one write stamps the clock's time, older than the PO's, and whose `utimesSync` then
-      // dates it 2 s past it. A scan between the two lowers the baseline without a report, and the final date is newer
-      // either way: one advance. One write, because an in-place save never truncates (a truncate stamps the time
-      // too, and a scan between it and the write would see the write's time as an advance): each edit's text below is
-      // longer than the one it overwrites, as `writeNewer` requires. The save by rename writes a new file.
+      prepare(project);
+      // Dated ahead of the clock before the watch takes its baseline (through a link, its target), so each save below
+      // is one advance of the file it writes: the poll watcher reports a file only when a scan finds its modification
+      // time newer than the last scan's (rolldown-notify 11.0.0, src/poll.rs:287-296 and 493-504; content comparison
+      // is off), and every save is `writeNewer`'s, whose one write stamps the clock's time, older than the PO's, and
+      // whose `utimesSync` then dates it 2 s past it. A scan between the two lowers the baseline without a report, and
+      // the final date is newer either way: one advance. One write, because an in-place save never truncates (a
+      // truncate stamps the time too, and a scan between it and the write would see the write's time as an advance):
+      // each edit's text below is longer than the one it overwrites, as `writeNewer` requires. The save by rename
+      // writes a new file.
       const seeded = Math.floor(statSync(project.path(PO)).mtimeMs / 1000) + SEED_AHEAD_S;
       utimesSync(project.path(PO), seeded, seeded);
       const log = await catalogWatch(project, specifier);
       expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
-      // Once: the entry, not the PO, saved as it is until the watcher reports it, so no save of the PO is pending when
-      // the first edit's mark is taken, and a report of the entry proves the PO's watch is live. At rolldown 1.2.19,
-      // the first run's scan collects the modules it read from disk (crates/rolldown/src/module_loader/module_task.rs:
-      // 266-269) and each load hook's `addWatchFile` (crates/rolldown_plugin/src/plugin_context/
-      // native_plugin_context.rs:205-206) into one set, registered after the scan in one call (crates/rolldown_watcher/
-      // src/watch_task.rs:113-119) and one commit (crates/rolldown_fs_watcher/src/watcher.rs:58-70), which the poll
-      // watcher adds as one batch and takes the baseline of on its next scan (rolldown-notify 11.0.0, src/poll.rs:
-      // 243-257 and 729-731). The entry and the PO share that scan, so the entry's report comes from a later one.
-      await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
+      const entry = project.read("src/main.ts");
 
-      // Each edit saved exactly once, after the previous edit's text reached the bundle and the build came to rest. The
-      // PO's report is awaited first, and with no other save of the PO it is this save's, so a watch that misses the
-      // save fails there; the bundle's text is then the oracle that a run compiled it.
-      const rebuildsOn = async (text: string, save: (contents: string) => void) => {
+      // Each edit saved exactly once, after the previous edit's text reached the bundle and the build came to rest.
+      // Before each mark, the entry, not the PO, is saved as it is until the watcher reports it: a poll watcher reports
+      // every change it has seen by the time it reports a later one, so no report of the previous save lands after the
+      // mark (through a link, one save can be reported at both of its watched paths), and a report of the entry proves
+      // the PO's watch is live. At rolldown 1.2.19, the first run's scan collects the modules it read from disk
+      // (crates/rolldown/src/module_loader/module_task.rs:266-269) and each load hook's `addWatchFile`
+      // (crates/rolldown_plugin/src/plugin_context/native_plugin_context.rs:205-206) into one set, registered after the
+      // scan in one call (crates/rolldown_watcher/src/watch_task.rs:113-119) and one commit
+      // (crates/rolldown_fs_watcher/src/watcher.rs:58-70), which the poll watcher adds as one batch and takes the
+      // baseline of on its next scan (rolldown-notify 11.0.0, src/poll.rs:243-257 and 729-731). The entry and the PO
+      // share that scan, so the entry's report comes from a later one. The report of the file the save wrote is
+      // awaited first, and with no other save of it, it is this save's, so a watch that misses the save fails there;
+      // the bundle's text is then the oracle that a run compiled it.
+      const rebuildsOn = async (text: string, reported: string, save: (contents: string) => void) => {
+        await untilReported(project, [log], "src/main.ts", entry);
         const from = log.changes.length;
         save(edit(po, text));
-        await expect.poll(() => log.changes.slice(from).includes(PO), project.guard()).toBe(true);
+        await expect.poll(() => log.changes.slice(from).includes(reported), project.guard()).toBe(true);
         await untilEmitted(project, text);
         await expect.poll(() => quiet(log), project.guard()).toBe(true);
       };
       const inPlace = (contents: string) => {
         writeNewer(project, PO, contents);
       };
-      await rebuildsOn("Edited in place", inPlace);
-      // An editor's atomic save: the text written to a temporary file, renamed over the PO.
-      await rebuildsOn("Edited by rename", (contents) => {
+      // Through a link, the save writes the link's target (#176's case).
+      await rebuildsOn("Edited in place", target, inPlace);
+      // An editor's atomic save: the text written to a temporary file, renamed over the PO (over the link, which it
+      // replaces, the target left as it was).
+      await rebuildsOn("Edited by rename", PO, (contents) => {
         writeNewer(project, `${PO}.next`, contents, PO);
         renameSync(project.path(`${PO}.next`), project.path(PO));
       });
       // The PO is now another file at the same path.
-      await rebuildsOn("Edited after the rename", inPlace);
+      await rebuildsOn("Edited after the rename", PO, inPlace);
     }
   );
 

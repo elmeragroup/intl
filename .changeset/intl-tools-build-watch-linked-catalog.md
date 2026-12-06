@@ -1,0 +1,5 @@
+---
+"@elmeragroup/intl": patch
+---
+
+`vite build --watch` now rebuilds when an editor saves a catalog by rename over a catalog path that is a symbolic link (`messages/nb.po -> ../shared/nb.po`), so the bundle no longer keeps the catalog as it was before the save, and a failed check repaired that way no longer stays failed. The rename replaces the link with a file of its own and leaves the link's target as it was, and the build watched only the target. Now `intl()`'s check watches each catalog at its configured path and at its real path, and in build watch `intlCatalogs()` keeps a catalog imported through a link by a relative path or through a `resolve.alias` at the path the import names, where Vite would resolve it to the link's target, so the next run reads the new file. A catalog imported by a root-relative path (`/messages/nb.po`), a bare specifier or a `tsconfig` path is resolved as before, to the link's target. A save to the link's target rebuilds as before. Dev servers, Vitest and one-shot builds resolve catalogs as before.
