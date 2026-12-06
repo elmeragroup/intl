@@ -1,9 +1,10 @@
 // The Vite plugins' assembly, over the services their sessions run on: `intl()` (vite.ts) supplies the real ones.
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
-import { readFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import { normalizePath } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
@@ -184,8 +185,16 @@ export function intlPlugins(
         const config = configPath(this.environment.config.root);
         // `vite build --watch` rebuilds when only the config or catalogs change, so a catalog repair unstalls it. A
         // missing input cannot be watched, so its nearest existing ancestor is (recursively), which sees it created.
+        // An input reached through a link is watched at its own path too, unless either path is output (#188): an editor's
+        // save by rename replaces the link, leaving its target as it was.
+        const outputs = outputDirectories(this.environment.getTopLevelConfig());
         catalogInputs(config).forEach((input) => {
-          this.addWatchFile(realPathSync(nearestExisting(input)));
+          const real = realPathSync(nearestExisting(input));
+          this.addWatchFile(real);
+
+          if (real !== input && real === canonical(input) && !linkedIntoOutput(input, real, outputs)) {
+            this.addWatchFile(input);
+          }
         });
         const result = await check(buildSessions, this.environment, config);
         // And each source the check read, so a repair of one rebuilds: a failed check stops the build before it loads
@@ -194,7 +203,6 @@ export function intlPlugins(
         // `build.watch.include` drops it. Never one under an output directory (a bundle the config's `include`
         // matches), which every build rewrites: watched, it rebuilds itself. The outputs are canonical, and so is the
         // second of a source's paths when the first is not. A source created after this check is not watched (#64).
-        const outputs = outputDirectories(this.environment.getTopLevelConfig());
         result.sources
           .map((source) => watchedPaths(source))
           .filter((paths) => !paths.some((path) => outputs.some((output) => isWithin(output, path))))
@@ -292,6 +300,24 @@ function outputDirectories({ environments, root }: ResolvedConfig): Array<string
   });
 }
 
+// Whether a path reached through a link lies in an output directory: at its directory's real path (an output reached
+// through a link to it), or at its own real path, `real`.
+function linkedIntoOutput(path: string, real: string, outputs: ReadonlyArray<string>): boolean {
+  return [join(canonical(dirname(path)), basename(path)), real].some((candidate) =>
+    outputs.some((output) => isWithin(output, candidate))
+  );
+}
+
+// The path a relative specifier names against its importer's file, or an absolute one (an alias resolves to one); none
+// for any other (root-relative to the Vite root, bare, a tsconfig path).
+function namedPath(specifier: string, importer: string | undefined): string | undefined {
+  if (specifier.startsWith("./") || specifier.startsWith("../")) {
+    return importer === undefined ? undefined : resolve(dirname(importer.split("?", 1)[0] ?? ""), specifier);
+  }
+
+  return isAbsolute(specifier) ? specifier : undefined;
+}
+
 // Whether `path` is `directory` or lies under it.
 function isWithin(directory: string, path: string): boolean {
   const below = relative(directory, path);
@@ -330,10 +356,53 @@ function catalogInputs(config: string): Array<string> {
  * @returns The plugin.
  */
 export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
+  // Each build environment's paths `resolveId` kept as module ids.
+  const kept = new WeakMap<Environment, Set<string>>();
+
   // A PO save's notice to open tabs is never held, whatever the dev watch is doing.
   return {
     name: `${NAME}:catalogs`,
     enforce: "pre",
+    // In `vite build --watch` only, a catalog imported through a link keeps the link's own path as its module id (#188),
+    // so the load below watches both paths, and an editor's save by rename over the link, which leaves the target as it
+    // was, rebuilds. Vite gives the target, and after that rename keeps giving it, a PO no configured catalog is by
+    // then: at rolldown 1.2.19 its resolver's cache is cleared on a created or deleted file, never a changed one
+    // (crates/rolldown_plugin_vite_resolve/src/vite_resolve_plugin.rs). So a path kept once is kept on every later
+    // resolution in that environment, a regular file by then, whatever Vite answered meanwhile (a `?raw` import of it).
+    // Only the queries the load owns, and a relative or absolute specifier (an alias resolves to one); a root-relative,
+    // bare or tsconfig-path one stays Vite's, as does a path in an output directory, which each build rewrites. macOS's
+    // native watcher (rolldown-notify's FSEvents backend) watches a link at its target, so it reports no rename over
+    // it whatever the id; polling does. Drop this hook once both are fixed upstream.
+    resolveId: {
+      filter: { id: /\.po(?:\?|$)/u },
+      handler(source, importer) {
+        if (this.environment.mode !== "build" || !this.meta.watchMode) {
+          return null;
+        }
+        const [specifier = "", query] = source.split("?", 2);
+        const named = namedPath(specifier, importer);
+
+        if (
+          (query !== undefined && query !== "source") ||
+          named === undefined ||
+          lstatSync(named, { throwIfNoEntry: false }) === undefined
+        ) {
+          return null;
+        }
+        const paths = kept.get(this.environment) ?? new Set<string>();
+        const real = canonical(named);
+
+        if (
+          (real === named && !paths.has(named)) ||
+          linkedIntoOutput(named, real, outputDirectories(this.environment.getTopLevelConfig()))
+        ) {
+          return null;
+        }
+        kept.set(this.environment, paths.add(named));
+
+        return `${normalizePath(named)}${query === undefined ? "" : `?${query}`}`;
+      },
+    },
     load(id) {
       const [file = "", query = ""] = id.split("?", 2);
 
