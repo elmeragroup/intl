@@ -676,8 +676,8 @@ class Extraction {
         return true;
       case "UnaryExpression":
         return parent.operator === "void";
-      // An object spread copies the config and the symbol keys `[FORMAT]` and `[REPORT]`, neither a translator, and never
-      // the non-enumerable `t` or `format`.
+      // An object spread copies only the config, the instance's own properties: `t`, `format` and the hooks `<T>` reads
+      // are getters on its prototype, which it never copies.
       case "SpreadElement":
         return this.ancestors[index - 1]?.type === "ObjectExpression";
       // A dependency array lists bindings: an identifier element, never a factory's call (`[useIntl()]`).

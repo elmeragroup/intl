@@ -5,15 +5,15 @@ import { useEffect, useState } from "react";
 // when a PO is saved in dev.
 import { useRouter } from "@tanstack/react-router";
 
-import type { RequestLike, ServerAdapter } from "./adapter";
+// Public types through `/core` (tsdown.config.ts, SELF).
+import type { IntlConfig, RequestLike, ServerAdapter } from "@elmeragroup/intl/core";
+
 import { resolveIntlConfig } from "./adapter";
 import { CATALOG_UPDATE_EVENT } from "./catalog";
-import type { IntlConfig } from "./intl";
 import type { PrepareSwitch, RouterSwitch } from "./router-switch";
 import { useRouterSwitch } from "./router-switch";
 
-export type { RequestLike, ServerAdapter } from "./adapter";
-export type { SwitchOutcome } from "./locale-switch";
+export type { RequestLike, ServerAdapter, SwitchOutcome } from "@elmeragroup/intl/core";
 
 // Maps RouterSwitch rather than aliasing it: an alias resolves to RouterSwitch, which a consumer reaches only through a
 // private chunk, so their inferred types could not name it (TS2883); a mapped type is declared here, on the public
@@ -89,7 +89,9 @@ export function useLocaleSwitch(persist: (locale: string) => void | Promise<void
 
 /** The part of Vite's `import.meta.hot` the catalog reload uses. */
 export type CatalogHot = {
-  on(event: typeof CATALOG_UPDATE_EVENT, listener: () => void): void;
+  // The event's literal, not `typeof CATALOG_UPDATE_EVENT`: the constant is no public export, so its type would reach
+  // the declarations through a private chunk. The call below passes the constant, so the two cannot differ.
+  on(event: "elmera-intl:catalog", listener: () => void): void;
 };
 
 /**

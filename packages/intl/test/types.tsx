@@ -79,6 +79,13 @@ intl.t.from(shared(true), { id: "1" });
 const STATUS = { open: msg("Open"), closed: msg("Closed", { context: "status" }) };
 declare const status: keyof typeof STATUS;
 intl.t.from(STATUS[status]);
+// `t.from` stays writable, as on every release: a consumer wraps it (tracing).
+const untraced = intl.t.from;
+intl.t.from = untraced;
+// And keeps a method's bivariant parameters: a decorator typed for its own branded descriptor is assignable to it.
+type Traced<M extends string> = Descriptor<M> & { readonly traced: true };
+intl.t.from = <const M extends string>(descriptor: Traced<M>, ..._values: ReadonlyArray<unknown>): string =>
+  descriptor.message;
 const widened: Descriptor = msg("Hello {name}");
 intl.t.from(widened, { name: 1 });
 // @ts-expect-error a plain object is not a descriptor (only msg() makes one, so its text was extracted)

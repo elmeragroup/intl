@@ -9,14 +9,18 @@ import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as Component from "effect/ui/Component";
 
-// The public types this entry's declarations name come through `/core`, never a relative path. tsdown emits a type
-// imported relatively into a hashed declaration chunk that no export reaches, and a consumer whose declarations infer
-// one, such as an exported app root whose props hold the config schema, then cannot name it: TS2883.
-import type { Catalog, Format, IntlConfig, IntlInstance, Translate } from "@elmeragroup/intl/core";
+// Public types through `/core` (tsdown.config.ts, SELF).
+import type {
+  Catalog,
+  Format,
+  IntlConfig,
+  IntlInstance,
+  TranslateCall,
+  TranslateFrom,
+} from "@elmeragroup/intl/core";
 
 import { makeCatalog } from "./catalog";
 import { setBounded } from "./icu-cache";
-import type { TranslateCall } from "./intl";
 import { createIntl } from "./intl";
 
 // A catalog frozen with its message table, the one object it holds: shared by every decoded config, so a write to it
@@ -105,7 +109,7 @@ export const IntlProvider = /* @__PURE__ */ IntlOwner.make({ init: () => null, u
  * `Translate` with its members read-only, as `intlOf`'s frozen `t` is: called as `t` is, typed from the literal, and
  * `t.from` translates a `msg()` descriptor, but assigning to `from` does not type-check.
  */
-export type ReadonlyTranslate = TranslateCall & { readonly from: Translate["from"] };
+export type ReadonlyTranslate = TranslateCall & { readonly from: TranslateFrom };
 
 /**
  * The instance `intlOf` returns: an `IntlInstance` whose `t` and `format` are frozen (other configs share them), typed
