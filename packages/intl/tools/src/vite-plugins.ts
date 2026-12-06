@@ -184,9 +184,10 @@ export function intlPlugins(
         const config = configPath(this.environment.config.root);
         // `vite build --watch` rebuilds when only the config or catalogs change, so a catalog repair unstalls it. A
         // missing input cannot be watched, so its nearest existing ancestor is (recursively), which sees it created.
-        // In a build watch, a catalog reached through a link is watched at its own path too, unless either path is
-        // output (#188): an editor's save by rename replaces the link, leaving its target as it was. Only a catalog: no
-        // module imports the config or the formats module through a path this plugin keeps.
+        // In a build watch, a catalog whose file is a link is watched at its own path too, unless either path is output
+        // (#188): an editor's save by rename replaces the link, leaving its target as it was. A link only in a directory
+        // above the catalog is not one, as for `intlCatalogs()`: a save by rename there lands in the target's directory.
+        // Only a catalog: no module imports the config or the formats module through a path this plugin keeps.
         const outputs = outputDirectories(this.environment.getTopLevelConfig());
         const watching = this.environment.mode === "build" && this.meta.watchMode;
         catalogInputs(config).forEach(({ path: input, catalog }) => {
@@ -198,6 +199,7 @@ export function intlPlugins(
             catalog &&
             real !== input &&
             real === canonical(input) &&
+            lstatSync(input).isSymbolicLink() &&
             !linkedIntoOutput(atRealDirectory(input), real, outputs)
           ) {
             this.addWatchFile(input);
@@ -431,7 +433,8 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
     // (rolldown-notify's FSEvents backend) watches a link at its target, so it reports no rename over it whatever the
     // id; polling does. Drop this hook once both are fixed upstream.
     resolveId: {
-      filter: { id: /\.po(?:\?|$)/u },
+      // The path before any query ends `.po`: `./notes.txt?ref=nb.po` is no catalog import.
+      filter: { id: /^[^?]*\.po(?:\?|$)/u },
       handler(source, importer) {
         const { config, mode } = this.environment;
 
