@@ -2,7 +2,7 @@
 import type { ReactElement, ReactNode } from "react";
 import { cloneElement, Fragment, isValidElement } from "react";
 
-import { EMPTY_VALUES } from "./icu";
+import { EMPTY_VALUES, isNumericText } from "./icu";
 import type { IntlHooks, RichValues } from "./intl";
 import { FORMAT, REPORT, sourceMessage } from "./intl";
 import type { ArgProblem, MessageNode, SelectProp } from "./message";
@@ -70,26 +70,31 @@ const ENGLISH_PLURALS = new Intl.PluralRules("en");
 
 /**
  * A plural inside `<T>`: `<Plural count={n} one="# order" other="# orders" />`. Outside `<T>` (or when `<T>` falls
- * back to its children) it renders its English form for the count, so the count is never dropped; a form that is not
- * a string counts as unwritten.
+ * back to its children) it renders its English form for a count given as a number or as numeric text, which `<T>`
+ * takes too: the exact form by the count as given (`"3"` matches `_3`, `"3.0"` does not), the category and `#` by its
+ * number, written as `String` writes it where `<T>` formats it for the locale. Any other count renders nothing, as
+ * `<T>` reports it and renders its children. A form that is not a string counts as unwritten.
  *
  * @param props - The count and the plural forms.
- * @returns The matching English form, `#` replaced by the count, or nothing when the count is not a number.
+ * @returns The matching English form, `#` replaced by the count's number, or nothing when the count is neither a
+ * number nor numeric text.
  */
 export function Plural(props: PluralProps): ReactNode {
   const entries = Object.entries<unknown>(props);
   const forms = textsOf(entries.filter(([key]) => isPluralForm(key)));
   const count = entries.find(([key]) => key !== "children" && !isPluralForm(key))?.[1];
 
-  if (typeof count !== "number") {
+  if (typeof count !== "number" && (typeof count !== "string" || !isNumericText(count))) {
     return null;
   }
 
+  const number = Number(count);
+
   return (
     forms.get(`_${count}`) ??
-    forms.get(ENGLISH_PLURALS.select(count)) ??
+    forms.get(ENGLISH_PLURALS.select(number)) ??
     forms.get("other")
-  )?.replaceAll("#", String(count));
+  )?.replaceAll("#", String(number));
 }
 
 /**

@@ -74,6 +74,32 @@ describe("<Val>, <Plural> and <Select> outside <T>", () => {
   });
 });
 
+describe("<Plural> outside <T> with a count given as text", () => {
+  // Unit under test: the standalone `Plural`, which `<T>`'s fallback renders too. Oracle for numeric text:
+  // `new IntlMessageFormat("{count, plural, =0 {none} =3 {three} one {# order} other {# orders}}", "en")`'s output for
+  // the same text, written out: the exact case by the text as given (`"3.0"` and `" 3 "` are no `=3`), the category
+  // and `#` by its number. Oracle for other text: the runtime's contract (#175) that such a count reports and `<T>`
+  // renders its children, where a count that is no number renders nothing; IntlMessageFormat renders `NaN orders` and
+  // `0 orders` there, which a bare `Number(count)` would copy. Until #189 every text count rendered nothing.
+  it.each([
+    ["3", "three"],
+    ["1", "1 order"],
+    ["0", "none"],
+    ["3.0", "3 orders"],
+    [" 3 ", "3 orders"],
+    ["007", "7 orders"],
+    ["-1", "-1 order"],
+    ["2.5", "2.5 orders"],
+    ["abc", ""],
+    ["", ""],
+    ["  ", ""],
+  ] as const)("renders the count %j as %j", (count, html) => {
+    expect(
+      render("en", english(), <Plural count={count} _0="none" _3="three" one="# order" other="# orders" />)
+    ).toBe(html);
+  });
+});
+
 describe("<T> on children its walk rejects", () => {
   // Unit under test: <T>'s walk, on children the extractor rejects or the types rule out (an untyped value). Oracle:
   // the children as written, each component rendering the part the developer wrote by its documented rule, and one

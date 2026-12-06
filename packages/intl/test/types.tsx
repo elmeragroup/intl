@@ -107,6 +107,7 @@ intl.t.from(msg("{v}"), { v: null });
 // @ts-expect-error a branch is text
 <Select kind="a" _a={1} other="O" />;
 <Plural n={1} _0="none" one="# item" other="# items" />;
+<Plural n="3" one="# item" other="# items" />;
 // @ts-expect-error English never selects `zero`: `_0` is exactly zero
 <Plural n={0} zero="none" other="# items" />;
 // @ts-expect-error English never selects `two`
