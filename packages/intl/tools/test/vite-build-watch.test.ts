@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BuildEnvironmentOptions, Plugin, Rolldown } from "vite";
+import type { BuildEnvironmentOptions, InlineConfig, Plugin, Rolldown } from "vite";
 import { build as viteBuild } from "vite";
 import { describe, expect } from "vitest";
 
@@ -643,29 +643,37 @@ const SEED_AHEAD_S = 3600;
 // first run has ended. One bundle, so one poll watcher: without `sharedConfigBuild`, Vite 8.3.4's builder resolves the
 // inline config again for each environment (`createBuilder`), and that resolution doubles `build.lib.formats` to
 // `["es", "es"]`, so Rolldown runs two identical tasks, each on a poll watcher of its own that reports each save once,
-// at its own time: a report of one save could then land after the next save's mark. `before` are plugins listed ahead
-// of `intlCatalogs()`. `@messages` is an alias of the catalog directory under the canonical root, as Vite resolves the
-// root, so its imports name the paths the watcher reports. `page` is the entry's re-export, by default of `specifier`.
+// at its own time: a report of one save could then land after the next save's mark. `before` and `after` are plugins
+// listed ahead of `intlCatalogs()` and after it. `@messages` is an alias of the catalog directory under the canonical
+// root, as Vite resolves the root, so its imports name the paths the watcher reports; `alias` adds others. `page` is
+// the entry's re-export, by default of `specifier`.
 async function catalogWatch(
   project: Project,
   specifier: string,
   {
     before = [],
+    after = [],
     watch = BUILD_WATCH,
     page = `export { default as C } from ${JSON.stringify(specifier)};\n`,
+    alias = {},
+    assetsInclude,
   }: {
     readonly before?: ReadonlyArray<Plugin>;
+    readonly after?: ReadonlyArray<Plugin>;
     readonly watch?: BuildEnvironmentOptions["watch"];
     readonly page?: string;
+    readonly alias?: Readonly<Record<string, string>>;
+    readonly assetsInclude?: InlineConfig["assetsInclude"];
   } = {}
 ): Promise<WatchLog> {
   project.write("src/page.tsx", page);
   const builds = await watchBuild(
     project,
     {
-      plugins: [...before, intlCatalogs()],
+      plugins: [...before, intlCatalogs(), ...after],
       builder: { sharedConfigBuild: true },
-      resolve: { alias: { "@messages": canonicalPath(project, "messages") } },
+      resolve: { alias: { "@messages": canonicalPath(project, "messages"), ...alias } },
+      assetsInclude,
     },
     watch,
     {
@@ -807,57 +815,128 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
     }
   );
 
-  // The entry's static re-export of the linked catalog, and a stand-in for its `?raw` import once dropped, each page
-  // no shorter than the one before it (`writeNewer` saves in place).
-  const STATIC = 'export { default as C } from "../messages/nb.po";\n';
-  const NO_RAW = 'export const R = "no ?raw import of the catalog any more";\n';
-
   // Unit under test: the module id `intlCatalogs()` keeps for a linked catalog path once a rename over the link has
-  // replaced it, for a request the first runs never made: the same specifier imported by `import()` where it was
-  // re-exported statically. Vite's resolver, asked for it in a run after the rename, still gives the link's old target
-  // (its cache of a path is cleared on a created or deleted file, never a changed one), by then a PO no configured
-  // catalog is, which fails the import. Oracle, by hand: the link's own path holds "Ny etter lagring" and is the
-  // configured `nb` catalog, so the run the `import()` starts passes and its bundle holds that text. The second row has
-  // the first build also import the path `?raw`, which Vite resolves (a query the catalog plugin leaves to it), and then
-  // drop that import before the rename: Vite's resolver has then answered for the path itself, at the old target, so the
-  // plugin must keep the link's path for every later resolution of a path it once kept, a regular file by then (the
-  // static re-export's, after the rename, included). Red on main's plugin at the rename's report; the second row also
-  // red with no memory of the paths kept, at the rename's wait for the bundle's text: the run after the rename resolves
-  // the static re-export to the old target, and the bundle keeps "Hei".
-  it.for([
-    { imports: "", page: undefined },
-    {
-      imports: ", also imported ?raw before it",
-      page: `${STATIC}export { default as R } from "../messages/nb.po?raw";\n`,
-    },
-  ])(
-    "rebuilds a linked catalog path imported by import() after a rename over the link$imports",
-    async ({ page }, { project }) => {
-      linkCatalog(project);
-      const log = await catalogWatch(project, "../messages/nb.po", page === undefined ? {} : { page });
-      expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
-      if (page !== undefined) {
-        await untilReported(project, [log], "src/page.tsx", `${STATIC}${NO_RAW}`);
-        expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
-      }
+  // replaced it with a regular file, after Vite's resolver answered for the path itself. The first run imports it
+  // root-relative (`/messages/nb.po`), which the plugin leaves to Vite, so Vite's resolver caches the path at the
+  // link's target; the entry then imports it relatively, which the plugin keeps at the link's path; the rename then
+  // replaces the link. Vite's resolver, asked for the path in the run after the rename, still gives the old target (its
+  // cache of a path is cleared on a created or deleted file, never a changed one), by then a PO no configured catalog
+  // is, which fails the import. Oracle, by hand: the path holds "Ny etter lagring" and is the configured `nb` catalog,
+  // so the run the rename starts passes and its bundle holds that text. Red on main's plugin at the rename's report;
+  // red with no memory of the paths the plugin kept at the rename's wait for the bundle's text, the run failing with
+  // `shared/nb.po is not a configured catalog`.
+  it("rebuilds a linked catalog path after a rename over the link that Vite's resolver resolved before", async ({
+    project,
+  }) => {
+    linkCatalog(project);
+    const log = await catalogWatch(project, "/messages/nb.po");
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
+    await untilReported(
+      project,
+      [log],
+      "src/page.tsx",
+      'export { default as C } from "../messages/nb.po";\n'
+    );
+    expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
 
-      await renameOverLink(project, log, "Ny etter lagring");
-      await untilReported(
-        project,
-        [log],
-        "src/page.tsx",
-        `export const C = (await import("../messages/nb.po")).default;\n${NO_RAW}`
-      );
-      expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
-      expect(await emittedCatalog(project)).toContain("Ny etter lagring");
-    }
-  );
+    await renameOverLink(project, log, "Ny etter lagring");
+  });
 
-  // Unit under test: which imports of a linked path `intlCatalogs()` resolves itself: a `?raw` import stays Vite's,
-  // `messages/nb.po -> ../shared/nb.pot` imported `?raw` is the template's text, as in a one-shot build. Oracle, by
-  // hand: the text holds the template's `msgid "Hello"`, which no compiled catalog does (it keys messages by hash). With
-  // the link's path kept as the id whatever the query, the catalog loader compiles it as `nb.po`, and the test goes red
-  // at its wait.
+  // Unit under test: the module ids `intlCatalogs()` keeps for a linked catalog imported both compiled and `?raw`, kept
+  // in the build across a rename over the link: the plugin keeps every query of a configured catalog's path at the
+  // link's path, as the load compiles a configured catalog's PO whatever the query. Oracle, by hand: after the rename,
+  // the path holds "Ny etter lagring", so both imports hold it. With the `?raw` import left to Vite, its id is the
+  // link's target, by then a PO no configured catalog is, and the run the rename starts fails with
+  // `shared/nb.po is not a configured catalog`: red at the wait for the bundle's text (as on PR #199's first head).
+  it("rebuilds a linked catalog path imported compiled and ?raw on a save by rename over the link", async ({
+    project,
+  }) => {
+    linkCatalog(project);
+    const log = await catalogWatch(project, "", {
+      page: 'import c from "../messages/nb.po";\nimport r from "../messages/nb.po?raw";\nexport const C = { c, r };\n',
+    });
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
+
+    await renameOverLink(project, log, "Ny etter lagring");
+    // Once in each import's catalog.
+    expect((await emittedCatalog(project)).split("Ny etter lagring")).toHaveLength(3);
+  });
+
+  // Unit under test: which importers `intlCatalogs()` resolves a relative catalog import against in a build watch: a
+  // file's, never a virtual module's id (`\0`-prefixed, its plugin's to resolve against). Here a plugin's virtual
+  // module imports `./nb.po`, which that plugin resolves to the `nb` catalog, in a watch with no link. Oracle, by hand:
+  // the catalog's translation of "Hello" is "Hei", so the first run passes and its bundle holds it. With the importer's
+  // id taken as a path and the file system's errors no longer leaving the import to Vite (both guards gone, as on PR
+  // #199's first head), the plugin asks the file system for a path holding `\0`, which Node refuses with a TypeError,
+  // and the run fails: red at the first run's outcome. Either guard alone keeps it green.
+  it("leaves a relative catalog import from a virtual module to the plugin that resolves it", async ({
+    project,
+  }) => {
+    const id = "\0virtual:messages/entry";
+    const virtual: Plugin = {
+      name: "virtual-entry",
+      resolveId(source, importer) {
+        if (source === "virtual:entry") {
+          return id;
+        }
+
+        return source === "./nb.po" && importer === id ? canonicalPath(project, PO) : null;
+      },
+      load(loaded) {
+        return loaded === id ? 'export { default as C } from "./nb.po";\n' : null;
+      },
+    };
+    const log = await catalogWatch(project, "", {
+      before: [virtual],
+      page: 'export { C } from "virtual:entry";\n',
+    });
+
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
+    expect(await emittedCatalog(project)).toContain("Hei");
+  });
+
+  // Unit under test: which linked `.po` paths `intlCatalogs()` resolves itself in a build watch: a configured catalog
+  // only, never another link that ends `.po`, here `shared/nb.po -> nb.pot`, a template the app declares an asset
+  // (`assetsInclude`). Oracle: Vite inlines a library build's asset as a base64 `data:` URL of the file's bytes, so the
+  // import is the template's text. With the link kept at its own path (both the configured-catalog check and the check
+  // that the real path is a PO gone, as on PR #199's first head), the catalog loader compiles it as a PO no configured
+  // catalog is, and the first run fails: red at its outcome. Either check alone keeps it green.
+  it("leaves an unconfigured .po link to an asset to Vite", async ({ project }) => {
+    const template = project.read(PO);
+    project.write("shared/nb.pot", template);
+    symlinkSync("nb.pot", project.path("shared/nb.po"));
+    const log = await catalogWatch(project, "../shared/nb.po", { assetsInclude: ["**/*.pot"] });
+
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toBe("BUNDLE_END");
+    const url = String((await importBundle(project.path(`dist/${BUNDLE}`))).get("C"));
+    expect(Buffer.from(url.slice(url.indexOf(",") + 1), "base64").toString("utf8")).toBe(template);
+  });
+
+  // Unit under test: the module id `intlCatalogs()` keeps for a linked catalog in a build watch, one per file: the link
+  // at its directory's real path, so an import spelled through a linked directory above it (`@linked`, an alias of
+  // `linked -> messages`, not resolved through that link) and a relative import of the same catalog are one module, as
+  // Vite makes them of any other file. Oracle: one module is one object, so the two imports are the same object. With
+  // the link's path kept as each import spells it, the build has two modules of the catalog, each its own object, and
+  // the test goes red at the comparison (as on PR #199's first head).
+  it("keeps one module of a linked catalog imported through an alias of a linked directory and relatively", async ({
+    project,
+  }) => {
+    linkCatalog(project);
+    symlinkSync("messages", project.path("linked"));
+    await catalogWatch(project, "", {
+      alias: { "@linked": canonicalPath(project, "linked") },
+      page: 'import a from "@linked/nb.po";\nimport b from "../messages/nb.po";\nexport const C = a === b;\n',
+    });
+
+    expect((await importBundle(project.path(`dist/${BUNDLE}`))).get("C")).toBe(true);
+  });
+
+  // Unit under test: which linked paths `intlCatalogs()` resolves itself: only one whose real path is a PO.
+  // `messages/nb.po -> ../shared/nb.pot`, a configured catalog's path (the config names it, and its real path is the
+  // configured catalog's), imported `?raw`, is the template's text, as in a one-shot build. Oracle, by hand: the text
+  // holds the template's `msgid "Hello"`, which no compiled catalog does (it keys messages by hash). With the link's
+  // path kept as the id whatever its real path, the catalog loader compiles it as `nb.po`, and the test goes red at its
+  // wait.
   it("keeps ?raw of a linked catalog path whose target is no PO as Vite's text", async ({ project }) => {
     project.write("shared/nb.pot", project.read(PO));
     rmSync(project.path(PO));
@@ -868,30 +947,44 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
 
   // Unit under test: the contract the README states for `intlCatalogs()` in a build watch: a plugin that remaps a
   // linked catalog's import keeps its pick when it is listed before `intlCatalogs()` (both `enforce: "pre"`, so Vite
-  // asks it first). Oracle, by hand: the resolver picks `messages/sv.po`, a configured catalog whose translation is
-  // "Hejsan", so the bundle holds it, on the first run and on a rebuild. With the catalog plugin's resolution first
-  // (the resolver listed after it, or the hook ordered ahead of every plugin), the bundle holds "Hei", and the test goes
-  // red at its first wait.
-  it("keeps the catalog a resolver listed before it picks for a linked catalog's import", async ({
-    project,
-  }) => {
-    const po = linkCatalog(project);
-    project.write("messages/sv.po", translated(po, "Hejsan"));
-    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb", "sv"] }));
-    const pick: Plugin = {
-      name: "pick-swedish",
-      enforce: "pre",
-      resolveId(source) {
-        return source === "../messages/nb.po" ? canonicalPath(project, "messages/sv.po") : null;
+  // asks it first), and one listed after it keeps its pick for a catalog that is no link itself, here one in a linked
+  // directory (`messages -> catalogs`), which the catalog plugin leaves to the other resolvers. Oracle, by hand: the
+  // resolver picks `messages/sv.po`, a configured catalog whose translation is "Hejsan", so the bundle holds it, on the
+  // first run and on a rebuild. With the catalog plugin's resolution first (in the first row, the resolver listed after
+  // it, or the hook ordered ahead of every plugin; in the second, a catalog claimed for a link in a directory above it,
+  // as on PR #199's first head), the bundle holds "Hei", and the test goes red at its first wait.
+  it.for([
+    { order: "before", path: "a linked catalog", prepare: linkCatalog },
+    {
+      order: "after",
+      path: "a catalog in a linked directory",
+      prepare: (project: Project) => {
+        renameSync(project.path("messages"), project.path("catalogs"));
+        symlinkSync("catalogs", project.path("messages"));
       },
-    };
-    const log = await catalogWatch(project, "../messages/nb.po", { before: [pick] });
-    await untilEmitted(project, "Hejsan");
+    },
+  ] as const)(
+    "keeps the catalog a resolver listed $order it picks for an import of $path",
+    async ({ order, prepare }, { project }) => {
+      const po = project.read(PO);
+      prepare(project);
+      project.write("messages/sv.po", translated(po, "Hejsan"));
+      project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, locales: ["nb", "sv"] }));
+      const pick: Plugin = {
+        name: "pick-swedish",
+        enforce: "pre",
+        resolveId(source) {
+          return source === "../messages/nb.po" ? canonicalPath(project, "messages/sv.po") : null;
+        },
+      };
+      const log = await catalogWatch(project, "../messages/nb.po", { [order]: [pick] });
+      await untilEmitted(project, "Hejsan");
 
-    await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
-    expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
-    expect(await emittedCatalog(project)).toContain("Hejsan");
-  });
+      await untilReported(project, [log], "src/main.ts", project.read("src/main.ts"));
+      expect(log.outcomes.at(-1)).toBe("BUNDLE_END");
+      expect(await emittedCatalog(project)).toContain("Hejsan");
+    }
+  );
 
   // Oracle, also: an unclosed argument is no ICU message, so the PO does not compile until the save repairs it. A
   // `?source` id names no file, so only the hook's registration on failure rebuilds it (Rolldown watches a failed load

@@ -1,7 +1,7 @@
 // The Vite plugins' assembly, over the services their sessions run on: `intl()` (vite.ts) supplies the real ones.
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 
@@ -12,7 +12,7 @@ import { inProcessRun } from "./command-run";
 import type { HostSessions } from "./host-sessions";
 import { hostSessions } from "./host-sessions";
 import { describeProblem } from "./problem";
-import { catalogPath } from "./project-catalogs";
+import { catalogLocales, catalogPath } from "./project-catalogs";
 import { CONFIG_FILE, loadConfig } from "./project-config";
 import type { ProjectServices } from "./project-services";
 import type { ProjectWatchEnd, ProjectWatcher } from "./project-watcher";
@@ -184,14 +184,22 @@ export function intlPlugins(
         const config = configPath(this.environment.config.root);
         // `vite build --watch` rebuilds when only the config or catalogs change, so a catalog repair unstalls it. A
         // missing input cannot be watched, so its nearest existing ancestor is (recursively), which sees it created.
-        // An input reached through a link is watched at its own path too, unless either path is output (#188): an editor's
-        // save by rename replaces the link, leaving its target as it was.
+        // In a build watch, a catalog reached through a link is watched at its own path too, unless either path is
+        // output (#188): an editor's save by rename replaces the link, leaving its target as it was. Only a catalog: no
+        // module imports the config or the formats module through a path this plugin keeps.
         const outputs = outputDirectories(this.environment.getTopLevelConfig());
-        catalogInputs(config).forEach((input) => {
+        const watching = this.environment.mode === "build" && this.meta.watchMode;
+        catalogInputs(config).forEach(({ path: input, catalog }) => {
           const real = realPathSync(nearestExisting(input));
           this.addWatchFile(real);
 
-          if (real !== input && real === canonical(input) && !linkedIntoOutput(input, real, outputs)) {
+          if (
+            watching &&
+            catalog &&
+            real !== input &&
+            real === canonical(input) &&
+            !linkedIntoOutput(atRealDirectory(input), real, outputs)
+          ) {
             this.addWatchFile(input);
           }
         });
@@ -299,22 +307,68 @@ function outputDirectories({ environments, root }: ResolvedConfig): Array<string
   });
 }
 
-// Whether a path reached through a link lies in an output directory: at its directory's real path (an output reached
-// through a link to it), or at its own real path, `real`.
-function linkedIntoOutput(path: string, real: string, outputs: ReadonlyArray<string>): boolean {
-  return [join(canonical(dirname(path)), basename(path)), real].some((candidate) =>
-    outputs.some((output) => isWithin(output, candidate))
-  );
+// A path at its directory's real path, the file itself as written: where a link lies, whatever link a directory above
+// it is reached through.
+function atRealDirectory(path: string): string {
+  return join(canonical(dirname(path)), basename(path));
 }
 
-// The path a relative specifier names against its importer's file, or an absolute one (an alias resolves to one),
-// normalised; none for any other (root-relative to the Vite root, bare, a tsconfig path).
+// Whether a path reached through a link lies in an output directory: at its directory's real path, `at` (an output
+// reached through a link to it), or at its own real path, `real`.
+function linkedIntoOutput(at: string, real: string, outputs: ReadonlyArray<string>): boolean {
+  return [at, real].some((candidate) => outputs.some((output) => isWithin(output, candidate)));
+}
+
+// The path a relative specifier names against its importer's file, when that is a file-system path (a virtual
+// module's id, `\0`-prefixed or not absolute, is its plugin's to resolve against), or an absolute one (an alias
+// resolves to one), normalised; none for any other (root-relative to the Vite root, bare, a tsconfig path).
 function namedPath(specifier: string, importer: string | undefined): string | undefined {
   if (specifier.startsWith("./") || specifier.startsWith("../")) {
-    return importer === undefined ? undefined : resolve(dirname(importer.split("?", 1)[0] ?? ""), specifier);
+    const file = importer?.split("?", 1)[0];
+
+    return file === undefined || file.includes("\0") || !isAbsolute(file)
+      ? undefined
+      : resolve(dirname(file), specifier);
   }
 
   return isAbsolute(specifier) ? resolve(specifier) : undefined;
+}
+
+// The module id a linked catalog's import keeps in a build watch (#188): the named path at its directory's real path,
+// `at`, so an alias and a relative import of one catalog are one module, as Vite makes them of any other file, when the
+// file itself is a link (a link in a directory above it alone is Vite's to resolve) or `at` was kept before (`kept`), a
+// regular PO whose real path is a configured catalog (`config`'s) outside the output directories (`outputs`, read only
+// then). None for anything else, an error of the file system's included (a missing or unreadable path, a file where a
+// directory is named), which leaves the import to Vite. Cheapest first: an import of a file that is no link, in an
+// environment that kept none, costs one `lstat`.
+function linkedCatalog(
+  named: string,
+  kept: ReadonlySet<string> | undefined,
+  config: string,
+  outputs: () => ReadonlyArray<string>
+): string | undefined {
+  try {
+    const link = lstatSync(named).isSymbolicLink();
+
+    if (!link && kept === undefined) {
+      return undefined;
+    }
+    const at = join(realPathSync(dirname(named)), basename(named));
+
+    if ((!link && kept?.has(at) !== true) || !statSync(named).isFile()) {
+      return undefined;
+    }
+    const real = realPathSync(named);
+
+    if (!isCatalog(real) || linkedIntoOutput(at, real, outputs())) {
+      return undefined;
+    }
+    const loaded = loadConfig(config);
+
+    return loaded._tag === "Config" && catalogLocales(loaded.config, named).length > 0 ? at : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Whether `path` is `directory` or lies under it.
@@ -324,21 +378,21 @@ function isWithin(directory: string, path: string): boolean {
   return below === "" || (below !== ".." && !below.startsWith(`..${sep}`) && !isAbsolute(below));
 }
 
-// The config, each locale's PO and the formats module; just the config when it is missing or invalid, so fixing it
-// rebuilds.
-function catalogInputs(config: string): Array<string> {
+// The config, each locale's PO (`catalog`) and the formats module; just the config when it is missing or invalid, so
+// fixing it rebuilds.
+function catalogInputs(config: string): Array<{ readonly path: string; readonly catalog: boolean }> {
   const loaded = loadConfig(config);
 
   if (loaded._tag === "ConfigInvalid") {
-    return [config];
+    return [{ path: config, catalog: false }];
   }
 
   const { formats, locales } = loaded.config;
 
   return [
-    config,
-    ...locales.map((locale) => catalogPath(loaded.config, locale)),
-    ...(formats === undefined ? [] : [formats]),
+    { path: config, catalog: false },
+    ...locales.map((locale) => ({ path: catalogPath(loaded.config, locale), catalog: true })),
+    ...(formats === undefined ? [] : [{ path: formats, catalog: false }]),
   ];
 }
 
@@ -362,46 +416,46 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
   return {
     name: `${NAME}:catalogs`,
     enforce: "pre",
-    // In `vite build --watch` only, a catalog imported through a link keeps the link's own path as its module id (#188),
-    // so the load below watches both paths, and an editor's save by rename over the link, which leaves the target as it
-    // was, rebuilds. Vite gives the target, and after that rename keeps giving it, a PO no configured catalog is by
-    // then: at rolldown 1.2.19 its resolver's cache is cleared on a created or deleted file, never a changed one
+    // In `vite build --watch` only, a configured catalog imported through a link keeps the link's path as its module id
+    // (#188), at its directory's real path (`linkedCatalog`), so the load below watches both the link and its target,
+    // and an editor's save by rename over the link, which leaves the target as it was, rebuilds. Vite gives the target,
+    // and after that rename keeps giving it, a PO no configured catalog is by then: at rolldown 1.2.19 its resolver's
+    // cache is cleared on a created or deleted file, never a changed one
     // (crates/rolldown_plugin_vite_resolve/src/vite_resolve_plugin.rs). So a path kept once is kept on every later
-    // resolution in that environment, a regular file by then, whatever Vite answered meanwhile (a `?raw` import of it).
-    // Only the queries the load owns, and a relative or absolute specifier (an alias resolves to one); a root-relative,
-    // bare or tsconfig-path one stays Vite's, as does a path in an output directory, which each build rewrites. macOS's
-    // native watcher (rolldown-notify's FSEvents backend) watches a link at its target, so it reports no rename over
-    // it whatever the id; polling does. Drop this hook once both are fixed upstream.
+    // resolution in that environment, a regular file by then, whatever Vite answered for it meanwhile (an import this
+    // hook leaves to Vite, such as a root-relative one). Every query, as written: the load compiles a configured
+    // catalog's PO whatever the query, so a `?raw` import beside the compiled one moves with it. Only a relative
+    // specifier from a file-system importer or an absolute one (an alias resolves to one); a root-relative, bare or
+    // tsconfig-path one stays Vite's, as does a path in an output directory, which each build rewrites, and every
+    // import under `resolve.preserveSymlinks`, where Vite keeps the link's path itself. macOS's native watcher
+    // (rolldown-notify's FSEvents backend) watches a link at its target, so it reports no rename over it whatever the
+    // id; polling does. Drop this hook once both are fixed upstream.
     resolveId: {
       filter: { id: /\.po(?:\?|$)/u },
       handler(source, importer) {
-        if (this.environment.mode !== "build" || !this.meta.watchMode) {
-          return null;
-        }
-        const [specifier = "", query] = source.split("?", 2);
-        const named = namedPath(specifier, importer);
+        const { config, mode } = this.environment;
 
-        if (
-          (query !== undefined && query !== "source") ||
-          named === undefined ||
-          lstatSync(named, { throwIfNoEntry: false }) === undefined
-        ) {
+        if (mode !== "build" || !this.meta.watchMode || config.resolve.preserveSymlinks) {
           return null;
         }
-        const paths = kept.get(this.environment) ?? new Set<string>();
-        const real = canonical(named);
+        const cut = source.indexOf("?");
+        const named = namedPath(cut === -1 ? source : source.slice(0, cut), importer);
+        const paths = kept.get(this.environment);
+        const at =
+          named === undefined
+            ? undefined
+            : linkedCatalog(named, paths, resolve(config.root, options.config ?? CONFIG_FILE), () =>
+                outputDirectories(this.environment.getTopLevelConfig())
+              );
 
-        if (
-          (real === named && !paths.has(named)) ||
-          linkedIntoOutput(named, real, outputDirectories(this.environment.getTopLevelConfig()))
-        ) {
+        if (at === undefined) {
           return null;
         }
-        kept.set(this.environment, paths.add(named));
+        kept.set(this.environment, (paths ?? new Set<string>()).add(at));
 
         // Spelled as Vite spells a module id (its `normalizePath`: `/` on Windows too), without importing Vite at the
         // import of this module.
-        return `${named.split(sep).join("/")}${query === undefined ? "" : `?${query}`}`;
+        return `${at.split(sep).join("/")}${cut === -1 ? "" : source.slice(cut)}`;
       },
     },
     load(id) {
