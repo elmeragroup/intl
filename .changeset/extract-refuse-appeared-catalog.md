@@ -1,0 +1,5 @@
+---
+"@elmeragroup/intl": patch
+---
+
+A one-shot `extract` no longer writes over a catalog it read as absent when its write's checks find the path changed since (#187): another writer created a file there, or a directory an earlier write in the same run made lets the locale's link reach a file, as `sv/catalog.po -> ../da/../stored/catalog.po` does once da's write makes `messages/da/`. Before, `extract` replaced that file's translations with the catalog it had planned from nothing, and exited clean. It now stops there with `CatalogChanged`, exit 1, the catalogs written before it standing; `elmera-intl explain CatalogChanged` lists the other causes. Check where the path leads, through any link on it (the file's or a directory's), and correct it if it reaches a file that is not the locale's catalog, then run `extract` again, which reads what is there now. The directory case is always caught, as the directory is made before those checks; another process's change that lands after the write's last check for it goes unseen. A catalog that existed at the read is still written over, as before.

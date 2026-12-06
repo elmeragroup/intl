@@ -197,6 +197,25 @@ export function catalogShared(at: CatalogAt, other: CatalogAt): Problem {
 }
 
 /**
+ * The problem that one-shot `extract` read a catalog as absent and its write found the path changed since (#187): the
+ * write's checks returned `Changed`. `extract` planned that catalog from nothing, so writing it could replace a
+ * translation the plan never read; the write is refused, and the run stops there. The message states only what was
+ * observed; what can cause it is on the problem's page (`docs/problems/CatalogChanged.md`).
+ *
+ * @param at - The locale written, and its catalog as problems show it.
+ * @returns A `CatalogChanged` problem naming the path to check, then the rerun.
+ */
+export function catalogChangedSinceAbsent(at: CatalogAt): Problem {
+  return {
+    code: "CatalogChanged",
+    message: `${at.locale}'s catalog ${at.shown} was absent when extract read it, and its write found the path changed since, so extract did not write it`,
+    fix: `check where the path leads, through any link on it (the file's or a directory's), and correct it if it reaches a file that is not ${at.locale}'s catalog; then ${RUN_EXTRACT} again, which reads what is there now`,
+    file: at.shown,
+    locale: at.locale,
+  };
+}
+
+/**
  * The problem that a catalog is keyed by another serializer: rewriting it would drop every translation whose key
  * changed.
  *
