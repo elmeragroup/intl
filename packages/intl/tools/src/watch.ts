@@ -642,8 +642,9 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
     isExcludedDirectory(config, directory) &&
     ![...pipeline.catalogs].some((catalog) => catalog.startsWith(`${directory}${sep}`));
   const roots = watchRoots(pipeline.includeRoots, [...pipeline.catalogs]);
-  // The trees open in `opening`, their watchers held by `watchers`; none once the stop has begun. A tree that fails to
-  // open stops the watch, like any worker's defect.
+  // This halt check only saves work (#137). A stop can still land between the check and a subscription or
+  // first poll walk. Closing `opening` and `watchers` gives the same end state either way, so the scope sweeps
+  // assert that outcome, never a scheduler-dependent count of calls. A failure to open stops the watch.
   const open = Effect.suspend(() =>
     isHalted()
       ? Effect.void
