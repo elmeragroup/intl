@@ -113,7 +113,9 @@ function outcome(tarball: string): SmokeCheckFailed["check"] | "accepted" {
   return "accepted";
 }
 
-describe("smokeCheckArchive", () => {
+// Each case runs a synchronous chain of child processes. A runner timer cannot interrupt execFileSync,
+// only reject a completed check for elapsed time. The enclosing CI job guards a stuck child.
+describe("smokeCheckArchive", { timeout: 0 }, () => {
   // The stand-in passes, so each refusal below is the broken file's doing.
   it("accepts the working stand-in", () => {
     expect(outcome(archive({}))).toBe("accepted");
