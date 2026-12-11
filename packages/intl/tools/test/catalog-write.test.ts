@@ -5,6 +5,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  chownSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname } from "node:path";
-import { execPath, pid } from "node:process";
+import { execPath, pid, getgroups } from "node:process";
 import { test } from "vitest";
 
 import { CatalogFiles, NODE_CATALOG_FILES } from "../src/catalog-files";
@@ -78,6 +79,15 @@ describe("writeCatalogFile on a failure up to its rename", () => {
         ...NODE_CATALOG_WRITE_OPS,
         open: () => {
           throw failing("the temporary file's open");
+        },
+      },
+    },
+    {
+      step: "the ownership copy",
+      ops: {
+        ...NODE_CATALOG_WRITE_OPS,
+        ownership: () => {
+          throw failing("the ownership copy");
         },
       },
     },
@@ -671,7 +681,14 @@ describe("extract on a catalog with the set-user-ID bit", () => {
         ])
       );
       yield* extract;
-      chmodSync(project.path("messages/nb.po"), 0o4750);
+      const path = project.path("messages/nb.po");
+      const { uid, gid } = statSync(path);
+      // Exercise group preservation where a second group is available. The mode contract runs everywhere.
+      const group = getgroups?.().find((id) => id !== gid) ?? gid;
+      if (group !== gid) {
+        chownSync(path, uid, group);
+      }
+      chmodSync(path, 0o4750);
       project.write("src/ready.tsx", component("Ready"));
       output = "";
       const exit = yield* Effect.exit(extract);
@@ -680,11 +697,13 @@ describe("extract on a catalog with the set-user-ID bit", () => {
         exit,
         output,
         ready: project.read("messages/nb.po").includes(`msgid "Ready"`),
-        mode: statSync(project.path("messages/nb.po")).mode & 0o7777,
+        group: statSync(path).gid,
+        mode: statSync(path).mode & 0o7777,
       }).toEqual({
         exit: Exit.succeed("ok"),
         output: "2 messages; wrote 1 file(s)\n",
         ready: true,
+        group,
         mode: 0o4750,
       });
     })
