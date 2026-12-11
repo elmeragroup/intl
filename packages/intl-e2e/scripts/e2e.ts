@@ -255,7 +255,7 @@ const MISSING_CATALOGS: MissingCatalogs = {
 // and builds with its PO first, so the failure without it is the PO's. The build must fail by exiting with a code, not
 // by a signal or a spawn error (a killed build, or one whose output overflowed the buffer, prints a partial log that
 // could still hold the diagnostic), and print the diagnostic MISSING_CATALOGS says its fixture owes the missing file.
-function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): void {
+function assertCatalogFailures(env: Readonly<Record<string, string>>): void {
   FIXTURES.forEach((fixture) => {
     const { command, prepare } = BUILDS[fixture];
     const missingCatalog = MISSING_CATALOGS[fixture];
@@ -280,30 +280,46 @@ function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): 
       );
     }
 
-    rmSync(join(dir, missingCatalog.path));
-    const result = build();
-    const failedOnIt =
-      result.error === undefined &&
-      result.signal === null &&
-      result.status !== null &&
-      result.status !== 0 &&
-      // Matched in each stream on its own, as the build printed it: joined, a stdout with no final newline takes the
-      // line start from a diagnostic opening stderr, and a diagnostic split across the two would match though neither
-      // printed it. Matched without colour: a build that colours its output (FORCE_COLOR, which Next honours even when
-      // piped) splits the diagnostic's words with escape codes.
-      [result.stdout, result.stderr].some((stream) =>
-        missingCatalog.diagnostic.test(stripVTControlCharacters(stream))
-      );
+    const path = join(dir, missingCatalog.path);
+    const assertFailure = (problem: string, diagnostic: RegExp) => {
+      const result = build();
+      const failedOnIt =
+        result.error === undefined &&
+        result.signal === null &&
+        result.status !== null &&
+        result.status !== 0 &&
+        // Matched in each stream on its own, as the build printed it: joined, a stdout with no final newline takes the
+        // line start from a diagnostic opening stderr, and a diagnostic split across the two would match though neither
+        // printed it. Matched without colour: a build that colours its output (FORCE_COLOR, which Next honours even when
+        // piped) splits the diagnostic's words with escape codes.
+        [result.stdout, result.stderr].some((stream) => diagnostic.test(stripVTControlCharacters(stream)));
 
-    if (!failedOnIt) {
-      fail(
-        `${fixture}: a build without ${missingCatalog.path} did not fail on it (${describeChildExit(result)})\n${result.stdout}\n${result.stderr}`
+      if (!failedOnIt) {
+        fail(
+          `${fixture}: a build ${problem} did not fail on it (${describeChildExit(result)})\n${result.stdout}\n${result.stderr}`
+        );
+      }
+
+      process.stdout.write(`${fixture}: a build ${problem} fails (${describeChildExit(result)})\n`);
+    };
+
+    if (fixture === "next") {
+      // A Latin-1 byte inside a valid translation. A lossy handoff would still compile the resulting U+FFFD.
+      const bytes = readFileSync(path);
+      const at = bytes.indexOf("Handlingsresultat");
+      if (at < 0) {
+        fail("next: missing the control translation in intl/no.po");
+      }
+      bytes[at] = 0xe9;
+      writeFileSync(path, bytes);
+      assertFailure(
+        "with malformed UTF-8 in intl/no.po",
+        /CatalogUnreadable[^\n]*intl\/no\.po cannot be read: not UTF-8 text/u
       );
     }
 
-    process.stdout.write(
-      `${fixture}: a build without ${missingCatalog.path} fails (${describeChildExit(result)})\n`
-    );
+    rmSync(path);
+    assertFailure(`without ${missingCatalog.path}`, missingCatalog.diagnostic);
     // Its check done, the copy goes now rather than at exit, so it is not held through the packed pass.
     rmSync(dir, { recursive: true, force: true });
   });
@@ -428,7 +444,7 @@ runFixtureChecks(() => {
         ...env,
         INTL_FIXTURE_SERVER: "dev",
       });
-      assertMissingCatalogFailsBuild(env);
+      assertCatalogFailures(env);
     }
   }
 });
