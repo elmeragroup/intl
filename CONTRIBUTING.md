@@ -157,11 +157,13 @@ hold that:
   would), which hold the recommended setup on the catalog's versions, not the floors. Locally, run the script in a scratch worktree: it refuses a checkout with changes, since
   it rewrites `pnpm-workspace.yaml` and the lockfile.
 
-  The job has two limits. It installs without the lockfile, so it can go red because a transitive
-  dependency moved, with nothing changed in the repository: find the package that moved in the
-  job's install log (the script prints each floor it put in place; the job keeps no lockfile, so
-  rerun the script locally in a scratch worktree to compare), then pin the companion in the
-  `floors` catalog or fix the code, in its own PR, and never rerun the job to a pass. The Start fixture's `ping` takes no argument, so server-function
+  The job installs `pnpm-floors-lock.yaml` frozen, checks nested resolutions and peer compatibility,
+  and type-checks the fixtures against the built declarations with matching React types. To refresh
+  the floor lock after a dependency change, run `node scripts/peer-floors.ts --refresh` in a clean
+  disposable checkout of the change. Bring back only `pnpm-floors-lock.yaml` and verify a frozen run.
+  Daily Effect drift resolves its own target independently.
+
+  The Start fixture's `ping` takes no argument, so server-function
   argument serialization is covered only by the Start example's settings and locale saves
   (`.validator(...)` in `apps/start-example/src`), on the catalog's versions, not the floors.
 
