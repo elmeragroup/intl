@@ -74,7 +74,7 @@ describe("<Val>, <Plural> and <Select> outside <T>", () => {
   });
 });
 
-describe("<Plural> outside <T> with a count given as text", () => {
+describe("<Plural> outside <T> with English count formatting", () => {
   // Unit under test: the standalone `Plural`, which `<T>`'s fallback renders too. Oracle for numeric text:
   // `new IntlMessageFormat("{count, plural, =0 {none} =3 {three} one {# order} other {# orders}}", "en")`'s output for
   // the same text, written out: the exact case by the text as given (`"3.0"` and `" 3 "` are no `=3`), the category
@@ -82,6 +82,9 @@ describe("<Plural> outside <T> with a count given as text", () => {
   // renders its children, where a count that is no number renders nothing; IntlMessageFormat renders `NaN orders` and
   // `0 orders` there, which a bare `Number(count)` would copy. Until #189 every text count rendered nothing.
   it.each([
+    [1000, "1,000 orders"],
+    [Infinity, "∞ orders"],
+    ["9007199254740993", "9,007,199,254,740,992 orders"],
     ["3", "three"],
     ["1", "1 order"],
     ["0", "none"],
@@ -95,7 +98,7 @@ describe("<Plural> outside <T> with a count given as text", () => {
     ["  ", ""],
   ] as const)("renders the count %j as %j", (count, html) => {
     expect(
-      render("en", english(), <Plural count={count} _0="none" _3="three" one="# order" other="# orders" />)
+      renderToStaticMarkup(<Plural count={count} _0="none" _3="three" one="# order" other="# orders" />)
     ).toBe(html);
   });
 });
@@ -458,11 +461,11 @@ describe("<T> on a message that fails to format", () => {
       renderReported(
         compiled("nb", { "Got {n, plural, one {# x} other {# xs}}": "Fikk {n}" }),
         <T>
-          Got <Plural n={2} one="# x" other="# xs" />
+          Got <Plural n={1000} one="# x" other="# xs" />
         </T>
       )
     ).toEqual([
-      "Got 2 xs",
+      "Got 1,000 xs",
       [
         [
           'argument "n" got a number: plain {n} takes text; use {n, number} or {n, date}',
