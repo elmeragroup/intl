@@ -1,4 +1,6 @@
 import { describe, expect } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import { Buffer } from "node:buffer";
 import type { ChildProcess } from "node:child_process";
 import { execFileSync, spawn } from "node:child_process";
@@ -21,7 +23,15 @@ import { fileURLToPath } from "node:url";
 import { runOnceInProcess } from "../src/command-run";
 import { parsePo } from "../src/po";
 import type { Project } from "./project-fixture";
-import { component, CONFIG, IMPORT, it, lockedRoot, POLL_MS } from "./watch-project";
+import {
+  component,
+  CONFIG,
+  IMPORT,
+  it,
+  lockedRoot,
+  POLL_MS,
+  startWatch as startClockedWatch,
+} from "./watch-project";
 
 // The built executable, as the CLI ships: the watch's output and signal handling are the bin's.
 const BIN = fileURLToPath(new URL("../bin/elmera-intl.js", import.meta.url));
@@ -275,30 +285,35 @@ msgstr ""
     });
   });
 
-  it("ends a 300-file burst with every new message and every existing translation", async ({ project }) => {
-    const files = Array.from({ length: 300 }, (_, i) => i);
-    files.forEach((i) => {
-      project.write(`src/gen/f${i}.tsx`, component(`Message ${i}`));
-    });
-    await extractTranslated(
-      project,
-      files.map((i) => [`Message ${i}`, `Melding ${i}`])
-    );
-    await startWatch(project);
-    // A branch switch: every file rewritten at once.
-    files.forEach((i) => {
-      project.write(`src/gen/f${i}.tsx`, component(`Message ${i} v2`));
-    });
+  it.effect("ends a 300-file burst with every new message and every existing translation", ({ project }) =>
+    Effect.gen(function* () {
+      const files = Array.from({ length: 300 }, (_, i) => i);
+      files.forEach((i) => {
+        project.write(`src/gen/f${i}.tsx`, component(`Message ${i}`));
+      });
+      // The catalog on the old branch, independent of the watcher. Drive a poll and its debounce on the
+      // test clock, so a branch switch always reaches the watch in a single batch.
+      project.write(
+        "messages/nb.po",
+        HEADER + files.map((i) => `\nmsgid "Message ${i}"\nmsgstr "Melding ${i}"\n`).join("")
+      );
+      yield* startClockedWatch(project);
+      // A branch switch: every file rewritten at once.
+      files.forEach((i) => {
+        project.write(`src/gen/f${i}.tsx`, component(`Message ${i} v2`));
+      });
 
-    const expected = new Map<string, string>([
-      ["Hello", ""],
-      ...files.flatMap((i): ReadonlyArray<readonly [string, string]> => [
-        [`Message ${i}`, `Melding ${i}`],
-        [`Message ${i} v2`, ""],
-      ]),
-    ]);
-    await expect.poll(() => translations(project), project.guard()).toEqual(expected);
-  });
+      const expected = new Map<string, string>([
+        ["Hello", ""],
+        ...files.flatMap((i): ReadonlyArray<readonly [string, string]> => [
+          [`Message ${i}`, `Melding ${i}`],
+          [`Message ${i} v2`, ""],
+        ]),
+      ]);
+      yield* TestClock.adjust("150 millis");
+      expect(translations(project)).toEqual(expected);
+    })
+  );
 
   it("syncs a file added under a ./-prefixed include pattern", async ({ project }) => {
     project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, include: ["./src/**/*.{ts,tsx}"] }));
