@@ -29,6 +29,8 @@ import type { EffectPackage } from "./fixtures-lib.ts";
 import {
   assertEffectConsumer,
   assertOneEffect,
+  runFixtureChecks,
+  fail as failFixture,
   bin,
   BUILDS,
   copyFixture,
@@ -45,8 +47,7 @@ import {
 } from "./fixtures-lib.ts";
 
 function fail(message: string): never {
-  process.stderr.write(`effect drift probe: ${message}\n`);
-  process.exit(1);
+  failFixture(`effect drift probe: ${message}`);
 }
 
 // The compiler options every check here adds: the built declarations (no `elmera-source` condition), and no tsconfig
@@ -531,14 +532,16 @@ function ui(tarball: string, version: string, scratch: string, cacheScratch: str
   assertUiSpecs(dir, scratch);
 }
 
-const [probe, tarball, version, scratch, cacheScratch] = process.argv.slice(2);
+runFixtureChecks(() => {
+  const [probe, tarball, version, scratch, cacheScratch] = process.argv.slice(2);
 
-if (tarball === undefined || version === undefined || scratch === undefined || cacheScratch === undefined) {
-  fail("usage: effect-drift-probe.ts effect-consumer|ui <tarball> <version> <scratch> <cache scratch>");
-} else if (probe === "effect-consumer") {
-  effectConsumer(tarball, version, scratch);
-} else if (probe === "ui") {
-  ui(tarball, version, scratch, cacheScratch);
-} else {
-  fail(`unknown probe ${String(probe)}`);
-}
+  if (tarball === undefined || version === undefined || scratch === undefined || cacheScratch === undefined) {
+    fail("usage: effect-drift-probe.ts effect-consumer|ui <tarball> <version> <scratch> <cache scratch>");
+  } else if (probe === "effect-consumer") {
+    effectConsumer(tarball, version, scratch);
+  } else if (probe === "ui") {
+    ui(tarball, version, scratch, cacheScratch);
+  } else {
+    fail(`unknown probe ${String(probe)}`);
+  }
+});

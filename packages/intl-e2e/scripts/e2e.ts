@@ -17,6 +17,8 @@ import { stripVTControlCharacters } from "node:util";
 import type { Fixture, PackedManifest } from "./fixtures-lib.ts";
 import {
   assertOneEffect,
+  runFixtureChecks,
+  fail,
   BUILDS,
   FIXTURES,
   bin,
@@ -82,8 +84,7 @@ function assertOptionalPeers(packed: PackedManifest): void {
   );
 
   if (listed.length > 0) {
-    process.stderr.write(`packed package: it installs what the tools bundle: ${listed.join(", ")}\n`);
-    process.exit(1);
+    fail(`packed package: it installs what the tools bundle: ${listed.join(", ")}`);
   }
 
   OPTIONAL_PEERS.forEach((name) => {
@@ -94,8 +95,7 @@ function assertOptionalPeers(packed: PackedManifest): void {
       packed.optionalDependencies?.[name] === undefined;
 
     if (!optional) {
-      process.stderr.write(`packed package: it does not keep ${name} an optional peer\n`);
-      process.exit(1);
+      fail(`packed package: it does not keep ${name} an optional peer`);
     }
   });
 }
@@ -110,8 +110,7 @@ function assertToolsDeclarations(tarball: string): void {
   linkFromPackage(dir, "vite");
 
   if (!missingFrom(dir, "effect")) {
-    process.stderr.write(`tools declarations: effect is not missing from ${dir}\n`);
-    process.exit(1);
+    fail(`tools declarations: effect is not missing from ${dir}`);
   }
 
   // Vite's own declarations reference Node's, linked as `vite` is.
@@ -190,10 +189,7 @@ function assertUiExtract(executable: string, runtime: (typeof RUNTIMES)[number])
     // SAFETY: the CLI's JSON report (schemaVersion 1); a field it lacks reads as absent and fails the comparison below.
     report = JSON.parse(checked.stdout) as CheckReport;
   } catch {
-    process.stderr.write(
-      `ui, ${runtime} packages: check --json printed no report\n${checked.stdout}${checked.stderr}`
-    );
-    process.exit(1);
+    fail(`ui, ${runtime} packages: check --json printed no report\n${checked.stdout}${checked.stderr}`);
   }
   const reported = (report.problems ?? [])
     .map(({ code, file, key }) => JSON.stringify([code, file, key]))
@@ -207,10 +203,9 @@ function assertUiExtract(executable: string, runtime: (typeof RUNTIMES)[number])
     report.schemaVersion !== 1 ||
     JSON.stringify(reported) !== JSON.stringify(expected)
   ) {
-    process.stderr.write(
+    fail(
       `ui, ${runtime} packages: after extract, check exits ${String(checked.status)} and reports ${JSON.stringify(reported)}\n${checked.stderr}`
     );
-    process.exit(1);
   }
 
   process.stdout.write(`ui, ${runtime} packages: extract finds the ${String(reported.length)} literals\n`);
@@ -226,8 +221,7 @@ function assertResolution(runtime: (typeof RUNTIMES)[number]): void {
       const inFixture = fileURLToPath(url).startsWith(`${fixtureDir(fixture)}${sep}node_modules${sep}`);
 
       if (inFixture !== (runtime === "packed")) {
-        process.stderr.write(`${fixture}: ${specifier} resolved to ${url} in the ${runtime} pass\n`);
-        process.exit(1);
+        fail(`${fixture}: ${specifier} resolved to ${url} in the ${runtime} pass`);
       }
     });
   });
@@ -281,10 +275,9 @@ function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): 
     const control = build();
 
     if (control.error !== undefined || control.status !== 0) {
-      process.stderr.write(
+      fail(
         `${fixture}: the fixture's copy does not build with its PO (${describeChildExit(control)})\n${control.stdout}\n${control.stderr}`
       );
-      process.exit(1);
     }
 
     rmSync(join(dir, missingCatalog.path));
@@ -303,10 +296,9 @@ function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): 
       );
 
     if (!failedOnIt) {
-      process.stderr.write(
+      fail(
         `${fixture}: a build without ${missingCatalog.path} did not fail on it (${describeChildExit(result)})\n${result.stdout}\n${result.stderr}`
       );
-      process.exit(1);
     }
 
     process.stdout.write(
@@ -333,8 +325,7 @@ function assertNodeFloor(runtime: (typeof RUNTIMES)[number]): void {
   }).trim();
 
   if (rendered !== "Hei fra et kall") {
-    process.stderr.write(`node floor, ${runtime} packages: rendered ${JSON.stringify(rendered)}\n`);
-    process.exit(1);
+    fail(`node floor, ${runtime} packages: rendered ${JSON.stringify(rendered)}`);
   }
 
   process.stdout.write(`node floor, ${runtime} packages: loadCatalog renders "${rendered}"\n`);
@@ -376,67 +367,68 @@ function assertAgentCommands(executable: string, env: Readonly<Record<string, st
   ];
   for (const { what, spawned, expected } of checks) {
     if (spawned.status !== 0 || spawned.stdout !== expected) {
-      process.stderr.write(
-        `packed elmera-intl ${what}: exit ${String(spawned.status)}\n${spawned.stdout}${spawned.stderr}\n`
-      );
-      process.exit(1);
+      fail(`packed elmera-intl ${what}: exit ${String(spawned.status)}\n${spawned.stdout}${spawned.stderr}`);
     }
   }
 
   if (readFileSync(catalog, "utf8") !== before) {
-    process.stderr.write("packed elmera-intl apply of an empty patch rewrote intl/no.po\n");
-    process.exit(1);
+    fail("packed elmera-intl apply of an empty patch rewrote intl/no.po");
   }
 
   process.stdout.write("packed elmera-intl: todo, apply and explain agents run\n");
 }
 
-uninstallPacked();
-process.on("exit", uninstallPacked);
-FIXTURES.forEach((fixture) => BUILDS[fixture].prepare?.(fixtureDir(fixture)));
+runFixtureChecks(() => {
+  uninstallPacked();
+  process.on("exit", uninstallPacked);
+  FIXTURES.forEach((fixture) => BUILDS[fixture].prepare?.(fixtureDir(fixture)));
 
-for (const runtime of RUNTIMES) {
-  if (runtime === "packed") {
-    const packDir = tempDir("intl-pack-");
-    const tarball = pack(packDir);
-    assertOptionalPeers(installPacked(tarball));
-    const consumer = installEffectConsumer(tarball, catalogEffect());
-    assertToolsDeclarations(tarball);
-    rmSync(packDir, { recursive: true, force: true });
-    assertEffectConsumer(consumer);
+  for (const runtime of RUNTIMES) {
+    if (runtime === "packed") {
+      const packDir = tempDir("intl-pack-");
+      const tarball = pack(packDir);
+      assertOptionalPeers(installPacked(tarball));
+      const consumer = installEffectConsumer(tarball, catalogEffect());
+      assertToolsDeclarations(tarball);
+      rmSync(packDir, { recursive: true, force: true });
+      assertEffectConsumer(consumer);
+    }
+
+    assertResolution(runtime);
+    // One `effect` for the effect/ui fixture and the package it resolves, in either pass.
+    assertOneEffect(
+      `ui, ${runtime} packages`,
+      fixtureDir("ui"),
+      dirname(fileURLToPath(resolveFrom(fixtureDir("ui"), `${manifest.name}/ui`)))
+    );
+    assertNodeFloor(runtime);
+    const env = { INTL_FIXTURE_RUNTIME: runtime, INTL_FIXTURE_SERVER: "prod" };
+    // The Next fixture checks through the CLI, as a Next.js host app's build script would; the Start fixture's Vite plugin checks.
+    const pkg = runtime === "packed" ? `${installed("next")}/` : packageSource;
+    run(process.execPath, [join(pkg, manifest.bin["elmera-intl"]), "check"], fixtureDir("next"), env);
+
+    if (runtime === "packed") {
+      assertAgentCommands(join(pkg, manifest.bin["elmera-intl"]), env);
+    }
+
+    assertUiExtract(
+      join(runtime === "packed" ? `${installed("ui")}/` : packageSource, manifest.bin["elmera-intl"]),
+      runtime
+    );
+
+    FIXTURES.forEach((fixture) => {
+      const [file, ...args] = BUILDS[fixture].command;
+      run(file, args, fixtureDir(fixture), env);
+    });
+    run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
+
+    if (runtime === "linked") {
+      // The dev servers, with the dev-loop specs: the same gates as the builds, and a PO save reaching an open tab.
+      run(bin("playwright"), ["test", ...process.argv.slice(2)], root, {
+        ...env,
+        INTL_FIXTURE_SERVER: "dev",
+      });
+      assertMissingCatalogFailsBuild(env);
+    }
   }
-
-  assertResolution(runtime);
-  // One `effect` for the effect/ui fixture and the package it resolves, in either pass.
-  assertOneEffect(
-    `ui, ${runtime} packages`,
-    fixtureDir("ui"),
-    dirname(fileURLToPath(resolveFrom(fixtureDir("ui"), `${manifest.name}/ui`)))
-  );
-  assertNodeFloor(runtime);
-  const env = { INTL_FIXTURE_RUNTIME: runtime, INTL_FIXTURE_SERVER: "prod" };
-  // The Next fixture checks through the CLI, as a Next.js host app's build script would; the Start fixture's Vite plugin checks.
-  const pkg = runtime === "packed" ? `${installed("next")}/` : packageSource;
-  run(process.execPath, [join(pkg, manifest.bin["elmera-intl"]), "check"], fixtureDir("next"), env);
-
-  if (runtime === "packed") {
-    assertAgentCommands(join(pkg, manifest.bin["elmera-intl"]), env);
-  }
-
-  assertUiExtract(
-    join(runtime === "packed" ? `${installed("ui")}/` : packageSource, manifest.bin["elmera-intl"]),
-    runtime
-  );
-
-  FIXTURES.forEach((fixture) => {
-    const [file, ...args] = BUILDS[fixture].command;
-    run(file, args, fixtureDir(fixture), env);
-  });
-  run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
-
-  if (runtime === "linked") {
-    // The dev servers, with the dev-loop specs: the same gates as the builds, and a PO save reaching an open tab.
-    run(bin("playwright"), ["test", ...process.argv.slice(2)], root, { ...env, INTL_FIXTURE_SERVER: "dev" });
-    assertMissingCatalogFailsBuild(env);
-  }
-}
+});
