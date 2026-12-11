@@ -213,6 +213,17 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
   it.for([
     { environments: "one environment", names: ["client"], extra: {}, build: () => ({}) },
     {
+      environments: "one environment through an output symlink",
+      names: ["client"],
+      extra: {},
+      build: (project: Project): BuildEnvironmentOptions => {
+        const target = mkdtempSync(join(tmpdir(), "intl-output-"));
+        project.defer(() => rmSync(target, { recursive: true, force: true }));
+        symlinkSync(target, project.path("dist"));
+        return { outDir: "dist" };
+      },
+    },
+    {
       // Its bundle outside `build.outDir`: only the exclusion of every output directory keeps the root's watch off it.
       environments: "one environment into a custom output directory",
       names: ["client"],
@@ -267,6 +278,63 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
           changes.filter((change) => !/^(?:elmera-intl\.json|src\/main\.ts)$/u.test(change))
         )
       ).toEqual(builds.map(() => []));
+    }
+  );
+
+  // Only creation can trigger either rebuild. The entry never imports these files and the watch admits files only.
+  // Repeated discovery notices inside the one-second debounce would keep the build pending forever.
+  it("discovers new unimported sources after an unmatched include and after a passing build", async ({
+    project,
+  }) => {
+    project.write(
+      "elmera-intl.json",
+      JSON.stringify({ ...CONFIG, include: [...CONFIG.include, "extra/**/*.tsx"] })
+    );
+    const { plugins, watched } = recordWatchFiles();
+    const [log] = await watchBuild(
+      project,
+      { plugins },
+      { ...BUILD_WATCH, buildDelay: 1000, include: /\.tsx$/u }
+    );
+    const last = () => log?.outcomes.at(-1);
+    await expect.poll(last, project.guard()).toContain("IncludeUnmatched");
+    project.write("extra/first.tsx", component("Hello"));
+    await expect.poll(last, project.guard()).toBe("BUNDLE_END");
+    // An output reached through a matching link must stay out of the watch even as a genuine input joins.
+    project.write("dist/output.tsx", "export const value = 1;");
+    symlinkSync("../dist/output.tsx", project.path("extra/alias.tsx"));
+    project.write("extra/deep/second.tsx", component("Untranslated"));
+    await expect.poll(last, project.guard()).toContain("CatalogOutOfSync");
+    expect(watched.has(canonicalPath(project, "extra/deep/second.tsx"))).toBe(true);
+    expect(watched.has(canonicalPath(project, "extra/alias.tsx"))).toBe(false);
+    expect(watched.has(canonicalPath(project, "dist/output.tsx"))).toBe(false);
+  });
+
+  // Discovery must admit the same files as Rolldown. In particular, a relative include is
+  // resolved against its cwd, and a filter or delay supplied underneath build.watch still applies.
+  it.for(["relative glob", "inherited filter and delay"])(
+    "discovers an unimported source with %s",
+    async (variant, { project }) => {
+      const relative = variant === "relative glob";
+      const watch = relative ? { ...BUILD_WATCH, include: "src/**" } : { ...BUILD_WATCH };
+      const before = { ...watch };
+      const [log] = await watchBuild(project, {}, watch, {
+        rolldownOptions: {
+          cwd: realpathSync(project.root),
+          external: [/^@elmeragroup\/intl/u, /^react/u],
+          watch: relative ? { exclude: "src/generated/**" } : { include: /\.tsx$/u, buildDelay: 1000 },
+        },
+      });
+      // A caller can reuse its polling options in a second build with a different filter.
+      expect(watch).toEqual(before);
+      const last = () => log?.outcomes.at(-1);
+      await expect.poll(last, project.guard()).toBe("BUNDLE_END");
+      project.write("src/new.tsx", BROKEN);
+      await expect.poll(last, project.guard()).toContain("ExtractFailed");
+      if (relative && log !== undefined) {
+        await untilReported(project, [log], "src/new.tsx", REPAIRED);
+        expect(last()).toBe("BUNDLE_END");
+      }
     }
   );
 
@@ -426,7 +494,10 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     }
 
     const bundle = canonicalPath(project, "out/main.js");
-    expect({ outcome, excluded: watch.exclude.some((pattern) => pattern.test(bundle)) }).toEqual({
+    expect({
+      outcome,
+      excluded: resolved.environments.client.build.watch.exclude.some((pattern) => pattern.test(bundle)),
+    }).toEqual({
       outcome: "resolved",
       excluded: true,
     });
