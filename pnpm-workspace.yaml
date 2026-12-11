@@ -74,9 +74,13 @@ catalog:
 
   # The example apps' and the docs site's UI: Elmera's Fuse design system and its app-shell block, at the versions Fuse's own docs app
   # (commit 9be80460) builds the block with. Fuse's data tables take @tanstack/react-table as a peer; tailwindcss and
-  # @tailwindcss/postcss build its stylesheet through Next's PostCSS, @tailwindcss/vite through the Start example's Vite.
+  # @tailwindcss/postcss build its stylesheet through Next's PostCSS, @tailwindcss/vite through the Start and Effect UI
+  # examples' Vite.
   # Bump the three Tailwind entries together.
   "@elmeragroup/fuse": 0.1.0-canary.208
+  # The Effect UI example's UI: Fuse's components on effect/ui's kit, no React. Its first canary, built from Fuse commit
+  # af6cd60; it peers effect ~4.2.0, which the catalog's effect satisfies.
+  "@elmeragroup/fuse-effect": 0.1.0-canary.0
   "@tailwindcss/postcss": 4.3.3
   "@tailwindcss/vite": 4.3.3
   "@tanstack/react-table": 9.2.4
@@ -144,3 +148,5 @@ minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
   # Canary line of the in-house tooling package; bump this exact entry with the catalog pin.
   - "@elmeragroup/internal@0.2.0-canary.28"
+  # Fuse for Effect UI's first canary (published 2026-12-11); the entry can go after 2026-12-14.
+  - "@elmeragroup/fuse-effect@0.1.0-canary.0"

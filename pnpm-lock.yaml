@@ -24,6 +24,9 @@ catalogs:
     '@elmeragroup/fuse':
       specifier: 0.1.0-canary.208
       version: 0.1.0-canary.208
+    '@elmeragroup/fuse-effect':
+      specifier: 0.1.0-canary.0
+      version: 0.1.0-canary.0
     '@elmeragroup/internal':
       specifier: 0.2.0-canary.28
       version: 0.2.0-canary.28
@@ -294,6 +297,9 @@ importers:
       '@effect/platform-node-shared':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)
+      '@elmeragroup/fuse-effect':
+        specifier: 'catalog:'
+        version: 0.1.0-canary.0(effect@4.2.0)(tailwindcss@4.3.3)
       '@elmeragroup/intl':
         specifier: workspace:*
         version: link:../../packages/intl
@@ -310,9 +316,15 @@ importers:
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.64.1
+      '@tailwindcss/vite':
+        specifier: 'catalog:'
+        version: 4.3.3(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.5
+      tailwindcss:
+        specifier: 'catalog:'
+        version: 4.3.3
       tsrs:
         specifier: 'catalog:'
         version: 0.25.0-ts7.1.0-beta
@@ -930,6 +942,15 @@ packages:
     peerDependencies:
       effect: ^4.2.0
       vitest: '>=5.0.0 <6.0.0'
+
+  '@elmeragroup/fuse-effect@0.1.0-canary.0':
+    resolution: {integrity: sha512-Ms8kWytAcNgHYSGRZT0J5qPGxQcZzbVeSPVUYo4BMZVKkzoqODHDl7Bg1JAjuijuRccv9l5/n2jHn3sOcPxTLA==}
+    peerDependencies:
+      effect: ~4.2.0
+      tailwindcss: ^4.1
+    peerDependenciesMeta:
+      tailwindcss:
+        optional: true
 
   '@elmeragroup/fuse@0.1.0-canary.208':
     resolution: {integrity: sha512-g/f/8UQavZLe0SribWgYyd9GSoC95jhg+KD19YiJZdrxHTZTeb5FyI7iFGZ6FBVWU7fqPBSxnfrQYkm+cYyfMw==}
@@ -2424,6 +2445,10 @@ packages:
     resolution: {integrity: sha512-GwdDyGGr6UXAtubF14yAwcXvdaogqfsQgIk89Suebjxob/Rjq2xvfmXsjDF1rQmKmhHsJm9TOY7myxv3i6geJw==}
     engines: {node: '>=20'}
 
+  '@tanstack/table-core@9.3.1':
+    resolution: {integrity: sha512-zQvlxSNi2qGM3L4jh85Z6hqMfdIR5qOfD9KHOU32nuKFJGN0RlJ7UvV1lsPb1fPVhpFYI0VP3jJGxLdLDpTKjQ==}
+    engines: {node: '>=20'}
+
   '@tanstack/virtual-file-routes@1.162.0':
     resolution: {integrity: sha512-uhOeFyxLcU41HzvrxsGpiWdcMbScY1EDgbZ5K7DVRMYInbLYWAC0EA/kx9wXAoSM8q82bUG2hRl8+EAjE6XAbA==}
     engines: {node: '>=20.19'}
@@ -3034,6 +3059,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -4190,6 +4216,10 @@ packages:
       tailwindcss:
         optional: true
 
+  tailwind-variants@4.1.0:
+    resolution: {integrity: sha512-oAYpaB3eFFpitkhcaVD+q9Q+evW2L2AHC6uNuIMHqa8WZGVi17OanN4j5d1l99fGDYBWq9LYg0ew/458XVXWlQ==}
+    engines: {node: '>=16.9.x', pnpm: '>=7.x'}
+
   tailwindcss@4.3.3:
     resolution: {integrity: sha512-gOhV3P7ufE62QDGg1zVaTgCR+EtPv92k2nIhVcVKcLmxT1sUBsQGhnZj175j+MqRt4zLF7ic+sCYjfhxMxj7YQ==}
 
@@ -4962,6 +4992,22 @@ snapshots:
     dependencies:
       effect: 4.2.0
       vitest: 5.0.5(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1))
+
+  '@elmeragroup/fuse-effect@0.1.0-canary.0(effect@4.2.0)(tailwindcss@4.3.3)':
+    dependencies:
+      '@internationalized/string': 3.2.10
+      '@tanstack/table-core': 9.3.1
+      clsx: 2.1.1
+      d3-array: 3.2.5
+      d3-shape: 3.2.1
+      effect: 4.2.0
+      libphonenumber-js: 1.13.17
+      sugar-high: 2.7.0
+      tailwind-merge: 3.7.1
+      tailwind-variants: 4.1.0
+      tw-animate-css: 1.4.0
+    optionalDependencies:
+      tailwindcss: 4.3.3
 
   '@elmeragroup/fuse@0.1.0-canary.208(@tanstack/react-table@9.2.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.3)':
     dependencies:
@@ -6042,6 +6088,10 @@ snapshots:
   '@tanstack/store@0.11.2': {}
 
   '@tanstack/table-core@9.2.4':
+    dependencies:
+      '@tanstack/store': 0.11.2
+
+  '@tanstack/table-core@9.3.1':
     dependencies:
       '@tanstack/store': 0.11.2
 
@@ -7787,6 +7837,8 @@ snapshots:
     optionalDependencies:
       tailwind-merge: 3.7.1
       tailwindcss: 4.3.3
+
+  tailwind-variants@4.1.0: {}
 
   tailwindcss@4.3.3: {}
 

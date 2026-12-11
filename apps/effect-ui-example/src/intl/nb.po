@@ -5,26 +5,730 @@ msgstr ""
 "Language: nb\n"
 "X-Elmera-Serializer: 1\n"
 
-#: src/app.ts
-msgid "Add a reminder"
-msgstr "Legg til en påminnelse"
+#: src/components/market-charts.ts
+msgid "30-day average"
+msgstr "Snitt siste 30 dager"
 
-#: src/app.ts
-msgid "Customer portal"
-msgstr "Kundeportal"
+#: src/components/app-config.ts
+msgid "Account"
+msgstr "Konto"
 
-#: src/app.ts
-msgid "Hello {name}, welcome back."
-msgstr "Hei {name}, velkommen tilbake."
+#: src/components/user-menu.ts
+msgid "Account menu for {name}"
+msgstr "Kontomeny for {name}"
 
-#: src/app.ts
+#: src/intl/messages.ts
+msgid "Active"
+msgstr "Aktiv"
+
+#: src/pages/overview.ts
+msgid "Activity"
+msgstr "Aktivitet"
+
+#: src/components/settings-form.ts
+msgid "Alert threshold, øre/kWh"
+msgstr "Varslingsgrense, øre/kWh"
+
+#: src/components/invoices-table.ts
+msgid "All"
+msgstr "Alle"
+
+#: src/components/settings-form.ts
+msgid "All changes saved"
+msgstr "Alle endringer er lagret"
+
+#: src/components/invoice-detail.ts
+#: src/components/invoices-table.ts
+msgid "Amount"
+msgstr "Beløp"
+
+#: src/components/metering-points-table.ts
+msgid "Annual use (kWh)"
+msgstr "Årsforbruk (kWh)"
+
+#: src/components/metering-points-table.ts
+msgid "Annual use, kWh"
+msgstr "Årsforbruk, kWh"
+
+#: src/components/metering-points-table.ts
+msgid "Area"
+msgstr "Område"
+
+#: src/components/app-shell.ts
+msgid "Back office"
+msgstr "Kundesenter"
+
+#: src/pages/invoices.ts
+msgid "Between {first, date, short} and {last, date, short}"
+msgstr "Mellom {first, date, short} og {last, date, short}"
+
+#: src/components/app-config.ts
+msgid "Billing"
+msgstr "Fakturering"
+
+#: src/pages/invoices.ts
+msgid "Billing period"
+msgstr "Faktureringsperiode"
+
+#: src/intl/messages.ts
+msgid "Central Norway"
+msgstr "Midt-Norge"
+
+#: src/components/metering-points-table.ts
+msgid "Clear search and filters"
+msgstr "Fjern søk og filtre"
+
+#: src/components/invoice-detail.ts
+msgid "Close"
+msgstr "Lukk"
+
+#: src/components/market-charts.ts
+msgid "Consumption"
+msgstr "Forbruk"
+
+#: src/pages/overview.ts
+msgid "Consumption and solar production"
+msgstr "Forbruk og solproduksjon"
+
+#: src/components/market-charts.ts
+msgid "Consumption and solar production per month, March 2025 to February 2026"
+msgstr "Forbruk og solproduksjon per måned, mars 2025 til februar 2026"
+
+#: src/pages/overview.ts
+msgid "Consumption per day"
+msgstr "Forbruk per dag"
+
+#: src/components/key-figures.ts
+msgid "Consumption per day, March 1 to 28"
+msgstr "Forbruk per dag, 1. til 28. mars"
+
+#: src/components/daily-consumption-chart.ts
+msgid "Consumption per day, March 2026 against March 2025"
+msgstr "Forbruk per dag, mars 2026 mot mars 2025"
+
+#: src/components/metering-points-table.ts
+msgid "Consumption per day, last 30 days, {customer}"
+msgstr "Forbruk per dag, siste 30 dager, {customer}"
+
+#: src/components/key-figures.ts
+msgid "Consumption, March 1–28"
+msgstr "Forbruk, 1.–28. mars"
+
+#: src/components/app-config.ts
+msgid "Consumption, spot price and invoicing across the portfolio."
+msgstr "Forbruk, spotpris og fakturering for hele porteføljen."
+
+#: src/components/invoice-detail.ts
+#: src/components/metering-points-table.ts
+msgid "Contract"
+msgstr "Avtale"
+
+#: src/components/invoice-detail.ts
+msgid "Credit note"
+msgstr "Kreditnota"
+
+#: src/intl/messages.ts
+msgid "Credited"
+msgstr "Kreditert"
+
+#: src/components/invoices-table.ts
+#: src/components/metering-points-table.ts
+msgid "Customer"
+msgstr "Kunde"
+
+#: src/intl/messages.ts
+msgid "Customer operations"
+msgstr "Kundeoppfølging"
+
+#: src/components/settings-form.ts
+msgid "Customers can change contract at any time."
+msgstr "Kundene kan bytte avtale når som helst."
+
+#: src/pages/overview.ts
+msgid "Data as of {asOf}"
+msgstr "Data per {asOf}"
+
+#: src/components/settings-form.ts
+msgid "Default contract"
+msgstr "Standardavtale"
+
+#: src/components/settings-form.ts
+msgid "Discard changes"
+msgstr "Forkast endringer"
+
+#: src/intl/messages.ts
+msgid "Disconnected"
+msgstr "Frakoblet"
+
+#: src/components/invoice-run-summary.ts
+#: src/components/invoices-table.ts
+#: src/pages/invoices.ts
+msgid "Due"
+msgstr "Forfall"
+
+#: src/components/invoice-run-summary.ts
+msgid "Due on {dueOn, date, short}"
+msgstr "Forfaller {dueOn, date, short}"
+
+#: src/intl/messages.ts
+msgid "Eastern Norway"
+msgstr "Øst-Norge"
+
+#: src/components/activity-timeline.ts
+msgid "Elhub delivered a reading for every point we supplied that day."
+msgstr "Elhub leverte en måleravlesning for hvert punkt vi leverte strøm til den dagen."
+
+#: src/components/settings-form.ts
+msgid "Email"
+msgstr "E-post"
+
+#: src/components/invoice-detail.ts
+msgid "Energy, {contract}"
+msgstr "Energi, {contract}"
+
+#: src/components/settings-form.ts
+msgid "Enter a whole number of øre from 1 to 999."
+msgstr "Skriv inn et helt antall øre fra 1 til 999."
+
+#: src/components/settings-form.ts
+msgid "Enter an email address such as name@example.com."
+msgstr "Skriv inn en e-postadresse, for eksempel navn@example.com."
+
+#: src/components/settings-form.ts
+msgid "Enter your name."
+msgstr "Skriv inn navnet ditt."
+
+#: src/components/key-figures.ts
+msgid "Estimated invoicing per day, March 1 to 28"
+msgstr "Beregnet fakturering per dag, 1. til 28. mars"
+
+#: src/components/key-figures.ts
+msgid "Estimated invoicing, March"
+msgstr "Beregnet fakturering, mars"
+
+#: src/components/activity-timeline.ts
+msgid "Evening price peak in NO1"
+msgstr "Pristopp i kveld i NO1"
+
+#: src/components/app-config.ts
+msgid "Every point we supply, with its contract and its last 30 days."
+msgstr "Hvert punkt vi leverer til, med avtalen og de siste 30 dagene."
+
+#: src/pages/overview.ts
+msgid "February invoices"
+msgstr "Fakturaer for februar"
+
+#: src/components/activity-timeline.ts
+msgid "February invoices sent"
+msgstr "Fakturaene for februar er sendt"
+
+#: src/components/app-config.ts
+msgid "February's invoices, their payments and what each one charged."
+msgstr "Fakturaene for februar, betalingene og hva hver av dem krevde inn."
+
+#: src/intl/messages.ts
+msgid "Fixed price"
+msgstr "Fastpris"
+
+#: src/components/settings-form.ts
+msgid "Full name"
+msgstr "Fullt navn"
+
+#: src/pages/not-found.ts
+msgid "Go to the overview"
+msgstr "Gå til oversikten"
+
+#: src/components/welcome.ts
+msgid "Hello {name}, you have {count, plural, =0 {no overdue invoices} one {# overdue invoice} other {# overdue invoices}}."
+msgstr "Hei {name}, du har {count, plural, =0 {ingen forfalte fakturaer} one {# forfalt faktura} other {# forfalte fakturaer}}."
+
+#: src/pages/overview.ts
+msgid "Here is the portfolio as it stands."
+msgstr "Slik står porteføljen nå."
+
+#: src/intl/messages.ts
+msgid "High"
+msgstr "Høy"
+
+#: src/components/settings-form.ts
+msgid "How long a new customer has to pay each invoice."
+msgstr "Hvor lang tid en ny kunde har på å betale hver faktura."
+
+#: src/components/settings-form.ts
+msgid "How you appear to your team, and where your mail goes."
+msgstr "Slik ser teamet deg, og hit går e-posten din."
+
+#: src/components/invoices-table.ts
+msgid "Invoice"
+msgstr "Faktura"
+
+#: src/components/invoice-detail.ts
+msgid "Invoice lines"
+msgstr "Fakturalinjer"
+
+#: src/components/invoice-run-summary.ts
+#: src/pages/invoices.ts
+msgid "Invoiced"
+msgstr "Fakturert"
+
+#: src/components/app-config.ts
+#: src/components/invoices-table.ts
+msgid "Invoices"
+msgstr "Fakturaer"
+
+#: src/components/settings-form.ts
+msgid "Invoicing"
+msgstr "Fakturering"
+
+#: src/components/invoice-detail.ts
+msgid "Issued"
+msgstr "Utstedt"
+
+#: src/components/key-figures.ts
+msgid "Key figures"
+msgstr "Nøkkeltall"
+
+#: src/pages/settings.ts
 msgid "Language"
 msgstr "Språk"
 
-#: src/app.ts
-msgid "Your February invoice of {total, number, price} is due {due, date, short}."
-msgstr "Februarfakturaen din på {total, number, price} forfaller {due, date, short}."
+#: src/components/metering-points-table.ts
+msgid "Last 30 days"
+msgstr "Siste 30 dager"
+
+#: src/components/invoice-detail.ts
+msgid "Line"
+msgstr "Linje"
+
+#: src/intl/messages.ts
+msgid "Low"
+msgstr "Lav"
+
+#: src/components/settings-form.ts
+msgid "Mail me when NO1's spot price passes the threshold."
+msgstr "Send meg e-post når spotprisen i NO1 går over grensen."
+
+#: src/pages/overview.ts
+msgid "March so far, against March last year, across every metering point."
+msgstr "Mars så langt, mot mars i fjor, for alle målepunkter."
+
+#: src/components/invoice-detail.ts
+#: src/components/metering-points-table.ts
+msgid "Metering point"
+msgstr "Målepunkt"
+
+#: src/components/metering-points-table.ts
+msgid "Metering point filters"
+msgstr "Filtre for målepunkter"
+
+#: src/components/app-config.ts
+msgid "Metering points"
+msgstr "Målepunkter"
+
+#: src/components/invoice-detail.ts
+msgid "Monthly fee"
+msgstr "Månedsavgift"
+
+#: src/intl/messages.ts
+msgid "Moving out"
+msgstr "Flytter ut"
+
+#: src/pages/overview.ts
+msgid "NO1 by the quarter-hour, against the 30-day average."
+msgstr "NO1 per kvarter, mot snittet de siste 30 dagene."
+
+#: src/components/metering-points-table.ts
+msgid "Name, address or metering point"
+msgstr "Navn, adresse eller målepunkt"
+
+#: src/components/metering-points-table.ts
+msgid "No metering points match"
+msgstr "Ingen målepunkter passer"
+
+#: src/pages/not-found.ts
+msgid "No page lives at this address."
+msgstr "Det finnes ingen side på denne adressen."
+
+#: src/components/command-menu.ts
+msgid "No page or action matches."
+msgstr "Ingen side eller handling passer."
+
+#: src/intl/messages.ts
+#, ignore-same
+msgid "Normal"
+msgstr "Normal"
+
+#: src/intl/messages.ts
+msgid "Northern Norway"
+msgstr "Nord-Norge"
 
 #: src/app.ts
-msgid "{count, plural, =0 {No reminders} one {# reminder} other {# reminders}}"
-msgstr "{count, plural, =0 {Ingen påminnelser} one {# påminnelse} other {# påminnelser}}"
+#: src/components/app-shell.ts
+#: src/pages/not-found.ts
+msgid "Not found"
+msgstr "Ikke funnet"
+
+#: src/components/settings-form.ts
+msgid "Notifications"
+msgstr "Varsler"
+
+#: src/intl/messages.ts
+msgid "Onboarding"
+msgstr "Under oppstart"
+
+#: src/intl/messages.ts
+msgctxt "invoice state"
+msgid "Open"
+msgstr "Åpen"
+
+#: src/components/invoice-run-summary.ts
+msgctxt "verb"
+msgid "Open"
+msgstr "Åpne"
+
+#: src/intl/messages.ts
+msgid "Overdue"
+msgstr "Forfalt"
+
+#: src/components/app-config.ts
+msgid "Overview"
+msgstr "Oversikt"
+
+#: src/components/app-shell.ts
+#: src/components/command-menu.ts
+msgid "Pages"
+msgstr "Sider"
+
+#: src/intl/messages.ts
+msgid "Paid"
+msgstr "Betalt"
+
+#: src/components/settings-form.ts
+msgid "Payment terms"
+msgstr "Betalingsfrist"
+
+#: src/components/activity-timeline.ts
+msgid "Payments matched"
+msgstr "Innbetalinger avstemt"
+
+#: src/components/app-config.ts
+msgid "Portfolio"
+msgstr "Portefølje"
+
+#: src/components/app-shell.ts
+msgid "Power retail"
+msgstr "Strømsalg"
+
+#: src/components/settings-form.ts
+msgid "Price alerts"
+msgstr "Prisvarsler"
+
+#: src/components/welcome.ts
+msgid "Price alerts go to your {channel, select, email {email} sms {phone} other {app}}."
+msgstr "Prisvarsler sendes til {channel, select, email {e-posten din} sms {telefonen din} other {appen}}."
+
+#: src/components/invoice-detail.ts
+#: src/components/metering-points-table.ts
+msgid "Price area"
+msgstr "Prisområde"
+
+#: src/components/invoice-run-summary.ts
+msgid "Price areas"
+msgstr "Prisområder"
+
+#: src/components/settings-form.ts
+msgid "Profile"
+msgstr "Profil"
+
+#: src/components/activity-timeline.ts
+msgid "Readings for {day, date, marketDay} are in"
+msgstr "Målerverdiene for {day, date, marketDay} er kommet inn"
+
+#: src/components/settings-form.ts
+msgid "Reports and price alerts go here."
+msgstr "Rapporter og prisvarsler sendes hit."
+
+#: src/components/welcome.ts
+msgid "Review February's invoices before they fall due."
+msgstr "Gå gjennom fakturaene for februar før de forfaller."
+
+#: src/components/settings-form.ts
+msgid "Save settings"
+msgstr "Lagre innstillingene"
+
+#: src/settings-api.ts
+msgid "Saved: {contract} by default, {days}-day terms, {alerts, select, on {price alerts above {ore, number} øre/kWh} other {no price alerts}} and {report, select, on {a weekly report} other {no weekly report}}."
+msgstr "Lagret: {contract} som standard, {days} dagers betalingsfrist, {alerts, select, on {prisvarsler over {ore, number} øre/kWh} other {ingen prisvarsler}} og {report, select, on {ukerapport} other {ingen ukerapport}}."
+
+#: src/components/command-menu.ts
+msgid "Search"
+msgstr "Søk"
+
+#: src/components/metering-points-table.ts
+msgid "Search metering points"
+msgstr "Søk i målepunkter"
+
+#: src/components/command-menu.ts
+msgid "Search pages and actions"
+msgstr "Søk i sider og handlinger"
+
+#: src/components/command-menu.ts
+msgid "Search…"
+msgstr "Søk …"
+
+#: src/components/invoice-run-summary.ts
+msgid "Sent"
+msgstr "Sendt"
+
+#: src/components/app-config.ts
+#: src/components/settings-form.ts
+msgid "Settings"
+msgstr "Innstillinger"
+
+#: src/components/invoices-table.ts
+msgid "Show invoices"
+msgstr "Vis fakturaer"
+
+#: src/components/app-shell.ts
+msgid "Skip to content"
+msgstr "Hopp til innholdet"
+
+#: src/components/market-charts.ts
+msgid "Solar production"
+msgstr "Solproduksjon"
+
+#: src/components/key-figures.ts
+msgid "Solar production per day, March 1 to 28"
+msgstr "Solproduksjon per dag, 1. til 28. mars"
+
+#: src/components/key-figures.ts
+msgid "Solar production, March 1–28"
+msgstr "Solproduksjon, 1.–28. mars"
+
+#: src/intl/messages.ts
+msgid "Southern Norway"
+msgstr "Sør-Norge"
+
+#: src/intl/messages.ts
+msgid "Spot"
+msgstr "Spotpris"
+
+#: src/components/activity-timeline.ts
+msgid "Spot passes {ore, number} øre/kWh at {at, time, hourMinute}. Price alerts went to {customers, plural, one {# customer} other {# customers}}."
+msgstr "Spotprisen passerer {ore, number} øre/kWh kl. {at, time, hourMinute}. Prisvarsler gikk til {customers, plural, one {# kunde} other {# kunder}}."
+
+#: src/components/key-figures.ts
+msgid "Spot plus markup, VAT included"
+msgstr "Spot pluss påslag, inkl. mva."
+
+#: src/components/market-charts.ts
+msgid "Spot price in NO1 per quarter-hour, {day, date, marketDay}"
+msgstr "Spotpris i NO1 per kvarter, {day, date, marketDay}"
+
+#: src/components/key-figures.ts
+msgid "Spot price now, NO1, excl. VAT"
+msgstr "Spotpris nå, NO1, ekskl. mva."
+
+#: src/components/key-figures.ts
+msgid "Spot price per quarter-hour today, so far"
+msgstr "Spotpris per kvarter i dag så langt"
+
+#: src/pages/overview.ts
+msgid "Spot price today"
+msgstr "Spotpris i dag"
+
+#: src/components/market-charts.ts
+msgid "Spot price, NO1"
+msgstr "Spotpris, NO1"
+
+#: src/components/invoices-table.ts
+#: src/components/metering-points-table.ts
+#, ignore-same
+msgid "Status"
+msgstr "Status"
+
+#: src/components/activity-timeline.ts
+msgid "Supply starts on {startsOn, date, marketDay} for {later, number} of them, and at once for {now, number}."
+msgstr "Leveransen starter {startsOn, date, marketDay} for {later, number} av dem og med en gang for {now, number}."
+
+#: src/components/settings-form.ts
+msgid "The defaults for customers who sign up from today."
+msgstr "Standardvalgene for kunder som registrerer seg fra i dag."
+
+#: src/pages/overview.ts
+msgid "The last twelve months. Heating peaks in winter, and the prosumers' solar in summer."
+msgstr "De siste tolv månedene. Oppvarmingen topper seg om vinteren, og plusskundenes solkraft om sommeren."
+
+#: src/pages/overview.ts
+msgid "The latest from billing, metering and the market."
+msgstr "Det siste fra fakturering, måling og markedet."
+
+#: src/pages/overview.ts
+msgid "The month's invoice run, as it stands."
+msgstr "Månedens fakturakjøring slik den står nå."
+
+#: src/pages/settings.ts
+msgid "The portal's language, here and on every page."
+msgstr "Portalens språk, her og på alle sider."
+
+#: src/components/settings-form.ts
+msgid "The portfolio's consumption and invoicing, every Monday."
+msgstr "Porteføljens forbruk og fakturering, hver mandag."
+
+#: src/components/settings-form.ts
+msgid "The server did not answer. Try again."
+msgstr "Serveren svarte ikke. Prøv igjen."
+
+#: src/settings-api.ts
+msgid "These settings were not saved: a field needs fixing."
+msgstr "Innstillingene ble ikke lagret: et felt må rettes."
+
+#: src/settings-api.ts
+msgid "These settings were not saved: the request is too large."
+msgstr "Innstillingene ble ikke lagret: forespørselen er for stor."
+
+#: src/components/invoice-detail.ts
+msgid "Total"
+msgstr "Totalt"
+
+#: src/components/metering-points-table.ts
+msgid "Try another name or address, or take a filter away."
+msgstr "Prøv et annet navn eller en annen adresse, eller fjern et filter."
+
+#: src/components/settings-form.ts
+msgid "Unsaved changes"
+msgstr "Endringer som ikke er lagret"
+
+#: src/components/invoice-detail.ts
+msgid "VAT, not charged in Northern Norway"
+msgstr "Mva., ikke beregnet i Nord-Norge"
+
+#: src/components/invoice-detail.ts
+msgid "VAT, {rate, number, percent} of {subtotal, number, price}"
+msgstr "Mva., {rate, number, percent} av {subtotal, number, price}"
+
+#: src/intl/messages.ts
+msgid "Variable"
+msgstr "Variabel pris"
+
+#: src/components/settings-form.ts
+msgid "Weekly report"
+msgstr "Ukerapport"
+
+#: src/pages/overview.ts
+msgid "Welcome back"
+msgstr "Velkommen tilbake"
+
+#: src/intl/messages.ts
+msgid "Western Norway"
+msgstr "Vest-Norge"
+
+#: src/components/settings-form.ts
+msgid "What we tell you about, and when."
+msgstr "Hva vi varsler deg om, og når."
+
+#: src/components/app-config.ts
+msgid "Your profile, language, invoicing defaults and notifications."
+msgstr "Profilen din, språk, standardvalg for fakturering og varsler."
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "bills payments overdue"
+msgstr "regninger betalinger forfalt"
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "customers meters gsrn elhub"
+msgstr "kunder målere gsrn elhub"
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "dashboard home key figures"
+msgstr "dashbord hjem nøkkeltall"
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "profile language preferences notifications"
+msgstr "profil språk innstillinger varsler"
+
+#: src/components/metering-points-table.ts
+#, ignore-same
+msgid "{address}, {city} · {area}"
+msgstr "{address}, {city} · {area}"
+
+#: src/components/metering-points-table.ts
+#, ignore-same
+msgid "{area} {name}"
+msgstr "{area} {name}"
+
+#: src/components/invoice-detail.ts
+#, ignore-same
+msgid "{area}, {name}"
+msgstr "{area}, {name}"
+
+#: src/components/key-figures.ts
+msgid "{change, number, change} against last year"
+msgstr "{change, number, change} mot i fjor"
+
+#: src/components/key-figures.ts
+msgid "{change, number, change} against the 30-day average"
+msgstr "{change, number, change} mot snittet siste 30 dager"
+
+#: src/pages/invoices.ts
+msgid "{count, plural, one {# invoice} other {# invoices}} for {total, number, price}"
+msgstr "{count, plural, one {# faktura} other {# fakturaer}} på {total, number, price}"
+
+#: src/components/metering-points-table.ts
+msgid "{count, plural, one {# metering point} other {# metering points}}"
+msgstr "{count, plural, one {# målepunkt} other {# målepunkter}}"
+
+#: src/components/metering-points-table.ts
+msgid "{count, plural, one {# metering point} other {# metering points}} of {total, number}"
+msgstr "{count, plural, one {# målepunkt} other {# målepunkter}} av {total, number}"
+
+#: src/components/app-shell.ts
+msgid "{count, plural, one {# overdue invoice} other {# overdue invoices}}"
+msgstr "{count, plural, one {# forfalt faktura} other {# forfalte fakturaer}}"
+
+#: src/components/activity-timeline.ts
+msgid "{customers, plural, one {# customer moved in} other {# customers moved in}}"
+msgstr "{customers, plural, one {# kunde har flyttet inn} other {# kunder har flyttet inn}}"
+
+#: src/components/invoice-detail.ts
+msgid "{customer}, February 2026. {total, number, price} due on {dueOn, date, short}."
+msgstr "{customer}, februar 2026. {total, number, price} forfaller {dueOn, date, short}."
+
+#: src/components/settings-form.ts
+msgid "{days, plural, one {# day} other {# days}}"
+msgstr "{days, plural, one {# dag} other {# dager}}"
+
+#: src/pages/invoices.ts
+#, ignore-same
+msgid "{from, date, marketDayMonth} – {until, date, marketDayMonth}"
+msgstr "{from, date, marketDayMonth} – {until, date, marketDayMonth}"
+
+#: src/components/activity-timeline.ts
+msgid "{invoices, plural, one {# invoice} other {# invoices}}, due {dueOn, date, short}, and {directDebitDueOn, date, short} for direct debit."
+msgstr "{invoices, plural, one {# faktura} other {# fakturaer}}, forfall {dueOn, date, short}, og {directDebitDueOn, date, short} for AvtaleGiro."
+
+#: src/components/invoice-detail.ts
+#, ignore-same
+msgid "{kwh, number} kWh × {price, number} øre"
+msgstr "{kwh, number} kWh × {price, number} øre"
+
+#: src/app.ts
+msgid "{page} · Back office"
+msgstr "{page} · Kundesenter"
+
+#: src/components/activity-timeline.ts
+msgid "{paid, plural, one {# February invoice is paid} other {# February invoices are paid}}. {overdue, plural, one {# is overdue} other {# are overdue}}."
+msgstr "{paid, plural, one {# faktura for februar er betalt} other {# fakturaer for februar er betalt}}. {overdue, plural, one {# har forfalt} other {# har forfalt}}."
+
+#: src/components/key-figures.ts
+#, ignore-same
+msgid "{price, number, spot} øre/kWh"
+msgstr "{price, number, spot} øre/kWh"
+
+#: src/components/metering-points-table.ts
+msgid "· {annual} kWh a year"
+msgstr "· {annual} kWh i året"

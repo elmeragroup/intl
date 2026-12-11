@@ -1,0 +1,11 @@
+/* Tailwind v4 with Fuse's components for Effect UI, its charts and its themes (fuse-effect's README, "CSS"), as Start's
+   stylesheet imports React Fuse's. Fuse ships compiled class names in its package, which Tailwind scans only where
+   @source points: the installed package root, under the app's node_modules, one directory up from here. The app's own
+   classes are in src, named too: the dev server builds from a snapshot under the gitignored .cache, which Tailwind's
+   automatic detection skips, and links the app's node_modules beside it, so both paths hold there (src/dev.ts). */
+@import "tailwindcss";
+@import "@elmeragroup/fuse-effect/css";
+@import "@elmeragroup/fuse-effect/chart.css";
+@import "@elmeragroup/fuse-effect/themes.css";
+@source "../node_modules/@elmeragroup/fuse-effect";
+@source ".";

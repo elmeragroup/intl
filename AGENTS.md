@@ -31,10 +31,10 @@ behavior.
 - `apps/effect-example` is the example app for `/effect` on its own: an Effect 4 HTTP API on Node, with
   no React and no bundler, in the same four languages, with HTTP tests against its process and Vitest
   unit tests.
-- `apps/effect-ui-example` is the example app for `/ui` on `effect/ui`: a page Node renders and the browser
-  hydrates, in the same four languages, with Playwright specs against its production build and Vitest unit
-  tests. Barebones HTML until Elmera's Fuse design system on Effect settles. The example apps are private and
-  never published; nothing depends on or imports an app.
+- `apps/effect-ui-example` is the example app for `/ui` on `effect/ui`: the same customer portal on Fuse's
+  `effect/ui` components (`@elmeragroup/fuse-effect`), with no React, pages Node renders and the browser hydrates,
+  in the same four languages, with Playwright specs against its production build and Vitest unit tests. The
+  example apps are private and never published; nothing depends on or imports an app.
 - `apps/docs` is the documentation site: Next.js App Router on Fuse, docs pages as MDX routes listed in
   `src/lib/pages.ts`, Open Graph images on `DOCS_ORIGIN`, served as a standalone container (its `Dockerfile`)
   and deployed per PR to Azure Container Apps by `.github/workflows/preview.yml`. English only; it uses

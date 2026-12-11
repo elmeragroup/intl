@@ -5,26 +5,726 @@ msgstr ""
 "Language: fi\n"
 "X-Elmera-Serializer: 1\n"
 
-#: src/app.ts
-msgid "Add a reminder"
-msgstr "Lisää muistutus"
+#: src/components/market-charts.ts
+msgid "30-day average"
+msgstr "30 päivän keskiarvo"
 
-#: src/app.ts
-msgid "Customer portal"
-msgstr "Asiakasportaali"
+#: src/components/app-config.ts
+msgid "Account"
+msgstr "Tili"
 
-#: src/app.ts
-msgid "Hello {name}, welcome back."
-msgstr "Hei {name}, tervetuloa takaisin."
+#: src/components/user-menu.ts
+msgid "Account menu for {name}"
+msgstr "Tilivalikko: {name}"
 
-#: src/app.ts
+#: src/intl/messages.ts
+msgid "Active"
+msgstr "Aktiivinen"
+
+#: src/pages/overview.ts
+msgid "Activity"
+msgstr "Tapahtumat"
+
+#: src/components/settings-form.ts
+msgid "Alert threshold, øre/kWh"
+msgstr "Hälytysraja, äyri/kWh"
+
+#: src/components/invoices-table.ts
+msgid "All"
+msgstr "Kaikki"
+
+#: src/components/settings-form.ts
+msgid "All changes saved"
+msgstr "Kaikki muutokset on tallennettu"
+
+#: src/components/invoice-detail.ts
+#: src/components/invoices-table.ts
+msgid "Amount"
+msgstr "Summa"
+
+#: src/components/metering-points-table.ts
+msgid "Annual use (kWh)"
+msgstr "Vuosikulutus (kWh)"
+
+#: src/components/metering-points-table.ts
+msgid "Annual use, kWh"
+msgstr "Vuosikulutus, kWh"
+
+#: src/components/metering-points-table.ts
+msgid "Area"
+msgstr "Alue"
+
+#: src/components/app-shell.ts
+msgid "Back office"
+msgstr "Asiakaskeskus"
+
+#: src/pages/invoices.ts
+msgid "Between {first, date, short} and {last, date, short}"
+msgstr "{first, date, short} – {last, date, short}"
+
+#: src/components/app-config.ts
+msgid "Billing"
+msgstr "Laskutus"
+
+#: src/pages/invoices.ts
+msgid "Billing period"
+msgstr "Laskutuskausi"
+
+#: src/intl/messages.ts
+msgid "Central Norway"
+msgstr "Keski-Norja"
+
+#: src/components/metering-points-table.ts
+msgid "Clear search and filters"
+msgstr "Tyhjennä haku ja suodattimet"
+
+#: src/components/invoice-detail.ts
+msgid "Close"
+msgstr "Sulje"
+
+#: src/components/market-charts.ts
+msgid "Consumption"
+msgstr "Kulutus"
+
+#: src/pages/overview.ts
+msgid "Consumption and solar production"
+msgstr "Kulutus ja aurinkosähkön tuotanto"
+
+#: src/components/market-charts.ts
+msgid "Consumption and solar production per month, March 2025 to February 2026"
+msgstr "Kulutus ja aurinkosähkön tuotanto kuukausittain, maaliskuu 2025 – helmikuu 2026"
+
+#: src/pages/overview.ts
+msgid "Consumption per day"
+msgstr "Kulutus päivittäin"
+
+#: src/components/key-figures.ts
+msgid "Consumption per day, March 1 to 28"
+msgstr "Kulutus päivittäin, 1.–28. maaliskuuta"
+
+#: src/components/daily-consumption-chart.ts
+msgid "Consumption per day, March 2026 against March 2025"
+msgstr "Kulutus päivittäin, maaliskuu 2026 verrattuna maaliskuuhun 2025"
+
+#: src/components/metering-points-table.ts
+msgid "Consumption per day, last 30 days, {customer}"
+msgstr "Kulutus päivittäin, viimeiset 30 päivää, {customer}"
+
+#: src/components/key-figures.ts
+msgid "Consumption, March 1–28"
+msgstr "Kulutus, 1.–28.3."
+
+#: src/components/app-config.ts
+msgid "Consumption, spot price and invoicing across the portfolio."
+msgstr "Koko salkun kulutus, pörssihinta ja laskutus."
+
+#: src/components/invoice-detail.ts
+#: src/components/metering-points-table.ts
+msgid "Contract"
+msgstr "Sopimus"
+
+#: src/components/invoice-detail.ts
+msgid "Credit note"
+msgstr "Hyvityslasku"
+
+#: src/intl/messages.ts
+msgid "Credited"
+msgstr "Hyvitetty"
+
+#: src/components/invoices-table.ts
+#: src/components/metering-points-table.ts
+msgid "Customer"
+msgstr "Asiakas"
+
+#: src/intl/messages.ts
+msgid "Customer operations"
+msgstr "Asiakaspalvelu"
+
+#: src/components/settings-form.ts
+msgid "Customers can change contract at any time."
+msgstr "Asiakkaat voivat vaihtaa sopimusta milloin tahansa."
+
+#: src/pages/overview.ts
+msgid "Data as of {asOf}"
+msgstr "Tilanne {asOf}"
+
+#: src/components/settings-form.ts
+msgid "Default contract"
+msgstr "Oletussopimus"
+
+#: src/components/settings-form.ts
+msgid "Discard changes"
+msgstr "Hylkää muutokset"
+
+#: src/intl/messages.ts
+msgid "Disconnected"
+msgstr "Kytketty irti"
+
+#: src/components/invoice-run-summary.ts
+#: src/components/invoices-table.ts
+#: src/pages/invoices.ts
+msgid "Due"
+msgstr "Eräpäivä"
+
+#: src/components/invoice-run-summary.ts
+msgid "Due on {dueOn, date, short}"
+msgstr "Erääntyy {dueOn, date, short}"
+
+#: src/intl/messages.ts
+msgid "Eastern Norway"
+msgstr "Itä-Norja"
+
+#: src/components/activity-timeline.ts
+msgid "Elhub delivered a reading for every point we supplied that day."
+msgstr "Elhub toimitti lukeman jokaisesta käyttöpaikasta, jolle toimitimme sähköä sinä päivänä."
+
+#: src/components/settings-form.ts
+msgid "Email"
+msgstr "Sähköposti"
+
+#: src/components/invoice-detail.ts
+msgid "Energy, {contract}"
+msgstr "Energia, {contract}"
+
+#: src/components/settings-form.ts
+msgid "Enter a whole number of øre from 1 to 999."
+msgstr "Anna kokonaisluku 1–999 (äyriä)."
+
+#: src/components/settings-form.ts
+msgid "Enter an email address such as name@example.com."
+msgstr "Anna sähköpostiosoite, esimerkiksi nimi@example.com."
+
+#: src/components/settings-form.ts
+msgid "Enter your name."
+msgstr "Anna nimesi."
+
+#: src/components/key-figures.ts
+msgid "Estimated invoicing per day, March 1 to 28"
+msgstr "Arvioitu laskutus päivittäin, 1.–28. maaliskuuta"
+
+#: src/components/key-figures.ts
+msgid "Estimated invoicing, March"
+msgstr "Arvioitu laskutus, maaliskuu"
+
+#: src/components/activity-timeline.ts
+msgid "Evening price peak in NO1"
+msgstr "Illan hintapiikki NO1-alueella"
+
+#: src/components/app-config.ts
+msgid "Every point we supply, with its contract and its last 30 days."
+msgstr "Jokainen toimittamamme käyttöpaikka, sen sopimus ja viimeiset 30 päivää."
+
+#: src/pages/overview.ts
+msgid "February invoices"
+msgstr "Helmikuun laskut"
+
+#: src/components/activity-timeline.ts
+msgid "February invoices sent"
+msgstr "Helmikuun laskut lähetetty"
+
+#: src/components/app-config.ts
+msgid "February's invoices, their payments and what each one charged."
+msgstr "Helmikuun laskut, niiden maksut ja mitä kustakin laskutettiin."
+
+#: src/intl/messages.ts
+msgid "Fixed price"
+msgstr "Kiinteä hinta"
+
+#: src/components/settings-form.ts
+msgid "Full name"
+msgstr "Koko nimi"
+
+#: src/pages/not-found.ts
+msgid "Go to the overview"
+msgstr "Siirry yleiskatsaukseen"
+
+#: src/components/welcome.ts
+msgid "Hello {name}, you have {count, plural, =0 {no overdue invoices} one {# overdue invoice} other {# overdue invoices}}."
+msgstr "Hei {name}, {count, plural, =0 {sinulla ei ole erääntyneitä laskuja} one {sinulla on # erääntynyt lasku} other {sinulla on # erääntynyttä laskua}}."
+
+#: src/pages/overview.ts
+msgid "Here is the portfolio as it stands."
+msgstr "Salkku tämänhetkisessä tilassaan."
+
+#: src/intl/messages.ts
+msgid "High"
+msgstr "Korkea"
+
+#: src/components/settings-form.ts
+msgid "How long a new customer has to pay each invoice."
+msgstr "Kuinka kauan uudella asiakkaalla on aikaa maksaa kukin lasku."
+
+#: src/components/settings-form.ts
+msgid "How you appear to your team, and where your mail goes."
+msgstr "Miten näyt tiimillesi ja minne postisi menee."
+
+#: src/components/invoices-table.ts
+msgid "Invoice"
+msgstr "Lasku"
+
+#: src/components/invoice-detail.ts
+msgid "Invoice lines"
+msgstr "Laskurivit"
+
+#: src/components/invoice-run-summary.ts
+#: src/pages/invoices.ts
+msgid "Invoiced"
+msgstr "Laskutettu"
+
+#: src/components/app-config.ts
+#: src/components/invoices-table.ts
+msgid "Invoices"
+msgstr "Laskut"
+
+#: src/components/settings-form.ts
+msgid "Invoicing"
+msgstr "Laskutus"
+
+#: src/components/invoice-detail.ts
+msgid "Issued"
+msgstr "Laadittu"
+
+#: src/components/key-figures.ts
+msgid "Key figures"
+msgstr "Tunnusluvut"
+
+#: src/pages/settings.ts
 msgid "Language"
 msgstr "Kieli"
 
-#: src/app.ts
-msgid "Your February invoice of {total, number, price} is due {due, date, short}."
-msgstr "Helmikuun laskusi {total, number, price} erääntyy {due, date, short}."
+#: src/components/metering-points-table.ts
+msgid "Last 30 days"
+msgstr "Viimeiset 30 päivää"
+
+#: src/components/invoice-detail.ts
+msgid "Line"
+msgstr "Rivi"
+
+#: src/intl/messages.ts
+msgid "Low"
+msgstr "Matala"
+
+#: src/components/settings-form.ts
+msgid "Mail me when NO1's spot price passes the threshold."
+msgstr "Lähetä minulle sähköpostia, kun NO1-alueen pörssihinta ylittää rajan."
+
+#: src/pages/overview.ts
+msgid "March so far, against March last year, across every metering point."
+msgstr "Maaliskuu tähän mennessä verrattuna viime vuoden maaliskuuhun, kaikki käyttöpaikat."
+
+#: src/components/invoice-detail.ts
+#: src/components/metering-points-table.ts
+msgid "Metering point"
+msgstr "Käyttöpaikka"
+
+#: src/components/metering-points-table.ts
+msgid "Metering point filters"
+msgstr "Käyttöpaikkojen suodattimet"
+
+#: src/components/app-config.ts
+msgid "Metering points"
+msgstr "Käyttöpaikat"
+
+#: src/components/invoice-detail.ts
+msgid "Monthly fee"
+msgstr "Kuukausimaksu"
+
+#: src/intl/messages.ts
+msgid "Moving out"
+msgstr "Muuttamassa pois"
+
+#: src/pages/overview.ts
+msgid "NO1 by the quarter-hour, against the 30-day average."
+msgstr "NO1 vartin välein verrattuna 30 päivän keskiarvoon."
+
+#: src/components/metering-points-table.ts
+msgid "Name, address or metering point"
+msgstr "Nimi, osoite tai käyttöpaikka"
+
+#: src/components/metering-points-table.ts
+msgid "No metering points match"
+msgstr "Yksikään käyttöpaikka ei vastaa hakua"
+
+#: src/pages/not-found.ts
+msgid "No page lives at this address."
+msgstr "Tässä osoitteessa ei ole sivua."
+
+#: src/components/command-menu.ts
+msgid "No page or action matches."
+msgstr "Yksikään sivu tai toiminto ei vastaa hakua."
+
+#: src/intl/messages.ts
+msgid "Normal"
+msgstr "Normaali"
+
+#: src/intl/messages.ts
+msgid "Northern Norway"
+msgstr "Pohjois-Norja"
 
 #: src/app.ts
-msgid "{count, plural, =0 {No reminders} one {# reminder} other {# reminders}}"
-msgstr "{count, plural, =0 {Ei muistutuksia} one {# muistutus} other {# muistutusta}}"
+#: src/components/app-shell.ts
+#: src/pages/not-found.ts
+msgid "Not found"
+msgstr "Ei löytynyt"
+
+#: src/components/settings-form.ts
+msgid "Notifications"
+msgstr "Ilmoitukset"
+
+#: src/intl/messages.ts
+msgid "Onboarding"
+msgstr "Käyttöönotossa"
+
+#: src/intl/messages.ts
+msgctxt "invoice state"
+msgid "Open"
+msgstr "Avoin"
+
+#: src/components/invoice-run-summary.ts
+msgctxt "verb"
+msgid "Open"
+msgstr "Avaa"
+
+#: src/intl/messages.ts
+msgid "Overdue"
+msgstr "Erääntynyt"
+
+#: src/components/app-config.ts
+msgid "Overview"
+msgstr "Yleiskatsaus"
+
+#: src/components/app-shell.ts
+#: src/components/command-menu.ts
+msgid "Pages"
+msgstr "Sivut"
+
+#: src/intl/messages.ts
+msgid "Paid"
+msgstr "Maksettu"
+
+#: src/components/settings-form.ts
+msgid "Payment terms"
+msgstr "Maksuehdot"
+
+#: src/components/activity-timeline.ts
+msgid "Payments matched"
+msgstr "Maksut kohdistettu"
+
+#: src/components/app-config.ts
+msgid "Portfolio"
+msgstr "Salkku"
+
+#: src/components/app-shell.ts
+msgid "Power retail"
+msgstr "Sähkön myynti"
+
+#: src/components/settings-form.ts
+msgid "Price alerts"
+msgstr "Hintahälytykset"
+
+#: src/components/welcome.ts
+msgid "Price alerts go to your {channel, select, email {email} sms {phone} other {app}}."
+msgstr "Hintahälytykset lähetetään {channel, select, email {sähköpostiisi} sms {puhelimeesi} other {sovellukseen}}."
+
+#: src/components/invoice-detail.ts
+#: src/components/metering-points-table.ts
+msgid "Price area"
+msgstr "Hinta-alue"
+
+#: src/components/invoice-run-summary.ts
+msgid "Price areas"
+msgstr "Hinta-alueet"
+
+#: src/components/settings-form.ts
+msgid "Profile"
+msgstr "Profiili"
+
+#: src/components/activity-timeline.ts
+msgid "Readings for {day, date, marketDay} are in"
+msgstr "Lukemat {day, date, marketDay} ovat saapuneet"
+
+#: src/components/settings-form.ts
+msgid "Reports and price alerts go here."
+msgstr "Raportit ja hintahälytykset lähetetään tähän osoitteeseen."
+
+#: src/components/welcome.ts
+msgid "Review February's invoices before they fall due."
+msgstr "Tarkista helmikuun laskut ennen kuin ne erääntyvät."
+
+#: src/components/settings-form.ts
+msgid "Save settings"
+msgstr "Tallenna asetukset"
+
+#: src/settings-api.ts
+msgid "Saved: {contract} by default, {days}-day terms, {alerts, select, on {price alerts above {ore, number} øre/kWh} other {no price alerts}} and {report, select, on {a weekly report} other {no weekly report}}."
+msgstr "Tallennettu: oletuksena {contract}, maksuaika {days} päivää, {alerts, select, on {hintahälytykset yli {ore, number} äyri/kWh} other {ei hintahälytyksiä}} {report, select, on {ja viikkoraportti} other {eikä viikkoraporttia}}."
+
+#: src/components/command-menu.ts
+msgid "Search"
+msgstr "Haku"
+
+#: src/components/metering-points-table.ts
+msgid "Search metering points"
+msgstr "Hae käyttöpaikkoja"
+
+#: src/components/command-menu.ts
+msgid "Search pages and actions"
+msgstr "Hae sivuja ja toimintoja"
+
+#: src/components/command-menu.ts
+msgid "Search…"
+msgstr "Hae…"
+
+#: src/components/invoice-run-summary.ts
+msgid "Sent"
+msgstr "Lähetetty"
+
+#: src/components/app-config.ts
+#: src/components/settings-form.ts
+msgid "Settings"
+msgstr "Asetukset"
+
+#: src/components/invoices-table.ts
+msgid "Show invoices"
+msgstr "Näytä laskut"
+
+#: src/components/app-shell.ts
+msgid "Skip to content"
+msgstr "Siirry sisältöön"
+
+#: src/components/market-charts.ts
+msgid "Solar production"
+msgstr "Aurinkosähkön tuotanto"
+
+#: src/components/key-figures.ts
+msgid "Solar production per day, March 1 to 28"
+msgstr "Aurinkosähkön tuotanto päivittäin, 1.–28. maaliskuuta"
+
+#: src/components/key-figures.ts
+msgid "Solar production, March 1–28"
+msgstr "Aurinkosähkö, 1.–28.3."
+
+#: src/intl/messages.ts
+msgid "Southern Norway"
+msgstr "Etelä-Norja"
+
+#: src/intl/messages.ts
+msgid "Spot"
+msgstr "Pörssisähkö"
+
+#: src/components/activity-timeline.ts
+msgid "Spot passes {ore, number} øre/kWh at {at, time, hourMinute}. Price alerts went to {customers, plural, one {# customer} other {# customers}}."
+msgstr "Pörssihinta ylittää {ore, number} äyri/kWh klo {at, time, hourMinute}. Hintahälytys lähti {customers, plural, one {# asiakkaalle} other {# asiakkaalle}}."
+
+#: src/components/key-figures.ts
+msgid "Spot plus markup, VAT included"
+msgstr "Pörssihinta ja marginaali, sis. alv"
+
+#: src/components/market-charts.ts
+msgid "Spot price in NO1 per quarter-hour, {day, date, marketDay}"
+msgstr "Pörssihinta NO1-alueella vartin välein, {day, date, marketDay}"
+
+#: src/components/key-figures.ts
+msgid "Spot price now, NO1, excl. VAT"
+msgstr "Pörssihinta nyt, NO1, ilman alv:tä"
+
+#: src/components/key-figures.ts
+msgid "Spot price per quarter-hour today, so far"
+msgstr "Pörssihinta vartin välein tänään tähän mennessä"
+
+#: src/pages/overview.ts
+msgid "Spot price today"
+msgstr "Pörssihinta tänään"
+
+#: src/components/market-charts.ts
+msgid "Spot price, NO1"
+msgstr "Pörssihinta, NO1"
+
+#: src/components/invoices-table.ts
+#: src/components/metering-points-table.ts
+msgid "Status"
+msgstr "Tila"
+
+#: src/components/activity-timeline.ts
+msgid "Supply starts on {startsOn, date, marketDay} for {later, number} of them, and at once for {now, number}."
+msgstr "Toimitus alkaa {startsOn, date, marketDay} {later, number} asiakkaalle ja heti {now, number} asiakkaalle."
+
+#: src/components/settings-form.ts
+msgid "The defaults for customers who sign up from today."
+msgstr "Oletukset tästä päivästä alkaen liittyville asiakkaille."
+
+#: src/pages/overview.ts
+msgid "The last twelve months. Heating peaks in winter, and the prosumers' solar in summer."
+msgstr "Viimeiset kaksitoista kuukautta. Lämmitys huipentuu talvella ja pientuottajien aurinkosähkö kesällä."
+
+#: src/pages/overview.ts
+msgid "The latest from billing, metering and the market."
+msgstr "Uusimmat tapahtumat laskutuksesta, mittauksesta ja markkinoilta."
+
+#: src/pages/overview.ts
+msgid "The month's invoice run, as it stands."
+msgstr "Kuukauden laskutusajo tämänhetkisessä tilassaan."
+
+#: src/pages/settings.ts
+msgid "The portal's language, here and on every page."
+msgstr "Portaalin kieli, tällä ja kaikilla muilla sivuilla."
+
+#: src/components/settings-form.ts
+msgid "The portfolio's consumption and invoicing, every Monday."
+msgstr "Salkun kulutus ja laskutus joka maanantai."
+
+#: src/components/settings-form.ts
+msgid "The server did not answer. Try again."
+msgstr "Palvelin ei vastannut. Yritä uudelleen."
+
+#: src/settings-api.ts
+msgid "These settings were not saved: a field needs fixing."
+msgstr "Asetuksia ei tallennettu: yksi kenttä on korjattava."
+
+#: src/settings-api.ts
+msgid "These settings were not saved: the request is too large."
+msgstr "Asetuksia ei tallennettu: pyyntö on liian suuri."
+
+#: src/components/invoice-detail.ts
+msgid "Total"
+msgstr "Yhteensä"
+
+#: src/components/metering-points-table.ts
+msgid "Try another name or address, or take a filter away."
+msgstr "Kokeile toista nimeä tai osoitetta tai poista jokin suodatin."
+
+#: src/components/settings-form.ts
+msgid "Unsaved changes"
+msgstr "Tallentamattomia muutoksia"
+
+#: src/components/invoice-detail.ts
+msgid "VAT, not charged in Northern Norway"
+msgstr "Alv, ei peritä Pohjois-Norjassa"
+
+#: src/components/invoice-detail.ts
+msgid "VAT, {rate, number, percent} of {subtotal, number, price}"
+msgstr "Alv {rate, number, percent} summasta {subtotal, number, price}"
+
+#: src/intl/messages.ts
+msgid "Variable"
+msgstr "Muuttuva hinta"
+
+#: src/components/settings-form.ts
+msgid "Weekly report"
+msgstr "Viikkoraportti"
+
+#: src/pages/overview.ts
+msgid "Welcome back"
+msgstr "Tervetuloa takaisin"
+
+#: src/intl/messages.ts
+msgid "Western Norway"
+msgstr "Länsi-Norja"
+
+#: src/components/settings-form.ts
+msgid "What we tell you about, and when."
+msgstr "Mistä ilmoitamme sinulle ja milloin."
+
+#: src/components/app-config.ts
+msgid "Your profile, language, invoicing defaults and notifications."
+msgstr "Profiilisi, kieli, laskutuksen oletukset ja ilmoitukset."
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "bills payments overdue"
+msgstr "laskut maksut erääntyneet"
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "customers meters gsrn elhub"
+msgstr "asiakkaat mittarit gsrn elhub"
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "dashboard home key figures"
+msgstr "koontinäyttö etusivu tunnusluvut"
+
+#: src/components/app-config.ts
+msgctxt "search words"
+msgid "profile language preferences notifications"
+msgstr "profiili kieli asetukset ilmoitukset"
+
+#: src/components/metering-points-table.ts
+#, ignore-same
+msgid "{address}, {city} · {area}"
+msgstr "{address}, {city} · {area}"
+
+#: src/components/metering-points-table.ts
+#, ignore-same
+msgid "{area} {name}"
+msgstr "{area} {name}"
+
+#: src/components/invoice-detail.ts
+#, ignore-same
+msgid "{area}, {name}"
+msgstr "{area}, {name}"
+
+#: src/components/key-figures.ts
+msgid "{change, number, change} against last year"
+msgstr "{change, number, change} viime vuoteen verrattuna"
+
+#: src/components/key-figures.ts
+msgid "{change, number, change} against the 30-day average"
+msgstr "{change, number, change} 30 päivän keskiarvoon verrattuna"
+
+#: src/pages/invoices.ts
+msgid "{count, plural, one {# invoice} other {# invoices}} for {total, number, price}"
+msgstr "{count, plural, one {# lasku} other {# laskua}}, yhteensä {total, number, price}"
+
+#: src/components/metering-points-table.ts
+msgid "{count, plural, one {# metering point} other {# metering points}}"
+msgstr "{count, plural, one {# käyttöpaikka} other {# käyttöpaikkaa}}"
+
+#: src/components/metering-points-table.ts
+msgid "{count, plural, one {# metering point} other {# metering points}} of {total, number}"
+msgstr "{count, plural, one {# käyttöpaikka} other {# käyttöpaikkaa}} / {total, number}"
+
+#: src/components/app-shell.ts
+msgid "{count, plural, one {# overdue invoice} other {# overdue invoices}}"
+msgstr "{count, plural, one {# erääntynyt lasku} other {# erääntynyttä laskua}}"
+
+#: src/components/activity-timeline.ts
+msgid "{customers, plural, one {# customer moved in} other {# customers moved in}}"
+msgstr "{customers, plural, one {# asiakas muutti} other {# asiakasta muutti}}"
+
+#: src/components/invoice-detail.ts
+msgid "{customer}, February 2026. {total, number, price} due on {dueOn, date, short}."
+msgstr "{customer}, helmikuu 2026. {total, number, price} erääntyy {dueOn, date, short}."
+
+#: src/components/settings-form.ts
+msgid "{days, plural, one {# day} other {# days}}"
+msgstr "{days, plural, one {# päivä} other {# päivää}}"
+
+#: src/pages/invoices.ts
+#, ignore-same
+msgid "{from, date, marketDayMonth} – {until, date, marketDayMonth}"
+msgstr "{from, date, marketDayMonth} – {until, date, marketDayMonth}"
+
+#: src/components/activity-timeline.ts
+msgid "{invoices, plural, one {# invoice} other {# invoices}}, due {dueOn, date, short}, and {directDebitDueOn, date, short} for direct debit."
+msgstr "{invoices, plural, one {# lasku} other {# laskua}}, eräpäivä {dueOn, date, short}, suoramaksussa {directDebitDueOn, date, short}."
+
+#: src/components/invoice-detail.ts
+msgid "{kwh, number} kWh × {price, number} øre"
+msgstr "{kwh, number} kWh × {price, number} äyriä"
+
+#: src/app.ts
+msgid "{page} · Back office"
+msgstr "{page} · Asiakaskeskus"
+
+#: src/components/activity-timeline.ts
+msgid "{paid, plural, one {# February invoice is paid} other {# February invoices are paid}}. {overdue, plural, one {# is overdue} other {# are overdue}}."
+msgstr "{paid, plural, one {# helmikuun lasku on maksettu} other {# helmikuun laskua on maksettu}}. {overdue, plural, one {# on erääntynyt} other {# on erääntynyt}}."
+
+#: src/components/key-figures.ts
+msgid "{price, number, spot} øre/kWh"
+msgstr "{price, number, spot} äyri/kWh"
+
+#: src/components/metering-points-table.ts
+msgid "· {annual} kWh a year"
+msgstr "· {annual} kWh vuodessa"

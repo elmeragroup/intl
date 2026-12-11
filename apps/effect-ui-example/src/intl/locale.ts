@@ -1,20 +1,25 @@
 // The app's locales and zone, and how a request picks them: pure policy over what the adapter read from the request
 // (adapter.ts), and the names the switcher stores the choice under (locale-switch.ts). Accept-Language is
 // `negotiateLocale`'s, from `@elmeragroup/intl/core`; the stored choice, the aliases and the defaults are the app's.
+import type { SupportedLocale } from "@elmeragroup/fuse-effect/locale-provider";
 import { negotiateLocale } from "@elmeragroup/intl/core";
 
 /**
  * Every locale the app ships, each under its own name so a visitor finds theirs whatever the page's language: English,
  * the source language, Norwegian Bokmål, Swedish and Finnish (`src/intl/nb.po`, `src/intl/sv.po`, `src/intl/fi.po`).
- * The type, the parser and the switcher's buttons derive from it; `elmera-intl.json` lists the same locales for the
- * CLI.
+ * `fuse` is the locale Fuse's own component strings and charts take for it (Fuse's `LocaleProvider`). The type, the
+ * parser and the switcher's buttons derive from it; `elmera-intl.json` lists the same locales for the CLI.
  */
 export const LANGUAGES = [
-  { locale: "en", name: "English" },
-  { locale: "nb", name: "Norsk bokmål" },
-  { locale: "sv", name: "Svenska" },
-  { locale: "fi", name: "Suomi" },
-] as const satisfies ReadonlyArray<{ readonly locale: string; readonly name: string }>;
+  { locale: "en", name: "English", fuse: "en-US" },
+  { locale: "nb", name: "Norsk bokmål", fuse: "nb-NO" },
+  { locale: "sv", name: "Svenska", fuse: "sv-SE" },
+  { locale: "fi", name: "Suomi", fuse: "fi-FI" },
+] as const satisfies ReadonlyArray<{
+  readonly locale: string;
+  readonly name: string;
+  readonly fuse: SupportedLocale;
+}>;
 
 /** A locale the app has a catalog for. */
 export type Locale = (typeof LANGUAGES)[number]["locale"];
@@ -35,6 +40,13 @@ export const LOCALE_COOKIE = "effect-ui-example-locale";
 export const TIME_ZONE_COOKIE = "effect-ui-example-zone";
 
 /**
+ * The cookie that remembers whether the desktop sidebar is open, named for the app as the locale cookie is. Fuse's
+ * Sidebar also writes its own `sidebar:state` cookie, which every app on the host shares; the server reads only this
+ * one.
+ */
+export const SIDEBAR_COOKIE = "effect-ui-example-sidebar";
+
+/**
  * Parse a locale the app ships from untrusted text, such as a cookie.
  *
  * @param value - The text to parse.
@@ -42,6 +54,16 @@ export const TIME_ZONE_COOKIE = "effect-ui-example-zone";
  */
 export function parseLocale(value: string | undefined): Locale | undefined {
   return LANGUAGES.find(({ locale }) => locale === value)?.locale;
+}
+
+/**
+ * The locale Fuse's components take for a locale the app ships.
+ *
+ * @param locale - The request's locale, as the config names it.
+ * @returns Fuse's locale for it: English as `en-US`, the others with their country.
+ */
+export function fuseLocale(locale: string): SupportedLocale {
+  return (LANGUAGES.find((language) => language.locale === locale) ?? LANGUAGES[0]).fuse;
 }
 
 // The locales Accept-Language negotiates among, in the order `LANGUAGES` lists them.
