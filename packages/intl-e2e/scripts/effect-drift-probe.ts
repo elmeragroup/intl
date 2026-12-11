@@ -22,13 +22,16 @@
 // served from the copy). Any failure exits non-zero, naming what differed.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { specifiersOf, declarationsOf } from "../../intl/test/declaration-specifiers.ts";
 import type { EffectPackage } from "./fixtures-lib.ts";
 import {
   assertEffectConsumer,
   assertOneEffect,
+  runFixtureChecks,
+  fail as failFixture,
   bin,
   BUILDS,
   copyFixture,
@@ -45,8 +48,7 @@ import {
 } from "./fixtures-lib.ts";
 
 function fail(message: string): never {
-  process.stderr.write(`effect drift probe: ${message}\n`);
-  process.exit(1);
+  failFixture(`effect drift probe: ${message}`);
 }
 
 // The compiler options every check here adds: the built declarations (no `elmera-source` condition), and no tsconfig
@@ -194,72 +196,18 @@ function assertDeclarations(what: string, project: string, effect: EffectPackage
   );
 }
 
-// Every module specifier a declaration file names, in either quote style: `from` clauses (imports, type imports and
-// re-exports alike), side-effect imports (`import "…";`), `import("…")` types, `require("…")` in an `import … =`,
-// module augmentations (`declare module "…"`, at the top level or inside `declare global` or a namespace), and
-// `/// <reference path|types="…" />`. Each is the literal's text as written: it runs to the quote that opened it, so a
-// specifier may hold the other quote, and an escape (a line continuation too) is read as part of it, to be decoded
-// (specifierName). TypeScript 7's package has no JS API to read them with (`ts.preProcessFile`), so this reads the
-// text: a string literal type that reads as one of these is checked as a specifier too, a false alarm at worst, and no
-// specifier is missed.
-const SPECIFIER =
-  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\bdeclare\s+module\s+|<reference\s+(?:path|types)\s*=\s*)(["'])((?:(?!\1)[^\n\\]|\\(?:\r\n|[\s\S]))+)\1/gu;
-
-function declarationSpecifiers(text: string): ReadonlyArray<string> {
-  return [...text.matchAll(SPECIFIER)].flatMap(([, , specifier]) =>
-    specifier === undefined ? [] : [specifier]
-  );
-}
-
-// A string literal's escapes, as JavaScript reads them: `\u{…}`, `\uXXXX`, `\xXX`, a line continuation (which reads as
-// nothing), the single-character escapes, and any other escaped character as itself (`\'`, `\"`, `\\`).
-const ESCAPE =
-  /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|\r\n|[\n\r\u2028\u2029]|([\s\S]))/gu;
-
-const SINGLE_ESCAPES = new Map([
-  ["0", "\0"],
-  ["b", "\b"],
-  ["f", "\f"],
-  ["n", "\n"],
-  ["r", "\r"],
-  ["t", "\t"],
-  ["v", "\v"],
-]);
-
-// The module name a specifier's literal text spells, the one TypeScript resolves: tsrs may write a module path's
-// characters as escapes, and a source may spell its own that way. A `\u{…}` past the last code point is no escape
-// JavaScript reads, and stays as written, so the name matches no file.
-function specifierName(literal: string): string {
-  return literal.replaceAll(
-    ESCAPE,
-    (escape, codePoint?: string, unit?: string, byte?: string, other?: string) => {
-      const hex = codePoint ?? unit ?? byte;
-
-      if (hex !== undefined) {
-        const value = Number.parseInt(hex, 16);
-
-        return value <= 0x10_ff_ff ? String.fromCodePoint(value) : escape;
-      }
-
-      return other === undefined ? "" : (SINGLE_ESCAPES.get(other) ?? other);
-    }
-  );
-}
-
 const PUBLIC_SUBPATHS = new Set(
   Object.keys(manifest.exports)
     .filter((subpath) => !subpath.startsWith("./internal/"))
     .map((subpath) => `${manifest.name}${subpath.slice(1)}`)
 );
 
-// Why a specifier in an emitted declaration file is no portable one, or `undefined` when it is, judged on the name it
-// spells (specifierName). Install paths are refused first, relative ones included (a `../node_modules/…/dist/<chunk>`
+// Why a specifier in an emitted declaration file is no portable one, or `undefined` when it is, judged on its decoded name.
+// Install paths are refused first, relative ones included (a `../node_modules/…/dist/<chunk>`
 // is relative): any `node_modules` or `.pnpm` segment, an absolute path, the package by anything but a public subpath,
 // or any package's `dist/` by path. A relative specifier left over must name another of the consumer's own emitted
 // declarations, one TypeScript resolves it to (declarationsOf).
-function strayReason(specifier: string, file: string, emitted: ReadonlySet<string>): string | undefined {
-  const name = specifierName(specifier);
-
+function strayReason(name: string, file: string, emitted: ReadonlySet<string>): string | undefined {
   if (/(?:^|\/)(?:node_modules|\.pnpm)(?:\/|$)/u.test(name) || isAbsolute(name)) {
     return "a path into an install";
   }
@@ -273,36 +221,6 @@ function strayReason(specifier: string, file: string, emitted: ReadonlySet<strin
   return declarationsOf(name, dirname(file)).some((path) => emitted.has(path))
     ? undefined
     : "not one of the consumer's own emitted declarations";
-}
-
-// A module file's extension, with its module kind (`m`, `c` or none) when the extension carries one.
-const MODULE_EXTENSION = /\.(?:([cm]?)[jt]s|[jt]sx)$/u;
-
-// A relative specifier that names a directory: one ending in `/`, or whose last segment is `.` or `..`.
-const DIRECTORY = /(?:^|\/)\.{0,2}$/u;
-
-// The declaration files a relative specifier can resolve to from a file in `from`, as TypeScript resolves one under the
-// fixture's Bundler resolution: a directory to its `index.d.ts` only (`resolve` drops a trailing `/`, so this reads the
-// specifier as written); a declaration path as written; a module path to the one declaration kind its extension maps
-// to (`.js`, `.jsx`, `.ts` and `.tsx` to `.d.ts`, `.mjs` and `.mts` to `.d.mts`, `.cjs` and `.cts` to `.d.cts`), so
-// `./shape.mjs` names `shape.d.mts` and never `shape.d.ts`, then, as TypeScript tries next, the path as a directory's
-// `index.d.ts` (`shape.mjs/index.d.ts`); a path without an extension to its `.d.ts`, or its directory's `index.d.ts`.
-function declarationsOf(specifier: string, from: string): ReadonlyArray<string> {
-  const path = resolve(from, specifier);
-  const index = join(path, "index.d.ts");
-
-  if (DIRECTORY.test(specifier)) {
-    return [index];
-  }
-  if (DECLARATION.test(path)) {
-    return [path];
-  }
-
-  const extension = MODULE_EXTENSION.exec(path);
-
-  return extension === null
-    ? [`${path}.d.ts`, index]
-    : [`${path.slice(0, extension.index)}.d.${extension[1] ?? ""}ts`, index];
 }
 
 // The declarations an emitted file must hold: each line as the compiler writes it, naming the public type the export's
@@ -341,13 +259,15 @@ function assertEmit(
       .filter((file) => DECLARATION.test(file))
       .map((file) => join(out, file))
   );
-  const strays = [...emitted].flatMap((file) =>
-    declarationSpecifiers(readFileSync(file, "utf8")).flatMap((specifier) => {
+  const strays = [...emitted].flatMap((file) => {
+    const { specifiers, paths } = specifiersOf(file, readFileSync(file, "utf8"));
+    const references = paths.map((path) => (isAbsolute(path) ? path : `./${path}`));
+    return [...specifiers, ...references].flatMap((specifier) => {
       const reason = strayReason(specifier, file, emitted);
 
       return reason === undefined ? [] : [`${file.slice(out.length + 1)}: "${specifier}", ${reason}`];
-    })
-  );
+    });
+  });
   const missing = expected.flatMap(({ file, lines }) => {
     const path = join(out, file);
     const written = new Set(existsSync(path) ? readFileSync(path, "utf8").split("\n") : []);
@@ -531,14 +451,16 @@ function ui(tarball: string, version: string, scratch: string, cacheScratch: str
   assertUiSpecs(dir, scratch);
 }
 
-const [probe, tarball, version, scratch, cacheScratch] = process.argv.slice(2);
+runFixtureChecks(() => {
+  const [probe, tarball, version, scratch, cacheScratch] = process.argv.slice(2);
 
-if (tarball === undefined || version === undefined || scratch === undefined || cacheScratch === undefined) {
-  fail("usage: effect-drift-probe.ts effect-consumer|ui <tarball> <version> <scratch> <cache scratch>");
-} else if (probe === "effect-consumer") {
-  effectConsumer(tarball, version, scratch);
-} else if (probe === "ui") {
-  ui(tarball, version, scratch, cacheScratch);
-} else {
-  fail(`unknown probe ${String(probe)}`);
-}
+  if (tarball === undefined || version === undefined || scratch === undefined || cacheScratch === undefined) {
+    fail("usage: effect-drift-probe.ts effect-consumer|ui <tarball> <version> <scratch> <cache scratch>");
+  } else if (probe === "effect-consumer") {
+    effectConsumer(tarball, version, scratch);
+  } else if (probe === "ui") {
+    ui(tarball, version, scratch, cacheScratch);
+  } else {
+    fail(`unknown probe ${String(probe)}`);
+  }
+});

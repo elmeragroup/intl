@@ -17,6 +17,8 @@ import { stripVTControlCharacters } from "node:util";
 import type { Fixture, PackedManifest } from "./fixtures-lib.ts";
 import {
   assertOneEffect,
+  runFixtureChecks,
+  fail,
   BUILDS,
   FIXTURES,
   bin,
@@ -82,8 +84,7 @@ function assertOptionalPeers(packed: PackedManifest): void {
   );
 
   if (listed.length > 0) {
-    process.stderr.write(`packed package: it installs what the tools bundle: ${listed.join(", ")}\n`);
-    process.exit(1);
+    fail(`packed package: it installs what the tools bundle: ${listed.join(", ")}`);
   }
 
   OPTIONAL_PEERS.forEach((name) => {
@@ -94,8 +95,7 @@ function assertOptionalPeers(packed: PackedManifest): void {
       packed.optionalDependencies?.[name] === undefined;
 
     if (!optional) {
-      process.stderr.write(`packed package: it does not keep ${name} an optional peer\n`);
-      process.exit(1);
+      fail(`packed package: it does not keep ${name} an optional peer`);
     }
   });
 }
@@ -110,8 +110,7 @@ function assertToolsDeclarations(tarball: string): void {
   linkFromPackage(dir, "vite");
 
   if (!missingFrom(dir, "effect")) {
-    process.stderr.write(`tools declarations: effect is not missing from ${dir}\n`);
-    process.exit(1);
+    fail(`tools declarations: effect is not missing from ${dir}`);
   }
 
   // Vite's own declarations reference Node's, linked as `vite` is.
@@ -190,10 +189,7 @@ function assertUiExtract(executable: string, runtime: (typeof RUNTIMES)[number])
     // SAFETY: the CLI's JSON report (schemaVersion 1); a field it lacks reads as absent and fails the comparison below.
     report = JSON.parse(checked.stdout) as CheckReport;
   } catch {
-    process.stderr.write(
-      `ui, ${runtime} packages: check --json printed no report\n${checked.stdout}${checked.stderr}`
-    );
-    process.exit(1);
+    fail(`ui, ${runtime} packages: check --json printed no report\n${checked.stdout}${checked.stderr}`);
   }
   const reported = (report.problems ?? [])
     .map(({ code, file, key }) => JSON.stringify([code, file, key]))
@@ -207,10 +203,9 @@ function assertUiExtract(executable: string, runtime: (typeof RUNTIMES)[number])
     report.schemaVersion !== 1 ||
     JSON.stringify(reported) !== JSON.stringify(expected)
   ) {
-    process.stderr.write(
+    fail(
       `ui, ${runtime} packages: after extract, check exits ${String(checked.status)} and reports ${JSON.stringify(reported)}\n${checked.stderr}`
     );
-    process.exit(1);
   }
 
   process.stdout.write(`ui, ${runtime} packages: extract finds the ${String(reported.length)} literals\n`);
@@ -226,8 +221,7 @@ function assertResolution(runtime: (typeof RUNTIMES)[number]): void {
       const inFixture = fileURLToPath(url).startsWith(`${fixtureDir(fixture)}${sep}node_modules${sep}`);
 
       if (inFixture !== (runtime === "packed")) {
-        process.stderr.write(`${fixture}: ${specifier} resolved to ${url} in the ${runtime} pass\n`);
-        process.exit(1);
+        fail(`${fixture}: ${specifier} resolved to ${url} in the ${runtime} pass`);
       }
     });
   });
@@ -261,7 +255,7 @@ const MISSING_CATALOGS: MissingCatalogs = {
 // and builds with its PO first, so the failure without it is the PO's. The build must fail by exiting with a code, not
 // by a signal or a spawn error (a killed build, or one whose output overflowed the buffer, prints a partial log that
 // could still hold the diagnostic), and print the diagnostic MISSING_CATALOGS says its fixture owes the missing file.
-function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): void {
+function assertCatalogFailures(env: Readonly<Record<string, string>>): void {
   FIXTURES.forEach((fixture) => {
     const { command, prepare } = BUILDS[fixture];
     const missingCatalog = MISSING_CATALOGS[fixture];
@@ -281,37 +275,51 @@ function assertMissingCatalogFailsBuild(env: Readonly<Record<string, string>>): 
     const control = build();
 
     if (control.error !== undefined || control.status !== 0) {
-      process.stderr.write(
+      fail(
         `${fixture}: the fixture's copy does not build with its PO (${describeChildExit(control)})\n${control.stdout}\n${control.stderr}`
       );
-      process.exit(1);
     }
 
-    rmSync(join(dir, missingCatalog.path));
-    const result = build();
-    const failedOnIt =
-      result.error === undefined &&
-      result.signal === null &&
-      result.status !== null &&
-      result.status !== 0 &&
-      // Matched in each stream on its own, as the build printed it: joined, a stdout with no final newline takes the
-      // line start from a diagnostic opening stderr, and a diagnostic split across the two would match though neither
-      // printed it. Matched without colour: a build that colours its output (FORCE_COLOR, which Next honours even when
-      // piped) splits the diagnostic's words with escape codes.
-      [result.stdout, result.stderr].some((stream) =>
-        missingCatalog.diagnostic.test(stripVTControlCharacters(stream))
-      );
+    const path = join(dir, missingCatalog.path);
+    const assertFailure = (problem: string, diagnostic: RegExp) => {
+      const result = build();
+      const failedOnIt =
+        result.error === undefined &&
+        result.signal === null &&
+        result.status !== null &&
+        result.status !== 0 &&
+        // Matched in each stream on its own, as the build printed it: joined, a stdout with no final newline takes the
+        // line start from a diagnostic opening stderr, and a diagnostic split across the two would match though neither
+        // printed it. Matched without colour: a build that colours its output (FORCE_COLOR, which Next honours even when
+        // piped) splits the diagnostic's words with escape codes.
+        [result.stdout, result.stderr].some((stream) => diagnostic.test(stripVTControlCharacters(stream)));
 
-    if (!failedOnIt) {
-      process.stderr.write(
-        `${fixture}: a build without ${missingCatalog.path} did not fail on it (${describeChildExit(result)})\n${result.stdout}\n${result.stderr}`
+      if (!failedOnIt) {
+        fail(
+          `${fixture}: a build ${problem} did not fail on it (${describeChildExit(result)})\n${result.stdout}\n${result.stderr}`
+        );
+      }
+
+      process.stdout.write(`${fixture}: a build ${problem} fails (${describeChildExit(result)})\n`);
+    };
+
+    if (fixture === "next") {
+      // A Latin-1 byte inside a valid translation. A lossy handoff would still compile the resulting U+FFFD.
+      const bytes = readFileSync(path);
+      const at = bytes.indexOf("Handlingsresultat");
+      if (at < 0) {
+        fail("next: missing the control translation in intl/no.po");
+      }
+      bytes[at] = 0xe9;
+      writeFileSync(path, bytes);
+      assertFailure(
+        "with malformed UTF-8 in intl/no.po",
+        /CatalogUnreadable[^\n]*intl\/no\.po cannot be read: not UTF-8 text/u
       );
-      process.exit(1);
     }
 
-    process.stdout.write(
-      `${fixture}: a build without ${missingCatalog.path} fails (${describeChildExit(result)})\n`
-    );
+    rmSync(path);
+    assertFailure(`without ${missingCatalog.path}`, missingCatalog.diagnostic);
     // Its check done, the copy goes now rather than at exit, so it is not held through the packed pass.
     rmSync(dir, { recursive: true, force: true });
   });
@@ -333,8 +341,7 @@ function assertNodeFloor(runtime: (typeof RUNTIMES)[number]): void {
   }).trim();
 
   if (rendered !== "Hei fra et kall") {
-    process.stderr.write(`node floor, ${runtime} packages: rendered ${JSON.stringify(rendered)}\n`);
-    process.exit(1);
+    fail(`node floor, ${runtime} packages: rendered ${JSON.stringify(rendered)}`);
   }
 
   process.stdout.write(`node floor, ${runtime} packages: loadCatalog renders "${rendered}"\n`);
@@ -376,67 +383,68 @@ function assertAgentCommands(executable: string, env: Readonly<Record<string, st
   ];
   for (const { what, spawned, expected } of checks) {
     if (spawned.status !== 0 || spawned.stdout !== expected) {
-      process.stderr.write(
-        `packed elmera-intl ${what}: exit ${String(spawned.status)}\n${spawned.stdout}${spawned.stderr}\n`
-      );
-      process.exit(1);
+      fail(`packed elmera-intl ${what}: exit ${String(spawned.status)}\n${spawned.stdout}${spawned.stderr}`);
     }
   }
 
   if (readFileSync(catalog, "utf8") !== before) {
-    process.stderr.write("packed elmera-intl apply of an empty patch rewrote intl/no.po\n");
-    process.exit(1);
+    fail("packed elmera-intl apply of an empty patch rewrote intl/no.po");
   }
 
   process.stdout.write("packed elmera-intl: todo, apply and explain agents run\n");
 }
 
-uninstallPacked();
-process.on("exit", uninstallPacked);
-FIXTURES.forEach((fixture) => BUILDS[fixture].prepare?.(fixtureDir(fixture)));
+runFixtureChecks(() => {
+  uninstallPacked();
+  process.on("exit", uninstallPacked);
+  FIXTURES.forEach((fixture) => BUILDS[fixture].prepare?.(fixtureDir(fixture)));
 
-for (const runtime of RUNTIMES) {
-  if (runtime === "packed") {
-    const packDir = tempDir("intl-pack-");
-    const tarball = pack(packDir);
-    assertOptionalPeers(installPacked(tarball));
-    const consumer = installEffectConsumer(tarball, catalogEffect());
-    assertToolsDeclarations(tarball);
-    rmSync(packDir, { recursive: true, force: true });
-    assertEffectConsumer(consumer);
+  for (const runtime of RUNTIMES) {
+    if (runtime === "packed") {
+      const packDir = tempDir("intl-pack-");
+      const tarball = pack(packDir);
+      assertOptionalPeers(installPacked(tarball));
+      const consumer = installEffectConsumer(tarball, catalogEffect());
+      assertToolsDeclarations(tarball);
+      rmSync(packDir, { recursive: true, force: true });
+      assertEffectConsumer(consumer);
+    }
+
+    assertResolution(runtime);
+    // One `effect` for the effect/ui fixture and the package it resolves, in either pass.
+    assertOneEffect(
+      `ui, ${runtime} packages`,
+      fixtureDir("ui"),
+      dirname(fileURLToPath(resolveFrom(fixtureDir("ui"), `${manifest.name}/ui`)))
+    );
+    assertNodeFloor(runtime);
+    const env = { INTL_FIXTURE_RUNTIME: runtime, INTL_FIXTURE_SERVER: "prod" };
+    // The Next fixture checks through the CLI, as a Next.js host app's build script would; the Start fixture's Vite plugin checks.
+    const pkg = runtime === "packed" ? `${installed("next")}/` : packageSource;
+    run(process.execPath, [join(pkg, manifest.bin["elmera-intl"]), "check"], fixtureDir("next"), env);
+
+    if (runtime === "packed") {
+      assertAgentCommands(join(pkg, manifest.bin["elmera-intl"]), env);
+    }
+
+    assertUiExtract(
+      join(runtime === "packed" ? `${installed("ui")}/` : packageSource, manifest.bin["elmera-intl"]),
+      runtime
+    );
+
+    FIXTURES.forEach((fixture) => {
+      const [file, ...args] = BUILDS[fixture].command;
+      run(file, args, fixtureDir(fixture), env);
+    });
+    run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
+
+    if (runtime === "linked") {
+      // The dev servers, with the dev-loop specs: the same gates as the builds, and a PO save reaching an open tab.
+      run(bin("playwright"), ["test", ...process.argv.slice(2)], root, {
+        ...env,
+        INTL_FIXTURE_SERVER: "dev",
+      });
+      assertCatalogFailures(env);
+    }
   }
-
-  assertResolution(runtime);
-  // One `effect` for the effect/ui fixture and the package it resolves, in either pass.
-  assertOneEffect(
-    `ui, ${runtime} packages`,
-    fixtureDir("ui"),
-    dirname(fileURLToPath(resolveFrom(fixtureDir("ui"), `${manifest.name}/ui`)))
-  );
-  assertNodeFloor(runtime);
-  const env = { INTL_FIXTURE_RUNTIME: runtime, INTL_FIXTURE_SERVER: "prod" };
-  // The Next fixture checks through the CLI, as a Next.js host app's build script would; the Start fixture's Vite plugin checks.
-  const pkg = runtime === "packed" ? `${installed("next")}/` : packageSource;
-  run(process.execPath, [join(pkg, manifest.bin["elmera-intl"]), "check"], fixtureDir("next"), env);
-
-  if (runtime === "packed") {
-    assertAgentCommands(join(pkg, manifest.bin["elmera-intl"]), env);
-  }
-
-  assertUiExtract(
-    join(runtime === "packed" ? `${installed("ui")}/` : packageSource, manifest.bin["elmera-intl"]),
-    runtime
-  );
-
-  FIXTURES.forEach((fixture) => {
-    const [file, ...args] = BUILDS[fixture].command;
-    run(file, args, fixtureDir(fixture), env);
-  });
-  run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
-
-  if (runtime === "linked") {
-    // The dev servers, with the dev-loop specs: the same gates as the builds, and a PO save reaching an open tab.
-    run(bin("playwright"), ["test", ...process.argv.slice(2)], root, { ...env, INTL_FIXTURE_SERVER: "dev" });
-    assertMissingCatalogFailsBuild(env);
-  }
-}
+});
