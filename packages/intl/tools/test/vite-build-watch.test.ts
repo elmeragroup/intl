@@ -538,7 +538,7 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
       symlinkSync("../../messages/nb.po", project.path("out/messages/nb.po"));
       symlinkSync("out", project.path("dist"));
       prepare(project);
-      const [log] = await watchBuild(project, { builder: { sharedConfigBuild: true } });
+      const [log] = await watchBuild(project);
       expect(log).toBeDefined();
       if (log === undefined) {
         return;
@@ -578,7 +578,7 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
       if (page !== undefined) {
         project.write("src/page.tsx", page);
       }
-      const [log] = await watchBuild(project, { builder: { sharedConfigBuild: true } });
+      const [log] = await watchBuild(project);
       expect(log).toBeDefined();
       if (log === undefined) {
         return;
@@ -671,7 +671,6 @@ async function catalogWatch(
     project,
     {
       plugins: [...before, intlCatalogs(), ...after],
-      builder: { sharedConfigBuild: true },
       resolve: { alias: { "@messages": canonicalPath(project, "messages"), ...alias } },
       assetsInclude,
     },
