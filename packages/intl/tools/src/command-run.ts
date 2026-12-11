@@ -54,13 +54,13 @@ const commandReport = /* @__PURE__ */ Effect.fn("elmera-intl.report")(function* 
   if (loaded._tag === "ConfigInvalid") {
     return {
       report: { problems: [loaded.problem], messages: 0, written: [], unreachable: [] },
-      sources: [],
+      sources: undefined,
     } satisfies CheckRun;
   }
 
   const run: Effect.Effect<CheckRun, ProjectIoFailed, ProjectServices> =
     command === "extract"
-      ? runExtract(loaded.config).pipe(Effect.map((report) => ({ report, sources: [] })))
+      ? runExtract(loaded.config).pipe(Effect.map((report) => ({ report, sources: undefined })))
       : runCheck(loaded.config);
 
   return yield* dieOnUnclassifiedIo(run);
@@ -181,8 +181,8 @@ export type OneShotOutcome = "ok" | "problems" | "crashed";
 export type InProcessRun = {
   /** Clean, with problems it printed, or crashed. */
   readonly outcome: OneShotOutcome;
-  /** Each source file the check read, as its path joined to the project root; none for an extract or a crash. */
-  readonly sources: ReadonlyArray<string>;
+  /** Each source file the check read, as its path joined to the project root; undefined without a scan. */
+  readonly sources: ReadonlyArray<string> | undefined;
 };
 
 /**
@@ -209,7 +209,7 @@ export const inProcessRun = /* @__PURE__ */ Effect.fn("elmera-intl.inProcess")(f
 
   return yield* options.crash === "report"
     ? reportCrash(program).pipe(
-        Effect.catchDefect(() => Effect.succeed<InProcessRun>({ outcome: "crashed", sources: [] }))
+        Effect.catchDefect(() => Effect.succeed<InProcessRun>({ outcome: "crashed", sources: undefined }))
       )
     : program;
 });

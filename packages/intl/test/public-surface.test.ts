@@ -18,6 +18,7 @@ import tsrsManifest from "tsrs/package.json" with { type: "json" };
 import { expect, it, onTestFinished } from "vitest";
 
 import manifest from "../package.json" with { type: "json" };
+import { specifiersOf } from "./declaration-specifiers";
 import PUBLIC_SURFACE from "./public-surface.json" with { type: "json" };
 
 // Unit under test: the built package, reached as a consumer reaches it: its specifier, resolved by Node through the
@@ -218,52 +219,6 @@ function emitConsumerDeclarations(
     emitted: status === 0 ? readFileSync(out, "utf8") : "",
     root: consumer,
   };
-}
-
-// A `/// <reference … />` directive, as a line comment's text, and each of its attributes, in any order, either quote:
-// its `types` and `path` name what the compiler loads, whatever else (`preserve`) stands beside them.
-const REFERENCE = /^\/\s*<reference\b(?<attributes>[^>]*)>/u;
-const ATTRIBUTE = /(?<name>[\w-]+)\s*=\s*(?<quote>["'])(?<value>.*?)\k<quote>/gu;
-
-// A directive's attribute values of one name: `types` names a package, as an import does; `path` a file relative to the
-// one it stands in, with or without `./` (`path="missing.d.ts"`).
-function referencesOf(comment: string, attribute: "types" | "path"): ReadonlyArray<string> {
-  const attributes = REFERENCE.exec(comment)?.groups?.attributes ?? "";
-
-  return [...attributes.matchAll(ATTRIBUTE)].flatMap(({ groups }) =>
-    groups?.name === attribute ? (groups.value ?? []) : []
-  );
-}
-
-// What a declaration file names, as the compiler follows it. `specifiers`: every module specifier, imports and
-// re-exports, `import X = require("…")`, `import("…")` types, those in an ambient `declare module` block (`/po`), the
-// module a `declare module "…"` names (an augmentation reaches into it), and `/// <reference types>`; `paths`: each
-// `/// <reference path>`, a file. Either quote. A parser reads them, so an import in a comment, such as a JSDoc example,
-// is none.
-type Named = { readonly specifiers: ReadonlyArray<string>; readonly paths: ReadonlyArray<string> };
-
-function specifiersOf(file: string, text: string): Named {
-  const { program, comments } = parseSync(file, text);
-  const lineComments = comments.flatMap(({ type, value }) => (type === "Line" ? [value] : []));
-  const specifiers = lineComments.flatMap((comment) => referencesOf(comment, "types"));
-  const record = (source: { readonly value: string } | null): void => {
-    if (source !== null) {
-      specifiers.push(source.value);
-    }
-  };
-  new Visitor({
-    ImportDeclaration: (node) => record(node.source),
-    ExportNamedDeclaration: (node) => record(node.source),
-    ExportAllDeclaration: (node) => record(node.source),
-    TSImportType: (node) => record(node.source),
-    TSModuleDeclaration: (node) => record(node.id.type === "Literal" ? node.id : null),
-    TSImportEqualsDeclaration: (node) =>
-      record(
-        node.moduleReference.type === "TSExternalModuleReference" ? node.moduleReference.expression : null
-      ),
-  }).visit(program);
-
-  return { specifiers, paths: lineComments.flatMap((comment) => referencesOf(comment, "path")) };
 }
 
 // The files the package's archive holds, relative to its directory, as the packer lists them: the `files` allowlist,

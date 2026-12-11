@@ -62,7 +62,7 @@ it("reads a config that starts with a byte order mark as withIntl reads it", asy
 });
 
 // Unit under test: the watch's read of the config (`readConfigSnapshot`), one read with no existence check before it.
-// Oracle: `readConfig`, the one-shot commands' read, which asks Node's existsSync first: for every way a path fails
+// Oracle: Next’s synchronous `loadConfig`, which asks Node’s existsSync first: for every way a path fails
 // to be read, the same config or the same problem, word for word ("not found" for what existsSync calls missing,
 // "not JSON" with the read's error otherwise).
 it.for([
@@ -89,18 +89,16 @@ it.for([
     path: "elmera-intl.json",
     setup: (project: Project) => project.write("elmera-intl.json", '{ "include": ["src/**"] }'),
   },
-])("reads $path in the watch as the commands read it", async ({ path, setup }, { project }) => {
+])("reads $path asynchronously as Next reads it synchronously", async ({ path, setup }, { project }) => {
   setup(project);
   const config = project.path(path);
 
   const reread = await Effect.runPromise(readConfigSnapshot(config).pipe(Effect.provide(NodePlatform)));
 
-  expect(reread.loaded).toEqual(
-    await Effect.runPromise(readConfig(config).pipe(Effect.provide(NodePlatform)))
-  );
+  expect(reread.loaded).toEqual(loadConfig(config));
 });
 
-// Unit under test: every config read (`loadConfig`, `readConfig`, `readConfigSnapshot`), given a path no file system
+// Unit under test: both config reads (`loadConfig`, `readConfigSnapshot`), given a path no file system
 // takes or one only text replacement can garble. Oracle: what each read reported before its directory was resolved
 // (2999867), stated as literals: a NUL in the path is "not found", as Node's existsSync answers for it; an unreadable
 // config is "not JSON" with Node's error naming the path as the caller spelled it, byte for byte, `$&` included.
@@ -115,16 +113,14 @@ it.for([
     chmodSync(config, 0o000);
   }
 
-  const reads = await Effect.runPromise(
-    Effect.all([readConfig(config), readConfigSnapshot(config)]).pipe(Effect.provide(NodePlatform))
-  );
+  const snapshot = await Effect.runPromise(readConfigSnapshot(config).pipe(Effect.provide(NodePlatform)));
 
   expect(
-    [loadConfig(config), reads[0], reads[1].loaded].map((loaded) =>
+    [loadConfig(config), snapshot.loaded].map((loaded) =>
       loaded._tag === "ConfigInvalid" ? loaded.problem.message : loaded._tag
     )
   ).toEqual(
-    Array.from({ length: 3 }, () =>
+    Array.from({ length: 2 }, () =>
       unreadable ? `not JSON: EACCES: permission denied, open '${config}'` : `${config} not found`
     )
   );
@@ -132,7 +128,7 @@ it.for([
 
 // Unit under test: the watch's read of the config (`readConfigSnapshot`), on a file system whose `access` succeeds on a
 // dangling link, as Windows' can, where Node's existsSync then stats the path too (node src/node_file.cc, v26.13.0,
-// lines 1099-1109). Oracle: `readConfig` on Node, whose existsSync calls a dangling link missing: "not found".
+// lines 1099-1109). Oracle: `loadConfig` on Node, whose existsSync calls a dangling link missing: "not found".
 it("reads a dangling link in the watch as not found where access reaches the link itself", async ({
   project,
 }) => {
@@ -161,9 +157,7 @@ it("reads a dangling link in the watch as not found where access reaches the lin
     readConfigSnapshot(config).pipe(Effect.provide(Layer.provideMerge(linkAccess, NodePlatform)))
   );
 
-  expect(reread.loaded).toEqual(
-    await Effect.runPromise(readConfig(config).pipe(Effect.provide(NodePlatform)))
-  );
+  expect(reread.loaded).toEqual(loadConfig(config));
 });
 
 // Unit under test: `parseConfig`, the one parser of the config's text, which every host runs (`withIntl` and the

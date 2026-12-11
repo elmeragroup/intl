@@ -4,9 +4,11 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import type { BigIntStats } from "node:fs";
 import { existsSync, readdirSync, statSync, watch } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 
 import type { Problem } from "./problem";
@@ -74,6 +76,109 @@ export type Change = { readonly event: ChangeEvent; readonly path: string | null
  * and the changes. The watch admits each whole, or from its stop on not at all.
  */
 export type Intake = { readonly problems: ReadonlyArray<Problem>; readonly changes: ReadonlyArray<Change> };
+
+// Tree notifications have lexical names. Never rename one to a real path: that would change which source
+// globs and exclusions it matches. Instead sample the configured catalog itself, letting the kernel traverse
+// links and climbs afresh. A stalled lookup must hold neither startup nor shutdown.
+type Sample = { readonly stamp: string; readonly alias: boolean };
+
+/** A catalog revision at nanosecond precision, also used with synchronous metadata on the test clock. */
+export function catalogSample(info: BigIntStats, alias: boolean): Sample {
+  return { stamp: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}:${info.size}`, alias };
+}
+
+// A watch can stop awaiting stat or realpath but Node still occupies a worker until it settles.
+// Keep the two slots with the real I/O across config restarts. Only live samplers wait for a slot.
+function nodeSampler() {
+  let active = 0;
+  const waiting = new Set<() => void>();
+  return (path: string) =>
+    Effect.callback<Sample | undefined>((resume, signal) => {
+      const read = async () => {
+        try {
+          const info = await stat(path, { bigint: true });
+          return signal.aborted ? undefined : catalogSample(info, (await realpath(path)) !== path);
+        } catch {
+          return undefined;
+        }
+      };
+      const start = () => {
+        active += 1;
+        void read().then((sample) => {
+          active -= 1;
+          const next = waiting.values().next();
+          if (next.done !== true) {
+            waiting.delete(next.value);
+            next.value();
+          }
+          if (!signal.aborted) {
+            resume(Effect.succeed(sample));
+          }
+        });
+      };
+      if (active < 2) {
+        start();
+      } else {
+        waiting.add(start);
+      }
+      return Effect.sync(() => {
+        waiting.delete(start);
+      });
+    });
+}
+
+/** The reference caches the Node sampler across watches. Tests can supply synchronous metadata. */
+export const SampleCatalog = /* @__PURE__ */ Context.Reference<
+  (path: string) => Effect.Effect<Sample | undefined>
+>("elmera-intl/SampleCatalog", { defaultValue: nodeSampler });
+
+/** Tree events and supplementary samples share one previous revision, even when the sync fails (#89). */
+export const followCatalogPath = /* @__PURE__ */ Effect.fnUntraced(function* (
+  path: string,
+  intervalMs: number,
+  events: Queue.Queue<Change>,
+  admit: (change: Change) => void,
+  firstSynced: Effect.Effect<"missing" | "compare" | "sampled">
+) {
+  const sample = (yield* SampleCatalog)(path);
+  let previous = yield* sample;
+  // A delayed tree notification for a transition back to a plain file (or a deletion) can
+  // arrive after neither path resolves through a link. Keep that revision until the next edit.
+  let delivered = false;
+  const baseline = yield* firstSynced;
+  if (baseline === "missing") {
+    // A repair can beat even the initial lookup. The first sync's refusal proves the catalog was missing.
+    previous = undefined;
+  } else if (baseline === "compare") {
+    // The sync finished before this lookup. Only its byte record can tell if the sample is
+    // already a save, even when a deletion or replacement has erased all evidence of the link.
+    // stat may predate a save made while realpath was pending. Otherwise the next sample
+    // would rediscover the very revision we are about to report.
+    previous = yield* sample;
+    delivered = true;
+    admit({ event: "change", path });
+  }
+  const next = Queue.take(events).pipe(
+    Effect.timeoutOrElse({ duration: intervalMs, orElse: () => Effect.undefined })
+  );
+  for (;;) {
+    const event = yield* next;
+    const current = yield* sample;
+    const changed = previous?.stamp !== current?.stamp;
+    if (changed) {
+      delivered = false;
+    }
+    if (previous?.alias === true || current?.alias === true) {
+      if (changed) {
+        delivered = true;
+        admit(event ?? { event: "change", path });
+      }
+    } else if (event !== undefined && !delivered) {
+      admit(event);
+    }
+    previous = current;
+  }
+});
 
 /**
  * Listen to every tree's native file events, in the current scope: each tree's listener opens here, in order (a start

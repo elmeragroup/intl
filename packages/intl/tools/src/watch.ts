@@ -34,6 +34,7 @@ import { projectServices } from "./project-services";
 import type { Change, Intake } from "./watch-trees";
 import {
   FileEvents,
+  followCatalogPath,
   includePrefixes,
   listenNative,
   movesTree,
@@ -244,6 +245,10 @@ type Pipeline = {
   readonly stop: Deferred.Deferred<void>;
   // Done once every tree is watched (a poll's first walks taken): the first sync starts then.
   readonly sourcesOpened: Deferred.Deferred<void>;
+  // Catalogs the first sync could not reach through a missing directory, before any late metadata sample.
+  readonly missingClimbs: Set<string>;
+  // Failed reads awaiting their first metadata sample, separate from the ordinary sync record.
+  readonly unreadable: Map<string, () => boolean>;
   // Done once the first sync has run and its result and the ready line are queued: classification starts then.
   readonly firstSynced: Deferred.Deferred<void>;
   // Done once the ready line is written.
@@ -265,6 +270,8 @@ const makePipeline = /* @__PURE__ */ Effect.fnUntraced(function* (
     triggers: yield* Queue.dropping<void>(1),
     syncing: yield* Semaphore.make(1),
     sourcesOpened: yield* Deferred.make<void>(),
+    missingClimbs: new Set<string>(),
+    unreadable: new Map<string, () => boolean>(),
     firstSynced: yield* Deferred.make<void>(),
     readyWritten: yield* Deferred.make<void>(),
   } satisfies Pipeline;
@@ -313,6 +320,16 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
   return Effect.gen(function* () {
     yield* Queue.clear(pipeline.triggers);
     const result = yield* catalogSync.extract(pipeline.config);
+    if (result._tag === "Failed" && !Deferred.isDoneUnsafe(pipeline.firstSynced)) {
+      for (const [path, changed] of result.unreadable ?? []) {
+        pipeline.unreadable.set(path, changed);
+      }
+      for (const problem of result.problems) {
+        if (problem.code === "CatalogClimbsMissing" && problem.locale !== undefined) {
+          pipeline.missingClimbs.add(catalogPath(pipeline.config, problem.locale));
+        }
+      }
+    }
     // A sync with problems leaves no record: whatever its catalogs hold now, the next change to any of them syncs
     // (and a catalog it could not read is not read again here).
     yield* Ref.set(pipeline.record, result._tag === "Synced" ? result.left : NO_RECORD);
@@ -334,6 +351,20 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
     Effect.uninterruptible
   );
 }
+
+// A completed sync can already have left a byte record while its ready line is still queued.
+// Capture that fact before waiting for startup. A failed parse has no record, so compare its
+// original bytes only for this late sample, then discard the comparison for all later saves.
+const catalogBaseline = /* @__PURE__ */ Effect.fnUntraced(function* (pipeline: Pipeline, path: string) {
+  const recorded = (yield* Ref.get(pipeline.record)) !== NO_RECORD;
+  const changed = pipeline.unreadable.get(path);
+  yield* Deferred.await(pipeline.firstSynced);
+  pipeline.unreadable.delete(path);
+  if (recorded || changed?.() === true) {
+    return "compare" as const;
+  }
+  return pipeline.missingClimbs.has(path) ? ("missing" as const) : ("sampled" as const);
+});
 
 // Whether a change can alter a catalog, against the record as it stood when its batch was taken: a catalog the last
 // sync did not leave untouched, a project source, or a rename that moved a tree under an include root. A catalog
@@ -618,9 +649,13 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
   const owned = yield* ownedStop(pipeline, { own, sources, workers }, writer(pipeline, output));
   const isHalted = () => Deferred.isDoneUnsafe(stop);
 
+  const notifications = new Map<string, Queue.Queue<Change>>();
+  for (const path of pipeline.catalogs) {
+    notifications.set(path, yield* Queue.dropping<Change>(1));
+  }
   // The stop gate, at delivery: each warning and change is admitted at once, synchronously, as the tree delivers it
-  // (its warnings to the writer, its changes to classification), or from the stop on not at all. What was admitted
-  // before the stop is the stop's to drain.
+  // (warnings to the writer, catalog changes to their sampler, everything else to classification).
+  // A metadata lookup, like a poll walk, only delivers a change if it finishes before the stop.
   const admit = (item: Intake): void => {
     if (isHalted()) {
       return;
@@ -633,17 +668,44 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
       );
     }
 
-    if (item.changes.length > 0) {
-      Queue.offerAllUnsafe(pipeline.intake, item.changes);
+    for (const change of item.changes) {
+      const queue = change.path === null ? undefined : notifications.get(change.path);
+      Queue.offerUnsafe(queue ?? pipeline.intake, change);
     }
   };
   // A directory the config excludes holds no source; one holding a catalog is still walked.
   const prune = (directory: string): boolean =>
     isExcludedDirectory(config, directory) &&
     ![...pipeline.catalogs].some((catalog) => catalog.startsWith(`${directory}${sep}`));
-  const roots = watchRoots(pipeline.includeRoots, [...pipeline.catalogs]);
-  // The trees open in `opening`, their watchers held by `watchers`; none once the stop has begun. A tree that fails to
-  // open stops the watch, like any worker's defect.
+  // A recursive watcher can normalize a climb lexically before opening it (Linux), or name its
+  // events relative to the directory the kernel reached (macOS). Neither tree is a source root.
+  const roots = watchRoots(
+    pipeline.includeRoots,
+    [...pipeline.catalogs].filter((path) => !path.split(sep).includes(".."))
+  );
+  const followAliases = Effect.forEach(
+    notifications,
+    ([path, events]) =>
+      owned
+        .supervised(
+          followCatalogPath(
+            path,
+            mode._tag === "poll" ? mode.intervalMs : 250,
+            events,
+            (change) => {
+              if (!isHalted()) {
+                Queue.offerUnsafe(pipeline.intake, change);
+              }
+            },
+            catalogBaseline(pipeline, path)
+          )
+        )
+        .pipe(Effect.forkIn(watchers, { startImmediately: true })),
+    { discard: true }
+  );
+  // This halt check only saves work (#137). A stop can still land between the check and a subscription or
+  // first poll walk. Closing `opening` and `watchers` gives the same end state either way, so the scope sweeps
+  // assert that outcome, never a scheduler-dependent count of calls. A failure to open stops the watch.
   const open = Effect.suspend(() =>
     isHalted()
       ? Effect.void
@@ -657,7 +719,11 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
               Deferred.await(pipeline.firstSynced)
             )
           : listenNative(roots, admit)
-        ).pipe(Scope.provide(watchers), Effect.andThen(Deferred.succeed(pipeline.sourcesOpened, undefined)))
+        ).pipe(
+          Scope.provide(watchers),
+          Effect.andThen(followAliases),
+          Effect.andThen(Deferred.succeed(pipeline.sourcesOpened, undefined))
+        )
   );
   yield* owned.supervised(open).pipe(Effect.forkIn(opening));
   const sync = syncStep(pipeline, catalogSync);

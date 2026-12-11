@@ -120,9 +120,7 @@ jobs:
   # setup on the floor (the setup's own tests call it by hand). The other jobs test the top of each range on the
   # catalog's versions; the manifest test holds the ranges to both. What it does not prove: the example apps' specs are
   # not run (they show the recommended setup on the catalog's versions); the Next fixture renders Next's vendored
-  # React, so React 19.0.0 is carried by the Start fixture and the runtime's unit tests; and the install is unlocked,
-  # so a transitive dependency can drift from one run to the next. #112 tracks that and the other gaps: no type-check
-  # against the floors' declarations (@types/react stays at the catalog's), and no peer check beyond direct copies.
+  # React, so React 19.0.0 is carried by the Start fixture and the runtime's unit tests.
   floors:
     runs-on: ubuntu-latest
     # The fixture builds and servers of the e2e job, on older versions.
@@ -142,9 +140,12 @@ jobs:
           node-version-file: package.json
           cache: pnpm
 
-      # Rewrites the catalog and the lockfile in this disposable checkout, then installs unlocked.
+      # Rewrites the catalog and the lockfile in this disposable checkout, then installs frozen.
       - name: Install the peer floors
         run: node scripts/peer-floors.ts --no-runtime
+
+      - name: Type-check fixture consumers against the built declarations on the floors
+        run: pnpm turbo run type-check --filter=@elmeragroup/intl-e2e
 
       - name: Set up Playwright
         uses: ./.github/actions/setup-playwright
