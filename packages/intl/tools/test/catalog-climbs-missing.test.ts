@@ -1,4 +1,5 @@
 import { describe, expect } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
@@ -13,7 +14,7 @@ import { oneShot } from "../src/command-run";
 import { projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
 import type { Project } from "./project-fixture";
-import { CONFIG, component, it, startWatch } from "./watch-project";
+import { CONFIG, component, deliveredEvents, it, POLLING, startWatch } from "./watch-project";
 
 // A catalog path whose `..` before `{locale}` climbs out of a directory that does not exist (issue #29):
 // `<root>/messages/missing/../nb.po` reads as absent while `missing/` is absent, and would reach `messages/nb.po` once
@@ -74,7 +75,7 @@ const translated = Effect.fnUntraced(function* (
 // The problem as the CLI prints it, for the directory `missing` (shown below the root, as written).
 const climbs = (missing: string) =>
   `messages/nb.po: CatalogClimbsMissing: the catalogs pattern climbs out of ${missing}, which does not exist, so what the path reaches would change once the write created it\n` +
-  `  fix: create ${missing} (or, when it is a link, its target), or write "catalogs" without the ".."; a running watch syncs again on the next change to a source\n`;
+  `  fix: create ${missing} (or, when it is a link, its target), or write "catalogs" without the ".."; a running watch syncs again when the catalog appears or on the next change to a source\n`;
 
 // The built executable, and the workspace it loads its code from, for a run under Node's permission model.
 const BIN = fileURLToPath(new URL("../bin/elmera-intl.js", import.meta.url));
@@ -210,37 +211,41 @@ describe("a catalogs pattern that climbs out of a directory that does not exist"
 });
 
 describe("the watch on a catalogs pattern that climbs out of a directory that does not exist", () => {
-  // The watch's sync fails with the same problem and writes nothing. Creating the directory the problem names is no
-  // change the watch syncs on (it is neither a source nor a configured catalog path): five debounces later, still the
-  // one failed sync. The next change to a source syncs, through the path that now reaches `messages/nb.po`, keeping
-  // its translation. Oracle: the problem's code by hand, nb's bytes and `missing/` absent after the failed sync, the
-  // count of the watch's reports, and the translation kept by the sync that recovers.
-  it.effect("reports it, then syncs on the next source change once the directory exists", ({ project }) =>
-    Effect.gen(function* () {
-      const before = yield* translated(project, "missing");
-      const { reports, results } = yield* startWatch(project);
+  // The first sync must refuse the missing climb without touching the translation. Exposing that
+  // existing PO alone must recover, even when the first metadata lookup finishes after the repair.
+  it.effect.each([POLLING, { _tag: "native" } as const])(
+    "recovers on the catalog appearing before a later source edit ($_tag)",
+    (mode, { project }) =>
+      Effect.gen(function* () {
+        const before = yield* translated(project, "missing");
+        const events = deliveredEvents();
+        const gate = yield* Deferred.make<void>();
+        const { reports, results } = yield* startWatch(project, {
+          mode,
+          events: events.layer,
+          beforeSample: Deferred.await(gate),
+        });
 
-      expect({
-        reports: [...reports],
-        problems: results[0]?._tag === "Failed" ? results[0].problems.map(({ code }) => code) : [],
-        nb: project.read("messages/nb.po"),
-        missing: existsSync(project.path("messages/missing")),
-      }).toEqual({ reports: ["Failed"], problems: ["CatalogClimbsMissing"], nb: before, missing: false });
+        expect({
+          reports: [...reports],
+          problems: results[0]?._tag === "Failed" ? results[0].problems.map(({ code }) => code) : [],
+          nb: project.read("messages/nb.po"),
+          missing: existsSync(project.path("messages/missing")),
+        }).toEqual({ reports: ["Failed"], problems: ["CatalogClimbsMissing"], nb: before, missing: false });
 
-      mkdirSync(project.path("messages/missing"));
-      for (let debounce = 0; debounce < 5; debounce += 1) {
+        mkdirSync(project.path("messages/missing"));
+        yield* Deferred.succeed(gate, undefined);
         yield* TestClock.adjust("1 second");
-      }
-      const created = [...reports];
+        expect(reports).toEqual(["Failed", "Written"]);
+        expect(project.read("messages/nb.po")).toMatch(KEPT);
 
-      project.write("src/later.tsx", component("Later"));
-      yield* TestClock.adjust("1 second");
-
-      expect({ created, saved: reports }).toEqual({
-        created: ["Failed"],
-        saved: ["Failed", "Written"],
-      });
-      expect(project.read("messages/nb.po")).toMatch(/msgid "Hello"\nmsgstr "Hei"\n[\s\S]*msgid "Later"/u);
-    })
+        project.write("src/later.tsx", component("Later"));
+        if (mode._tag === "native") {
+          events.listener(project.path("src")).change("rename", "later.tsx");
+        }
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Written", "Written"]);
+        expect(project.read("messages/nb.po")).toMatch(/msgid "Hello"\nmsgstr "Hei"\n[\s\S]*msgid "Later"/u);
+      })
   );
 });

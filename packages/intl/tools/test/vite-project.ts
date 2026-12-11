@@ -174,6 +174,8 @@ export async function watchBuild(
   const builder = await createBuilder({
     ...viteConfig(project, {}, { watch, write: true, ...build }),
     ...extra,
+    // Resolving the inline config again per environment doubles lib.formats and starts two pollers.
+    builder: { ...extra.builder, sharedConfigBuild: true },
   });
 
   return Promise.all(

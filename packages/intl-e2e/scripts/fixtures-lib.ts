@@ -49,7 +49,8 @@ export function run(
   const result = spawnSync(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...env } });
 
   if (result.status !== 0) {
-    process.exit(result.status ?? 1);
+    // The child inherited both streams and already supplied the diagnostic.
+    throw new FixtureFailure("", result.status ?? 1);
   }
 }
 
@@ -83,7 +84,7 @@ export function linkFromPackage(dir: string, name: string): void {
 }
 
 // A new directory under `parent` (the system's temp dir unless given), removed by an exit handler when the process
-// exits normally or through process.exit, as every early exit here does (process.exit skips finally blocks). A signal
+// exits, including after a check failure. A signal
 // that kills the process runs no exit handler, so it can leave the directory behind: under .cache that is gitignored,
 // its name is unique, so it never meets a later run's, and the package's `clean` script removes it.
 export function tempDir(prefix: string, parent = tmpdir()): string {
@@ -106,8 +107,7 @@ export function minimumReleaseAge(): string {
   const age = pnpmConfig(workspaceRoot, "minimumReleaseAge");
 
   if (!/^\d+$/u.test(age)) {
-    process.stderr.write(`pnpm reads no minimumReleaseAge in the workspace (got ${JSON.stringify(age)})\n`);
-    process.exit(1);
+    fail(`pnpm reads no minimumReleaseAge in the workspace (got ${JSON.stringify(age)})`);
   }
 
   return age;
@@ -129,8 +129,7 @@ export function catalogEffect(): string {
   const version = pnpmConfig(workspaceRoot, "catalog.effect");
 
   if (!/^\d+\.\d+\.\d+$/u.test(version)) {
-    process.stderr.write(`the workspace's catalog pins no exact effect (got ${JSON.stringify(version)})\n`);
-    process.exit(1);
+    fail(`the workspace's catalog pins no exact effect (got ${JSON.stringify(version)})`);
   }
 
   return version;
@@ -178,12 +177,10 @@ export function installEffectConsumer(tarball: string, effect: string, parent = 
   const exclude = minimumReleaseAgeExclude(dir);
 
   if (age !== workspaceAge) {
-    process.stderr.write(`effect consumer: pnpm reads minimumReleaseAge ${age} in ${dir}\n`);
-    process.exit(1);
+    fail(`effect consumer: pnpm reads minimumReleaseAge ${age} in ${dir}`);
   }
   if (exclude !== workspaceExclude) {
-    process.stderr.write(`effect consumer: pnpm reads minimumReleaseAgeExclude ${exclude} in ${dir}\n`);
-    process.exit(1);
+    fail(`effect consumer: pnpm reads minimumReleaseAgeExclude ${exclude} in ${dir}`);
   }
 
   run("pnpm", ["add", tarball, `effect@${effect}`], dir, {});
@@ -210,10 +207,34 @@ export function missingFrom(cwd: string, specifier: string): boolean {
   ).stderr.includes("ERR_MODULE_NOT_FOUND");
 }
 
-// Writes why to stderr and ends the run.
-function fail(message: string): never {
-  process.stderr.write(`${message}\n`);
-  process.exit(1);
+// Stop synchronous fixture work immediately, then let Node drain the diagnostic before exit.
+class FixtureFailure extends Error {
+  readonly status: number;
+
+  constructor(message: string, status = 1) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Stop the current fixture run with its diagnostic. */
+export function fail(message: string): never {
+  throw new FixtureFailure(message);
+}
+
+/** Report a fixture failure at the process boundary. Unexpected defects keep their original stack. */
+export function runFixtureChecks(checks: () => void): void {
+  try {
+    checks();
+  } catch (error) {
+    if (!(error instanceof FixtureFailure)) {
+      throw error;
+    }
+    process.exitCode = error.status;
+    if (error.message !== "") {
+      process.stderr.write(`${error.message}\n`);
+    }
+  }
 }
 
 // The `effect` package a module URL Node resolved lies in, by its real path, and the version its package.json gives.
