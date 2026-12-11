@@ -73,6 +73,7 @@
     "**/__snapshots__/**",
     "**/*.po",
     "pnpm-lock.yaml",
+    "pnpm-floors-lock.yaml",
     "*.lock",
     "*.log",
     ".DS_Store",

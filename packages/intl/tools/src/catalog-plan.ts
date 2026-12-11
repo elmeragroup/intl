@@ -167,8 +167,7 @@ function climbsMissing(missing: string, at: CatalogRead): Problem {
   return {
     code: "CatalogClimbsMissing",
     message: `the catalogs pattern climbs out of ${missing}, which does not exist, so what the path reaches would change once the write created it`,
-    // A running watch matches no event to the directory: it is neither a source nor a configured catalog path.
-    fix: `create ${missing} (or, when it is a link, its target), or write "catalogs" without the ".."; a running watch syncs again on the next change to a source`,
+    fix: `create ${missing} (or, when it is a link, its target), or write "catalogs" without the ".."; a running watch syncs again when the catalog appears or on the next change to a source`,
     file: at.shown,
     locale: at.locale,
   };

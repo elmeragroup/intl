@@ -628,7 +628,9 @@ export type SwapInstall = {
   readonly swapped: string;
   /** How a miss names the swapped version (`floor`, `target`). */
   readonly noun: string;
-  /** The flags `pnpm install --no-frozen-lockfile` takes (CI's `--no-runtime`). */
+  /** Use the staged floor lock. Daily drift resolves its target afresh. */
+  readonly frozen?: boolean;
+  /** The flags `pnpm install` takes (CI's `--no-runtime`). */
   readonly installFlags: ReadonlyArray<string>;
   /** A bound on the install, past which it is killed. */
   readonly installTimeoutMs?: number;
@@ -636,7 +638,7 @@ export type SwapInstall = {
 
 /**
  * Applies a swap plan: writes the catalogs with each swapped version in place, verifies pnpm reads back exactly the plan,
- * installs with the lockfile unfrozen, and checks that every workspace package taking a swapped entry resolved it.
+ * installs with the planned lockfile policy, and checks that every workspace package taking a swapped entry resolved it.
  *
  * @param plan - The catalogs, the swaps and the caller's wording.
  * @returns One `name version: packages` line per swap, or why the swap did not install (`SwapNotResolved` with every
@@ -653,7 +655,7 @@ export async function installSwaps(
 
   const installed = await run(
     "pnpm",
-    ["install", "--no-frozen-lockfile", ...plan.installFlags],
+    ["install", ...plan.installFlags, plan.frozen === true ? "--frozen-lockfile" : "--no-frozen-lockfile"],
     "stream",
     plan.installTimeoutMs
   );

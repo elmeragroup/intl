@@ -121,7 +121,9 @@ catalogs:
     # In lockstep with next, as in the catalog.
     "@next/mdx": 16.4.0
     next: 16.4.0
-    # React's floor, react-dom with it; @types/react stays at the catalog's.
+    # React's floor, with the matching DOM runtime and declaration packages.
+    "@types/react": 19.0.0
+    "@types/react-dom": 19.0.0
     react: 19.0.0
     react-dom: 19.0.0
     # The first Vite on which the tools' build-watch tests pass (#96): on 8.0 a watch misses rebuilds, on 8.1 it reports

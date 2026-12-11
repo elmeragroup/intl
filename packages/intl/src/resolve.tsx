@@ -67,12 +67,13 @@ export function Val(props: ValProps): ReactNode {
 export type SelectProps = { readonly other: string } & Readonly<Record<string, string>>;
 
 const ENGLISH_PLURALS = new Intl.PluralRules("en");
+const ENGLISH_NUMBERS = new Intl.NumberFormat("en");
 
 /**
  * A plural inside `<T>`: `<Plural count={n} one="# order" other="# orders" />`. Outside `<T>` (or when `<T>` falls
  * back to its children) it renders its English form for a count given as a number or as numeric text, which `<T>`
  * takes too: the exact form by the count as given (`"3"` matches `_3`, `"3.0"` does not), the category and `#` by its
- * number, written as `String` writes it where `<T>` formats it for the locale. Any other count renders nothing, as
+ * number, formatted in English even under a provider. Any other count renders nothing, as
  * `<T>` reports it and renders its children. A form that is not a string counts as unwritten.
  *
  * @param props - The count and the plural forms.
@@ -94,7 +95,7 @@ export function Plural(props: PluralProps): ReactNode {
     forms.get(`_${count}`) ??
     forms.get(ENGLISH_PLURALS.select(number)) ??
     forms.get("other")
-  )?.replaceAll("#", String(number));
+  )?.replaceAll("#", ENGLISH_NUMBERS.format(number));
 }
 
 /**
