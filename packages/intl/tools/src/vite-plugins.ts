@@ -1,6 +1,7 @@
 // The Vite plugins' assembly, over the services their sessions run on: `intl()` (vite.ts) supplies the real ones.
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
+import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
@@ -19,6 +20,7 @@ import type { ProjectWatchEnd, ProjectWatcher } from "./project-watcher";
 import { watchProject } from "./project-watcher";
 import { realPathSync } from "./real-path";
 import { Reporter } from "./reporter";
+import { sourceWatch } from "./vite-source-watch";
 import type { SyncResult, WatchMode, WatchServices } from "./watch";
 import { MAX_POLL_MS, MIN_POLL_MS, pollEvery } from "./watch";
 import { nearestExisting } from "./watch-trees";
@@ -56,6 +58,9 @@ export function intlPlugins(
   const servers = new WeakMap<ResolvedConfig, ProjectWatcher>();
   // Each build's runtime, keyed by the environment that builds: a builder with `sharedConfigBuild` shares one
   // top-level config between its environments.
+  const signalName = `sources-${randomUUID()}`;
+  const signalFilter = new RegExp(`[/\\\\]${signalName}$`, "u");
+  const discoveries = new WeakMap<Environment, ReturnType<typeof sourceWatch>>();
   const buildSessions = hostSessions<Environment, PluginServices>(services);
 
   return [
@@ -169,12 +174,35 @@ export function intlPlugins(
       // Rolldown matches every watched file against them, a source the check read included (a bundle the config's
       // `include` matches).
       configResolved(config) {
-        const outputs = outputDirectories(config).map(
+        const directories = outputDirectories(config);
+        const outputs = directories.map(
           (output) => new RegExp(`^${RegExp.escape(output)}(?:${RegExp.escape(sep)}|$)`, "u")
+        );
+        // Rolldown's directory filter can only prove that a glob covers every descendant. A regex
+        // excludes files but leaves the poller's repeated events for the symlink itself (#196).
+        const trees = directories.map(
+          (dir) =>
+            `${dir
+              .split(sep)
+              .join("/")
+              .replaceAll(/[?*{}[\]]/gu, "[$&]")}/**`
         );
         Object.values(config.environments).forEach(({ build }) => {
           if (build.watch) {
-            build.watch.exclude = [build.watch.exclude ?? [], outputs].flat();
+            // Vite overlays build.watch on the bundler's watch options. Extend the effective
+            // filters, preserving an inherited delay for discovery's repeat notices too.
+            // Vite can reuse the caller's watch object across environments and builds.
+            const watch = { ...build.watch };
+            const bundler: OutputBuild = build;
+            const { include, exclude, buildDelay } = { ...bundler.rolldownOptions?.watch, ...watch };
+            if (include !== undefined && (!Array.isArray(include) || include.length > 0)) {
+              watch.include = [include, signalFilter].flat();
+            }
+            watch.exclude = [exclude ?? [], outputs, trees].flat();
+            if (buildDelay !== undefined) {
+              watch.buildDelay = buildDelay;
+            }
+            build.watch = watch;
           }
         });
       },
@@ -190,7 +218,9 @@ export function intlPlugins(
         // Only a catalog: no module imports the config or the formats module through a path this plugin keeps.
         const outputs = outputDirectories(this.environment.getTopLevelConfig());
         const watching = this.environment.mode === "build" && this.meta.watchMode;
-        catalogInputs(config).forEach(({ path: input, catalog }) => {
+        discoveries.get(this.environment)?.stop();
+        const loaded = loadConfig(config);
+        catalogInputs(config, loaded).forEach(({ path: input, catalog }) => {
           const real = realPathSync(nearestExisting(input));
           this.addWatchFile(real);
 
@@ -206,19 +236,40 @@ export function intlPlugins(
           }
         });
         const result = await check(buildSessions, this.environment, config);
+        const sourcePaths = (source: string) => {
+          const paths = watchedPaths(source);
+          return paths.some((path) => outputs.some((output) => isWithin(output, path))) ? [] : paths;
+        };
+        const watch = watching ? this.environment.config.build.watch : null;
+        if (watch && loaded._tag === "Config" && result.sources !== undefined) {
+          const discovery = discoveries.get(this.environment) ?? sourceWatch(signalName);
+          discoveries.set(this.environment, discovery);
+          this.addWatchFile(discovery.signal);
+          const { createFilter } = await import("vite");
+          const bundler: OutputBuild = this.environment.config.build;
+          const matches = createFilter(watch.include, watch.exclude, {
+            resolve: bundler.rolldownOptions?.cwd ?? process.cwd(),
+          });
+          discovery.follow(
+            loaded.config,
+            outputs,
+            result.sources,
+            (path) => sourcePaths(path).some((candidate) => matches(candidate)),
+            watch.buildDelay ?? 0,
+            (message) => {
+              this.warn(message);
+            }
+          );
+        }
         // And each source the check read, so a repair of one rebuilds: a failed check stops the build before it loads
         // a module, and a source the build never imports is never in its graph. Each file itself, never a directory: a
         // directory watch is recursive, past the extractor's own pruning (`node_modules`, `.git`), and a file-only
         // `build.watch.include` drops it. Never one under an output directory (a bundle the config's `include`
         // matches), which every build rewrites: watched, it rebuilds itself. The outputs are canonical, and so is the
-        // second of a source's paths when the first is not. A source created after this check is not watched (#64).
-        result.sources
-          .map((source) => watchedPaths(source))
-          .filter((paths) => !paths.some((path) => outputs.some((output) => isWithin(output, path))))
-          .flat()
-          .forEach((path) => {
-            this.addWatchFile(path);
-          });
+        // second of a source's paths when the first is not.
+        result.sources?.flatMap(sourcePaths).forEach((path) => {
+          this.addWatchFile(path);
+        });
 
         if (!result.ok) {
           this.error(result.output);
@@ -233,6 +284,8 @@ export function intlPlugins(
         }
       },
       async closeWatcher() {
+        discoveries.get(this.environment)?.close();
+        discoveries.delete(this.environment);
         await buildSessions.release(this.environment);
       },
     },
@@ -259,7 +312,7 @@ async function check(
   session: Environment,
   config: string
 ): Promise<
-  { readonly sources: ReadonlyArray<string> } & (
+  { readonly sources: ReadonlyArray<string> | undefined } & (
     | { readonly ok: true }
     | { readonly ok: false; readonly output: string }
   )
@@ -285,28 +338,35 @@ async function check(
 // the peer range (`^8.2.0`); their shape is kept for widening it back (#96). Only Rolldown takes a `cwd`.
 type OutputBuild = {
   readonly outDir: string;
-  readonly rolldownOptions?: OutputBundler & { readonly cwd?: string | undefined };
+  readonly rolldownOptions?: OutputBundler & {
+    readonly cwd?: string | undefined;
+    readonly watch?: ResolvedConfig["build"]["rolldownOptions"]["watch"];
+  };
   readonly rollupOptions?: OutputBundler;
 };
 type OutputBundler = { readonly output?: OutputEntry | ReadonlyArray<OutputEntry> | undefined };
 type OutputEntry = { readonly dir?: string | undefined };
 
-// Every environment's output directories, canonical, where the bundler writes them: `build.outDir` against the root
+// Every environment's output directories, as configured (poll events name the link) and at their real paths: `build.outDir` against the root
 // (Vite resolves it, and passes it as the `dir` of an entry without one), and each bundler output entry's own `dir`
 // against the bundler's working directory (Rolldown's `cwd`, else the process's), as the bundler resolves it, not the
 // root, which Vite's own watch assumes (`getResolvedOutDirs`). Vite refuses `output.file`, so no output is a file.
 function outputDirectories({ environments, root }: ResolvedConfig): Array<string> {
-  return Object.values(environments).flatMap(({ build }) => {
-    const options: OutputBuild = build;
-    // `rollupOptions` read only when there is no `rolldownOptions` (Vite 8 deprecates its accessor).
-    const { output = [] } = options.rolldownOptions ?? options.rollupOptions ?? {};
-    const cwd = options.rolldownOptions?.cwd ?? process.cwd();
+  return [
+    ...new Set(
+      Object.values(environments).flatMap(({ build }) => {
+        const options: OutputBuild = build;
+        // `rollupOptions` read only when there is no `rolldownOptions` (Vite 8 deprecates its accessor).
+        const { output = [] } = options.rolldownOptions ?? options.rollupOptions ?? {};
+        const cwd = options.rolldownOptions?.cwd ?? process.cwd();
 
-    return [
-      resolve(root, options.outDir),
-      ...[output].flat().flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir)])),
-    ].map((dir) => canonical(dir));
-  });
+        return [
+          resolve(root, options.outDir),
+          ...[output].flat().flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir)])),
+        ].flatMap((dir) => [dir, atRealDirectory(dir), canonical(dir)]);
+      })
+    ),
+  ];
 }
 
 // A path at its directory's real path, the file itself as written: where a link lies, whatever link a directory above
@@ -382,9 +442,10 @@ function isWithin(directory: string, path: string): boolean {
 
 // The config, each locale's PO (`catalog`) and the formats module; just the config when it is missing or invalid, so
 // fixing it rebuilds.
-function catalogInputs(config: string): Array<{ readonly path: string; readonly catalog: boolean }> {
-  const loaded = loadConfig(config);
-
+function catalogInputs(
+  config: string,
+  loaded: ReturnType<typeof loadConfig>
+): Array<{ readonly path: string; readonly catalog: boolean }> {
   if (loaded._tag === "ConfigInvalid") {
     return [{ path: config, catalog: false }];
   }

@@ -7,6 +7,8 @@ import {
   closeSync,
   constants,
   fchmodSync,
+  fchownSync,
+  fstatSync,
   fsyncSync,
   openSync,
   renameSync,
@@ -24,12 +26,16 @@ import { catalogTarget } from "./project-catalogs";
 export type CatalogWriteOps = {
   /** The file a write to the path lands on (`catalogTarget`), or the kernel's error when it names none. */
   readonly target: (path: string) => CatalogTarget;
-  /** An existing file's mode; undefined when it does not exist. */
-  readonly stat: (path: string) => { readonly mode: number } | undefined;
+  /** An existing file's ownership and mode; undefined when it does not exist. */
+  readonly stat: (
+    path: string
+  ) => { readonly mode: number; readonly uid: number; readonly gid: number } | undefined;
   /** Throws, as `accessSync` does, when the file cannot be written. */
   readonly access: (path: string) => void;
   /** Creates a file that must not exist (`"wx"`) with a mode, less the process's umask, as `openSync`. */
   readonly open: (path: string, mode: number) => number;
+  /** Carry over ownership where the writer has permission. */
+  readonly ownership: (fd: number, uid: number, gid: number) => void;
   /** Sets an open file's mode, as `fchmodSync`. */
   readonly chmod: (fd: number, mode: number) => void;
   /** Writes all of the bytes to an open file, as `writeFileSync` on a descriptor. */
@@ -54,6 +60,23 @@ export const NODE_CATALOG_WRITE_OPS: CatalogWriteOps = {
     accessSync(path, constants.W_OK);
   },
   open: (path, mode) => openSync(path, "wx", mode),
+  ownership: (fd, uid, gid) => {
+    const current = fstatSync(fd);
+    // A group member can keep the group even when only root could restore the owner.
+    for (const owner of new Set([uid, current.uid])) {
+      if (owner === current.uid && gid === current.gid) {
+        return;
+      }
+      try {
+        fchownSync(fd, owner, gid);
+        return;
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "EPERM")) {
+          throw error;
+        }
+      }
+    }
+  },
   chmod: (fd, mode) => {
     fchmodSync(fd, mode);
   },
@@ -130,7 +153,7 @@ export type FinalCheck =
  * the target (`catalogTarget`: a link is written through and stays a link, a dangling one creates its target), so the
  * target's directory must be writable. For an existing target it is created 0600, so no other user can open it while
  * it holds the bytes, then given the target's mode once they are written (its set-ID bits too, which a write clears);
- * a new catalog gets the default mode (`0o666` less the umask). ACLs, extended attributes and ownership are not
+ * a new catalog gets the default mode (`0o666` less the umask). ACLs and extended attributes are not
  * carried over. It is flushed and closed, the final check runs, and only
  * then is it renamed onto the target: the rename is the commit point, so the target holds the old bytes or the new
  * ones. The other configured catalogs' paths are looked up first (`sharedWith`). Then, under `IfHolds`, the path is
@@ -195,6 +218,8 @@ export function writeCatalogFile(
     ops.write(fd, bytes);
 
     if (existing !== undefined) {
+      // chown can clear set-ID bits too, so chmod is last.
+      ops.ownership(fd, existing.uid, existing.gid);
       ops.chmod(fd, existing.mode & 0o7777);
     }
 
