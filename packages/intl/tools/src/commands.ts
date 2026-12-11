@@ -32,8 +32,8 @@ export type CommandReport = {
 /** A `check` run: its report, and the source files it read, which a host watches so that a repair of one checks again. */
 export type CheckRun = {
   readonly report: CommandReport;
-  /** Each source file the scan read, as its path joined to the root; none when the config or formats did not load. */
-  readonly sources: ReadonlyArray<string>;
+  /** Each source file the scan read, as its path joined to the root; undefined when the scan was skipped. */
+  readonly sources: ReadonlyArray<string> | undefined;
 };
 
 /**
@@ -74,7 +74,7 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   if (formats._tag === "ConfigInvalid") {
     return {
       report: { problems: [formats.problem], messages: 0, written: [], unreachable: [] },
-      sources: [],
+      sources: undefined,
     } satisfies CheckRun;
   }
 

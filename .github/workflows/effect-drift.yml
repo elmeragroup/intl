@@ -30,6 +30,7 @@ on:
       - packages/intl/test/effect.test.ts
       - packages/intl/test/ui.test.ts
       - packages/intl/test/public-surface.test.ts
+      - packages/intl/test/declaration-specifiers.ts
       - packages/intl-e2e/effect/**
       - packages/intl-e2e/fixtures/ui/**
       - packages/intl-e2e/tests/ui.spec.ts

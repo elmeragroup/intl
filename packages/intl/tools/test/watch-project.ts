@@ -8,7 +8,7 @@ import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync, realpathSync } from "node:fs";
 
 import type { ProjectIoFailed } from "../src/catalog-files";
 import { CatalogFiles, ioFailureReason } from "../src/catalog-files";
@@ -23,7 +23,7 @@ import { CatalogSync, SyncFailed, watchCatalogs } from "../src/watch";
 import type { Following } from "../src/watch-follow";
 import { followConfig } from "../src/watch-follow";
 import type { TreeListener } from "../src/watch-trees";
-import { BetweenWalks, FileEvents } from "../src/watch-trees";
+import { BetweenWalks, FileEvents, SampleCatalog, catalogSample } from "../src/watch-trees";
 import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
 import { SYNC_FILE_SYSTEM } from "./sync-file-system";
@@ -268,6 +268,10 @@ export type ClockedWatchOptions = {
   readonly clock?: Clock.Clock;
   /** Where change events come from; the poll unless a test delivers native events itself. */
   readonly mode?: WatchMode;
+  /** Gate for catalog metadata reads that may complete after the first sync. */
+  readonly beforeSample?: Effect.Effect<void>;
+  /** Hold an already observed revision, as when realpath is still running after stat. */
+  readonly afterSample?: Effect.Effect<void>;
   /** The native file events; Node's unless a test delivers them itself. */
   readonly events?: Layer.Layer<FileEvents>;
   /** How the watch's caller scope runs its finalizers; sequential unless a test closes it in parallel. */
@@ -332,7 +336,19 @@ const launch = /* @__PURE__ */ Effect.fnUntraced(function* <A>(
     Effect.provideContext(services),
     // The poll's turn between two trees' walks, on Effect's scheduler, which the test clock waits for before it moves
     // on, where a real `setImmediate` would be left to race the clock.
-    Effect.provideService(BetweenWalks, Effect.yieldNow)
+    Effect.provideService(BetweenWalks, Effect.yieldNow),
+    Effect.provideService(SampleCatalog, (path) =>
+      Effect.andThen(
+        options.beforeSample ?? Effect.void,
+        Effect.sync(() => {
+          try {
+            return catalogSample(statSync(path, { bigint: true }), realpathSync.native(path) !== path);
+          } catch {
+            return undefined;
+          }
+        }).pipe(Effect.tap(options.afterSample ?? Effect.void))
+      )
+    )
   );
   const clocked =
     options.clock === undefined ? starting : starting.pipe(Effect.provideService(Clock.Clock, options.clock));
