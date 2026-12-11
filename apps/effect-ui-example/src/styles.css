@@ -13,7 +13,11 @@
 /* A chart's keyboard entry point is Fuse's focusable `role="option"` in the chart's surface, which no fieldset disables.
    While the root's fieldset is disabled (src/app.ts), until the client has adopted the page and always with JavaScript
    off, the surface is hidden, so Tab never lands on an option whose keys no handler serves yet; the chart's title,
-   axes and description stay. Once the fieldset is enabled the option takes its tab stop again. */
+   axes and description stay. Each chart's data table viewport, a collapsed scroll container that Chromium would make a
+   tab stop, stops scrolling for as long, so Tab passes the chart whole. Once the fieldset is enabled both come back. */
 fieldset[disabled] [data-slot="chart-surface"] {
   visibility: hidden;
+}
+fieldset[disabled] [data-slot="chart"] [data-slot="table-viewport"] {
+  overflow: clip;
 }

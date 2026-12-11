@@ -237,13 +237,14 @@ test("follows a link before the client runs", async ({ browser }) => {
   await context.close();
 });
 
-// Unit under test: the charts' keyboard entry point, Fuse's focusable `role="option"` in each chart's surface, which
-// the disabled fieldset does not disable, before and after the client runs (the stylesheet's rule on a disabled
-// fieldset's chart surface, src/styles.css). Oracle: HTML's sequential focus navigation, which passes over an element
-// that is not visible, and the readiness contract above, which holds every control until the client runs: with the
-// bundle held, Tab from the overview's invoice run link, the last link before the daily chart, lands on no chart
-// point, whose keys no handler serves yet; once the client runs, the same Tab lands on the daily chart's first point,
-// March 1, as Fuse names it in English.
+// Unit under test: the charts' keyboard entry points, Fuse's focusable `role="option"` in each chart's surface and the
+// scroll container of each chart's data table, which Chromium makes a tab stop, neither of which the disabled fieldset
+// disables, before and after the client runs (the stylesheet's rules on a disabled fieldset's charts, src/styles.css).
+// Oracle: HTML's sequential focus navigation, which passes over an element that is not visible and over a box that
+// does not scroll, and the readiness contract above, which holds every control until the client runs: with the bundle
+// held, Tab from the overview's invoice run link, the last link before the three charts, leaves the link and lands in
+// none of them, where a stop in any chart would hold it; once the client runs, the same Tab lands on the daily chart's
+// first point, March 1, as Fuse names it in English.
 test("keeps Tab off the charts' points until the client runs, and on them once it does", async ({
   browser,
 }) => {
@@ -256,7 +257,10 @@ test("keeps Tab off the charts' points until the client runs, and on them once i
   await open.focus();
   await page.keyboard.press("Tab");
   await expect(open).not.toBeFocused();
-  expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).not.toBe("option");
+  const outsideCharts = await page.evaluate(
+    () => document.activeElement?.closest('[data-slot="chart"]') === null
+  );
+  expect(outsideCharts).toBe(true);
 
   await release();
   await open.focus();
@@ -498,6 +502,35 @@ test("keeps focus on a narrow screen's page link once the client runs, and follo
   await expect(page).toHaveURL(`${ORIGIN}/invoices`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(text.invoices);
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+  await expect(pages).toBeHidden();
+  await context.close();
+});
+
+// Unit under test: the same links once the client runs while one holds focus, laid over the content under the header
+// (the nav's `group-enabled/ready` classes in src/components/app-shell.ts). Oracle: a click, which selects what it
+// lands on only when its press and its release hit the same control: the press on Paid takes focus from the link, so
+// the links hide, and a nav in the content's flow would move Paid from under the pointer before the release; laid over
+// the content, its hiding leaves Paid where the visitor pressed it, so the invoices show Paid, as the filter specs
+// state it.
+test("keeps a control under the pointer when a narrow screen's focused page link hides", async ({
+  browser,
+}) => {
+  const text: ExpectedText = EXPECTED.en;
+  const context = await contextFor(browser, {
+    browserLocale: text.browserLocale,
+    scripts: "on",
+    viewport: { width: 390, height: 844 },
+  });
+  const page = await context.newPage();
+  const { release } = await gotoHeld(page, "/invoices");
+  const pages = page.getByRole("navigation", { name: text.pages });
+  const paid = page.getByRole("group", { name: "Show invoices" }).getByRole("button", { name: /^Paid/u });
+
+  await pages.getByRole("link", { name: text.overview }).focus();
+  await release();
+  await paid.click();
+
+  await expect(paid).toHaveAttribute("aria-pressed", "true");
   await expect(pages).toBeHidden();
   await context.close();
 });

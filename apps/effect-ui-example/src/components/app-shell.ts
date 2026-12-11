@@ -281,11 +281,12 @@ export const AppShell = Html.component({
               // order, show as plain links under the header, which the browser follows as document navigations.
               // Hidden by CSS once the root is ready, never removed, so the hydrated page keeps the server's nodes;
               // while a link holds focus it stays shown, so focus and the visitor's Enter survive adoption, until the
-              // page that link leads to focuses its heading.
+              // page that link leads to focuses its heading. Once ready it lies over the content under the header, out
+              // of its flow, so its hiding moves nothing under a pointer.
               h.nav
                 .attr("aria-label", t("Pages"))
                 .class(
-                  "hidden shrink-0 border-b border-border px-3 py-2 group-disabled/ready:max-md:block focus-within:max-md:block"
+                  "hidden shrink-0 border-b border-border px-3 py-2 group-disabled/ready:max-md:block focus-within:max-md:block group-enabled/ready:absolute group-enabled/ready:inset-x-0 group-enabled/ready:top-14 group-enabled/ready:z-10 group-enabled/ready:bg-background"
                 )
                 .children(
                   h.ul.class("text-sm flex flex-wrap gap-x-4 gap-y-1").children(

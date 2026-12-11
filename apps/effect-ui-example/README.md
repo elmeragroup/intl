@@ -93,7 +93,8 @@ pnpm turbo run e2e --filter=@elmeragroup/effect-ui-example      # build the clie
   The specs wait for the header's command button to turn enabled, as a visitor would. On a narrow
   screen the sidebar is a Sheet only the client opens, so while the fieldset is disabled (before
   the client runs, and for good with JavaScript off) the shell shows the sidebar's pages as plain
-  links above the content, from the same page list; CSS hides them once the client is ready.
+  links above the content, from the same page list. Once the client is ready CSS hides them,
+  unless one holds focus: then they lie over the content under the header until focus leaves.
 - **Pages navigate in the browser.** effect/ui's browser Router takes over the links once the page
   hydrates, and only then: the client installs it inside the layer that hydrates, after the
   catalog's chunk has loaded, so a link clicked while that chunk is on its way is an ordinary

@@ -155,9 +155,9 @@ export async function appText(page: Page): Promise<string> {
 
 /**
  * Open `path` with the client bundle held: the server's HTML is parsed and shown, and no script of the app has run
- * until `release`, so what a test reads before it is the server's. It returns once the route holds the bundle's request
- * and the document is parsed to its end. Navigation waits only for the response, since the held module script delays
- * DOMContentLoaded.
+ * until `release`, so what a test reads before it is the server's. It returns once the route holds the bundle's request,
+ * the document is parsed to its end, and the app's stylesheet is applied. Navigation waits only for the response, since
+ * the held module script delays DOMContentLoaded.
  *
  * @param page - The page, in a context that runs scripts.
  * @param path - The path to open.
@@ -175,6 +175,21 @@ export async function gotoHeld(page: Page, path: string): Promise<{ readonly rel
   await expect.poll(() => held, { message: "the route holds the client bundle's request" }).toBe(true);
   // The state script closes the body: once it is parsed, the whole page is.
   await expect(page.locator("script#state")).toBeAttached();
+  // The readiness rules live in the app's stylesheet (src/styles.css): until it is in the CSSOM, what a test reads is
+  // the page unstyled, not the server's page.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const link = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href$="/client.css"]');
+          if (link === null) {
+            throw new Error("The page links no client.css");
+          }
+          return link.sheet !== null;
+        }),
+      { message: "the client's stylesheet is in the CSSOM" }
+    )
+    .toBe(true);
 
   return {
     release: async () => {
