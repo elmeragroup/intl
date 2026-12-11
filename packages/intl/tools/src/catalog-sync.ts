@@ -50,7 +50,12 @@ export const NO_RECORD: CatalogRecord = { untouched: () => false };
  * it stand.
  */
 export type CatalogSyncResult =
-  | { readonly _tag: "Failed"; readonly problems: ReadonlyArray<Problem> }
+  | {
+      readonly _tag: "Failed";
+      readonly problems: ReadonlyArray<Problem>;
+      /** Only for a late initial sample. These failed reads never classify subsequent saves as our own. */
+      readonly unreadable?: ReadonlyMap<string, () => boolean>;
+    }
   | {
       readonly _tag: "Synced";
       /** The catalogs it wrote. */
@@ -132,10 +137,24 @@ export const extractCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.extractCat
 export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs")(function* (
   config: ProjectConfig
 ) {
-  const plan: CatalogPlan = yield* planCatalogs(config, "keep");
+  const plan: CatalogPlan & { readonly catalogs?: ReadonlyArray<CatalogRead> } = yield* planCatalogs(
+    config,
+    "keep"
+  );
 
   if (plan.problems.length > 0) {
-    return { _tag: "Failed", problems: plan.problems } satisfies CatalogSyncResult;
+    // Keep only a private comparison with the exact failed read. Neither the bytes nor the
+    // comparison belongs to a Problem or the result a watch reports.
+    const unreadable = new Map<string, () => boolean>();
+    for (const { locale, path, bytes } of plan.catalogs ?? []) {
+      if (
+        bytes !== undefined &&
+        plan.problems.some((problem) => problem.code === "CatalogUnreadable" && problem.locale === locale)
+      ) {
+        unreadable.set(path, () => !sameBytes(readRegularFile(path), bytes));
+      }
+    }
+    return { _tag: "Failed", problems: plan.problems, unreadable } satisfies CatalogSyncResult;
   }
 
   const files = yield* CatalogFiles;
@@ -243,7 +262,8 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
     catalogs.push(yield* readCatalog(config, locale));
   }
 
-  return mergeCatalogs(catalogs, scanned.messages, unused);
+  const plan = mergeCatalogs(catalogs, scanned.messages, unused);
+  return unused === "keep" && plan.problems.length > 0 ? { ...plan, catalogs } : plan;
 });
 
 /**

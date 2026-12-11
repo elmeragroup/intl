@@ -17,6 +17,7 @@ import {
   it,
   projectConfig,
   startWatch,
+  woken,
   wrapped,
 } from "./watch-project";
 
@@ -329,8 +330,10 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
         events.listener(project.path("src")).change("rename", "ready.tsx");
         yield* TestClock.adjust("100 millis");
         const superseded = reports.lines.slice(started);
-        yield* TestClock.adjust("50 millis");
-        events.listener(project.path("messages")).change("change", event);
+        // Deliver at exactly 50 ms from a clock wake, so the clock drains catalog classification
+        // before it advances to the retry deadline. woken advances the final millisecond.
+        yield* TestClock.adjust("49 millis");
+        yield* woken(Effect.sync(() => events.listener(project.path("messages")).change("change", event)));
         yield* TestClock.adjust("50 millis");
         const atDeadline = reports.lines.slice(started);
         yield* TestClock.adjust("50 millis");
