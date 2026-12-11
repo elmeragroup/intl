@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  symlinkSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -284,6 +285,41 @@ msgstr ""
       bytes: saved,
     });
   });
+
+  // Real backends resolve a recursive watch on jump/.. differently. Only the translator's file
+  // changes, outside src and outside the lexical parent. Its invalid bytes must reach the CLI untouched.
+  it.for(["native", "poll"])(
+    "follows a catalog through a climbing link and a repointed file link (%s)",
+    async (mode, { project }) => {
+      const root = realpathSync(project.root);
+      mkdirSync(project.path("translations/sub"), { recursive: true });
+      symlinkSync("../translations/sub", project.path("src/jump"));
+      project.write(
+        "elmera-intl.json",
+        JSON.stringify({ ...CONFIG, catalogs: `${root}/src/jump/../{locale}.po` })
+      );
+      project.write("translations/nb.po", HEADER + `\n#: src/page.tsx\nmsgid "Hello"\nmsgstr "Hei"\n`);
+      const catalog = project.path("translations/nb.po");
+      const { output } = await spawnWatch(
+        project,
+        spawn(
+          execPath,
+          [BIN, "extract", "--watch", ...(mode === "poll" ? ["--poll", POLL_MS] : [])],
+          spawnOptions(project)
+        )
+      );
+      const bad = Buffer.from([0xe9]);
+      writeFileSync(catalog, bad);
+      await expect.poll(() => output().stderr, project.guard()).toContain("CatalogUnreadable");
+      project.write("shared/second.po", HEADER);
+      symlinkSync("../shared/second.po", project.path("translations/new"));
+      renameSync(project.path("translations/new"), catalog);
+      await expect.poll(() => project.read("shared/second.po"), project.guard()).toContain('msgid "Hello"');
+      writeFileSync(project.path("shared/second.po"), bad);
+      await expect.poll(() => output().stderr.match(/CatalogUnreadable/gu)?.length, project.guard()).toBe(2);
+      expect(readFileSync(catalog)).toEqual(bad);
+    }
+  );
 
   it.effect("ends a 300-file burst with every new message and every existing translation", ({ project }) =>
     Effect.gen(function* () {
