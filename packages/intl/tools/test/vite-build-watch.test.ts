@@ -213,6 +213,17 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
   it.for([
     { environments: "one environment", names: ["client"], extra: {}, build: () => ({}) },
     {
+      environments: "one environment through an output symlink",
+      names: ["client"],
+      extra: {},
+      build: (project: Project): BuildEnvironmentOptions => {
+        const target = mkdtempSync(join(tmpdir(), "intl-output-"));
+        project.defer(() => rmSync(target, { recursive: true, force: true }));
+        symlinkSync(target, project.path("dist"));
+        return { outDir: "dist" };
+      },
+    },
+    {
       // Its bundle outside `build.outDir`: only the exclusion of every output directory keeps the root's watch off it.
       environments: "one environment into a custom output directory",
       names: ["client"],

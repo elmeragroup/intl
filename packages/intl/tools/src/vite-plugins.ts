@@ -169,12 +169,22 @@ export function intlPlugins(
       // Rolldown matches every watched file against them, a source the check read included (a bundle the config's
       // `include` matches).
       configResolved(config) {
-        const outputs = outputDirectories(config).map(
+        const directories = outputDirectories(config);
+        const outputs = directories.map(
           (output) => new RegExp(`^${RegExp.escape(output)}(?:${RegExp.escape(sep)}|$)`, "u")
+        );
+        // Rolldown's directory filter can only prove that a glob covers every descendant. A regex
+        // excludes files but leaves the poller's repeated events for the symlink itself (#196).
+        const trees = directories.map(
+          (dir) =>
+            `${dir
+              .split(sep)
+              .join("/")
+              .replaceAll(/[?*{}[\]]/gu, "[$&]")}/**`
         );
         Object.values(config.environments).forEach(({ build }) => {
           if (build.watch) {
-            build.watch.exclude = [build.watch.exclude ?? [], outputs].flat();
+            build.watch.exclude = [build.watch.exclude ?? [], outputs, trees].flat();
           }
         });
       },
@@ -291,22 +301,26 @@ type OutputBuild = {
 type OutputBundler = { readonly output?: OutputEntry | ReadonlyArray<OutputEntry> | undefined };
 type OutputEntry = { readonly dir?: string | undefined };
 
-// Every environment's output directories, canonical, where the bundler writes them: `build.outDir` against the root
+// Every environment's output directories, as configured (poll events name the link) and at their real paths: `build.outDir` against the root
 // (Vite resolves it, and passes it as the `dir` of an entry without one), and each bundler output entry's own `dir`
 // against the bundler's working directory (Rolldown's `cwd`, else the process's), as the bundler resolves it, not the
 // root, which Vite's own watch assumes (`getResolvedOutDirs`). Vite refuses `output.file`, so no output is a file.
 function outputDirectories({ environments, root }: ResolvedConfig): Array<string> {
-  return Object.values(environments).flatMap(({ build }) => {
-    const options: OutputBuild = build;
-    // `rollupOptions` read only when there is no `rolldownOptions` (Vite 8 deprecates its accessor).
-    const { output = [] } = options.rolldownOptions ?? options.rollupOptions ?? {};
-    const cwd = options.rolldownOptions?.cwd ?? process.cwd();
+  return [
+    ...new Set(
+      Object.values(environments).flatMap(({ build }) => {
+        const options: OutputBuild = build;
+        // `rollupOptions` read only when there is no `rolldownOptions` (Vite 8 deprecates its accessor).
+        const { output = [] } = options.rolldownOptions ?? options.rollupOptions ?? {};
+        const cwd = options.rolldownOptions?.cwd ?? process.cwd();
 
-    return [
-      resolve(root, options.outDir),
-      ...[output].flat().flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir)])),
-    ].map((dir) => canonical(dir));
-  });
+        return [
+          resolve(root, options.outDir),
+          ...[output].flat().flatMap(({ dir }) => (dir === undefined ? [] : [resolve(cwd, dir)])),
+        ].flatMap((dir) => [dir, atRealDirectory(dir), canonical(dir)]);
+      })
+    ),
+  ];
 }
 
 // A path at its directory's real path, the file itself as written: where a link lies, whatever link a directory above
