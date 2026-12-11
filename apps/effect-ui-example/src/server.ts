@@ -13,7 +13,6 @@
 import * as ByteSize from "effect/ByteSize";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import * as Cookies from "effect/http/Cookies";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -112,10 +111,6 @@ export class ServerListenFailed extends Schema.TaggedError<ServerListenFailed>()
   }
 }
 
-// A cookie's value, percent-decoded, if the request sends it.
-const cookie = (request: HttpServerRequest.HttpServerRequest, name: string): string | undefined =>
-  Cookies.parseHeader(request.headers.cookie ?? "")[name];
-
 // Every GET no asset answered: a page, a 404, or a redirect to a page's normal form (a trailing slash).
 const pages = (adapter: ServerAdapter) =>
   HttpRouter.add(
@@ -134,15 +129,19 @@ const pages = (adapter: ServerAdapter) =>
       );
 
       // Only a page is put in its normal form. A path no page owns is the 404 where it was asked, never a redirect to
-      // a path the catch-all printed.
+      // a path the catch-all printed. Only the path has a normal form: the query goes along as the request gave it.
       if (resolved.redirected && !resolved.notFound) {
-        return HttpServerResponse.redirect(AppRoutes.print(resolved.route), { status: 301 });
+        const query = path.indexOf("?");
+        return HttpServerResponse.redirect(
+          `${AppRoutes.print(resolved.route)}${query === -1 ? "" : path.slice(query)}`,
+          { status: 301 }
+        );
       }
 
       const webRequest = yield* HttpServerRequest.toWeb(request);
       const intl = yield* Effect.promise(() => resolveIntlConfig(adapter, webRequest));
       // Open unless the visitor closed it: the shell writes `false` when they do.
-      const sidebarOpen = cookie(request, SIDEBAR_COOKIE) !== "false";
+      const sidebarOpen = request.cookies[SIDEBAR_COOKIE] !== "false";
       // The shortcut hint's platform, which the client hydrates with as the server rendered it.
       const platform = platformOf(request.headers["user-agent"]);
       const rendered = yield* HtmlServer.renderToHtml(

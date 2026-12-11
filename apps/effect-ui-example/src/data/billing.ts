@@ -11,7 +11,7 @@ import { round, seeded } from "./seeded-random.ts";
 /** An invoice state's tag. */
 export type InvoiceStateTag = "Paid" | "Open" | "Overdue" | "Credited";
 
-/** Every invoice state, in the order the overview and the filter list them. */
+/** Every invoice state, in the order the overview lists them. */
 export const INVOICE_STATE_TAGS = [
   "Paid",
   "Open",
@@ -47,7 +47,6 @@ export type Invoice = {
   readonly contract: ContractType;
   readonly issuedOn: Date;
   readonly dueOn: Date;
-  readonly energyKwh: number;
   readonly lines: readonly [InvoiceLine, ...Array<InvoiceLine>];
   /** The VAT in kr; zero in NO4, where households in Northern Norway pay no VAT on electricity. */
   readonly vat: number;
@@ -130,7 +129,6 @@ function invoices(): ReadonlyArray<Invoice> {
         issuedOn: INVOICES_ISSUED_ON,
         // Open invoices are direct-debit customers', due a month after the others.
         dueOn: tag === "Open" ? osloMidnight(2026, 3, 7) : osloMidnight(2026, 2, 20),
-        energyKwh,
         lines: [
           { _tag: "Energy", contract: point.contract, kwh: energyKwh, priceOre, amount: energy },
           { _tag: "MonthlyFee", amount: MONTHLY_FEE_KR },

@@ -1,7 +1,8 @@
 // The settings form's save: the outbound adapter that posts a draft to `POST /api/settings` (server.ts,
 // src/settings-api.ts) on effect's `HttpClient` and reads the reply, status and body together, against the API's own
-// contract, `SettingsReplySchema`. The form provides `SaveSettings.layer` itself (settings-form.ts), so the entries give
-// it only an `HttpClient`, as `FetchHttpClient`; the server renders the form and runs no Command.
+// contract, `SettingsReplySchema`, which it imports from the protocol (src/settings-protocol.ts), never from the
+// server's handler. The form provides `SaveSettings.layer` itself (settings-form.ts), so the entries give it only an
+// `HttpClient`, as `FetchHttpClient`; the server renders the form and runs no Command.
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -9,7 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Command from "effect/ui/Command";
 
 import { SettingsDraftSchema } from "../data/settings.ts";
-import { SettingsAnswerSchema, SettingsReplySchema } from "../settings-api.ts";
+import { SettingsAnswerSchema, SettingsReplySchema } from "../settings-protocol.ts";
 
 /** The settings API gave no answer the form can take: no response came, or the response is no reply the API gives. */
 export class SettingsUnanswered extends Schema.TaggedError<SettingsUnanswered>()("SettingsUnanswered", {

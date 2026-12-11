@@ -1,51 +1,25 @@
-// The settings API's protocol and its answer: what `POST /api/settings` takes and what it says back, in the request's
-// language. The body is untrusted bytes: they are decoded as UTF-8, refusing any byte sequence UTF-8 does not allow
+// The settings API's handler: what `POST /api/settings` takes and what it says back, in the request's language. The
+// replies' schemas are the protocol's (src/settings-protocol.ts), which the form's save in the browser imports without
+// this module. The body is untrusted bytes: they are decoded as UTF-8, refusing any byte sequence UTF-8 does not allow
 // rather than replacing it, then with Effect Schema as unknown JSON into a draft, then parsed as the form parses it,
-// since it crossed the network whatever the form checked. The route in server.ts reads the body,
-// at most `SETTINGS_BODY_LIMIT` bytes of it, and the request's config, and sends what `answerSettings` or
-// `answerTooLarge` returns; the form's save (src/components/save-settings.ts) decodes the status and the body together
-// with `SettingsReplySchema`. The example keeps nothing: an app would store the settings here.
+// since it crossed the network whatever the form checked. The route in server.ts reads the body, at most
+// `SETTINGS_BODY_LIMIT` bytes of it, and the request's config, and sends what `answerSettings` or `answerTooLarge`
+// returns. The example keeps nothing: an app would store the settings here.
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { createIntl } from "@elmeragroup/intl/core";
 import type { IntlConfig } from "@elmeragroup/intl/core";
 
-import { SettingsDraftSchema, SettingsSchema, parseSettings } from "./data/settings.ts";
+import { SettingsDraftSchema, parseSettings } from "./data/settings.ts";
 import { CONTRACT_LABELS } from "./intl/messages.ts";
+import type { SettingsReply } from "./settings-protocol.ts";
 
 /**
  * The most bytes of a body the API reads: a draft is a few hundred, so 16 KiB is room to spare, and a larger body is
  * refused before it is read whole, whether it states its length or arrives in chunks.
  */
 export const SETTINGS_BODY_LIMIT = 16 * 1024;
-
-// The API's two answers. `Saved` carries the settings it saved, parsed, which the form takes as its saved state, and
-// its confirmation; `Invalid` says why nothing was saved. Both messages are translated by the server.
-const SavedAnswerSchema = Schema.TaggedStruct("Saved", { message: Schema.String, saved: SettingsSchema });
-const InvalidAnswerSchema = Schema.TaggedStruct("Invalid", { message: Schema.String });
-
-/**
- * What the API says back: the settings it saved and its confirmation, or why nothing was saved. A reply whose settings
- * no form could have saved (a contract or terms it never offers) does not decode.
- */
-export const SettingsAnswerSchema = Schema.Union([SavedAnswerSchema, InvalidAnswerSchema]);
-
-/** What the API says back. */
-export type SettingsAnswer = typeof SettingsAnswerSchema.Type;
-
-/**
- * The API's contract, status and body together, which the route answers with and the form's save decodes: `Saved`
- * only with 200, `Invalid` only with 400 (a body that is no draft) or 413 (a body past `SETTINGS_BODY_LIMIT`). Any
- * other pair, such as a `Saved` body on a 400 or a 500, is no reply this API gives, so the form never takes it as saved.
- */
-export const SettingsReplySchema = Schema.Union([
-  Schema.Struct({ status: Schema.Literal(200), answer: SavedAnswerSchema }),
-  Schema.Struct({ status: Schema.Literals([400, 413]), answer: InvalidAnswerSchema }),
-]);
-
-/** The answer and the HTTP status it goes with. */
-export type SettingsReply = typeof SettingsReplySchema.Type;
 
 // The body's bytes as text, in UTF-8's fatal mode: a byte sequence UTF-8 does not allow is no text, where the default
 // mode would put U+FFFD in its place and save a name the visitor never typed.

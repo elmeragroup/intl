@@ -294,13 +294,19 @@ test.describe("hydration", () => {
   }
 
   // Unit under test: the server's normal form for a page asked with a trailing slash. Oracle: RFC 9110 §15.4.2's 301,
-  // with the page's own path as its Location.
-  test("moves a page asked with a trailing slash to its normal form", async ({ request }) => {
-    const response = await request.get(`${ORIGIN}/invoices/`, { maxRedirects: 0 });
+  // with the page's own path as its Location, and RFC 3986 §3.4's query, part of what was asked, which the normal form
+  // of the path keeps as the request gave it.
+  for (const [asked, normal] of [
+    ["/invoices/", "/invoices"],
+    ["/invoices/?ref=statement", "/invoices?ref=statement"],
+  ] as const) {
+    test(`moves ${asked} to its normal form, ${normal}`, async ({ request }) => {
+      const response = await request.get(`${ORIGIN}${asked}`, { maxRedirects: 0 });
 
-    expect(response.status()).toBe(301);
-    expect(response.headers().location).toBe("/invoices");
-  });
+      expect(response.status()).toBe(301);
+      expect(response.headers().location).toBe(normal);
+    });
+  }
 
   // Unit under test: the client's zone, the request's from the zone cookie, carried in the config the server put in
   // the root's props. Oracle: the overview's moment in Pago Pago, 00:20 on 29 March, from a browser in UTC, where it is

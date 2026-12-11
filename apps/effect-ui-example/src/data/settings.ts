@@ -12,9 +12,6 @@ import { SIGNED_IN } from "./signed-in.ts";
 /** How many days a new customer has to pay an invoice: the three terms the form offers. */
 export const PAYMENT_TERMS = [14, 21, 30] as const;
 
-/** One of the payment terms. */
-export type PaymentTerms = (typeof PAYMENT_TERMS)[number];
-
 // The longest email address the form takes, in octets: RFC 5321's limit on a forward path, 256 less its angle
 // brackets.
 const MAX_EMAIL_LENGTH = 254;
@@ -58,9 +55,6 @@ export const SettingsSchema = Schema.Struct({
 
 /** The saved settings: what the app runs on until the next save. */
 export type Settings = typeof SettingsSchema.Type;
-
-/** When price alerts go out: never, or above a price in øre per kWh. */
-export type PriceAlerts = Settings["alerts"];
 
 /**
  * What the form holds while the visitor edits, and what a save posts: the text fields as typed, the contract and terms

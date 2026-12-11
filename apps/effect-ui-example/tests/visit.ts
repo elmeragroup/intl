@@ -85,9 +85,9 @@ export function collectErrors(page: Page): ReadonlyArray<string> {
 }
 
 /**
- * Wait until the client adopted the server's page, as a visitor sees it: the header's command button, which the server
- * renders disabled and the client enables once hydration adopts it (src/components/command-menu.ts), in the same pass
- * as the rest of the page. A click before then lands on the server's HTML, which no handler serves yet.
+ * Wait until the client adopted the server's page, as a visitor sees it: the header's command button, which the root's
+ * fieldset holds disabled until the client has adopted the page and then enables in one render with every other
+ * control (src/app.ts, src/client.ts). A click before then lands on the server's HTML, which no handler serves yet.
  *
  * @param page - The page.
  */

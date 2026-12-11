@@ -237,6 +237,34 @@ test("follows a link before the client runs", async ({ browser }) => {
   await context.close();
 });
 
+// Unit under test: the charts' keyboard entry point, Fuse's focusable `role="option"` in each chart's surface, which
+// the disabled fieldset does not disable, before and after the client runs (the stylesheet's rule on a disabled
+// fieldset's chart surface, src/styles.css). Oracle: HTML's sequential focus navigation, which passes over an element
+// that is not visible, and the readiness contract above, which holds every control until the client runs: with the
+// bundle held, Tab from the overview's invoice run link, the last link before the daily chart, lands on no chart
+// point, whose keys no handler serves yet; once the client runs, the same Tab lands on the daily chart's first point,
+// March 1, as Fuse names it in English.
+test("keeps Tab off the charts' points until the client runs, and on them once it does", async ({
+  browser,
+}) => {
+  const context = await contextFor(browser, { browserLocale: EXPECTED.en.browserLocale, scripts: "on" });
+  const page = await context.newPage();
+  const { release } = await gotoHeld(page, "/");
+  // The invoice run's link, "Open" in English (src/components/invoice-run-summary.ts).
+  const open = page.locator("#app-content").getByRole("link", { name: "Open", exact: true });
+
+  await open.focus();
+  await page.keyboard.press("Tab");
+  await expect(open).not.toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).not.toBe("option");
+
+  await release();
+  await open.focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("option", { name: /^March 1:/u })).toBeFocused();
+  await context.close();
+});
+
 // Unit under test: when the browser Router takes over the links (src/client.ts installs it in the hydration layer,
 // once the locale's catalog is in hand). Oracle: HTML's own link, which the browser follows with a document request:
 // with the catalog's chunk held, and with it failed, a sidebar link still asks the server for the page it names and
@@ -273,12 +301,6 @@ for (const chunk of ["held", "failed"] as const) {
   });
 }
 
-// Unit under test: the skip link after hydration (SkippedToContent in src/components/app-shell.ts), which moves focus
-// into the page's content with no history entry. Oracles: WCAG 2.4.1's bypass, so the next Tab lands inside the
-// page's content, past the sidebar and the header; and the history the Router keeps, so what each page restores on Back
-// is what the visitor left there, the invoices' filter and page and the settings' draft, stated as the filter specs
-// state them. A browser fragment entry the Router does not know would make the next push overwrite the saved state of
-// the page before it, and Back would show the invoices as All on page 1 and the form's opening name.
 // Back through history until the page at `path` shows, as a visitor presses Back until they are there, at most three
 // times: the URL changes as the entry pops, before the page renders.
 async function backTo(page: Page, path: string, left = 3): Promise<void> {
@@ -288,6 +310,12 @@ async function backTo(page: Page, path: string, left = 3): Promise<void> {
   }
 }
 
+// Unit under test: the skip link after hydration (SkippedToContent in src/components/app-shell.ts), which moves focus
+// into the page's content with no history entry. Oracles: WCAG 2.4.1's bypass, so the next Tab lands inside the
+// page's content, past the sidebar and the header; and the history the Router keeps, so what each page restores on Back
+// is what the visitor left there, the invoices' filter and page and the settings' draft, stated as the filter specs
+// state them. A browser fragment entry the Router does not know would make the next push overwrite the saved state of
+// the page before it, and Back would show the invoices as All on page 1 and the form's opening name.
 test("moves focus into the page's content with the skip link after hydration, and keeps history whole", async ({
   browser,
 }) => {
@@ -440,6 +468,37 @@ test("gives the narrow screen's page links way to the sidebar's Sheet once the c
 
   await expect(page.getByRole("navigation", { name: text.pages })).toBeHidden();
   await expect(page.getByRole("button", { name: text.toggleSidebar })).toBeEnabled();
+  await context.close();
+});
+
+// Unit under test: the same links through adoption, shown while one holds focus (the nav's `focus-within` in
+// src/components/app-shell.ts). Oracle: HTML's focus fixup, which moves focus to the body when the focused element
+// stops being rendered, so a visitor who focused a link while the bundle loads would press Enter on nothing: the link
+// keeps focus once the client runs, Enter follows it to the invoices, whose heading takes focus, and the links then
+// give way to the Sheet's button.
+test("keeps focus on a narrow screen's page link once the client runs, and follows it on Enter", async ({
+  browser,
+}) => {
+  const text: ExpectedText = EXPECTED.nb;
+  const context = await contextFor(browser, {
+    browserLocale: text.browserLocale,
+    scripts: "on",
+    viewport: { width: 390, height: 844 },
+  });
+  const page = await context.newPage();
+  const { release } = await gotoHeld(page, "/");
+  const pages = page.getByRole("navigation", { name: text.pages });
+  const invoices = pages.getByRole("link", { name: text.invoices });
+
+  await invoices.focus();
+  await release();
+  await expect(invoices).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  await expect(page).toHaveURL(`${ORIGIN}/invoices`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(text.invoices);
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+  await expect(pages).toBeHidden();
   await context.close();
 });
 

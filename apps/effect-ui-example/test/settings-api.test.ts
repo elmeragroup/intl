@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { formats } from "../src/intl/formats.ts";
 import nb from "../src/intl/nb.po";
 import en from "../src/intl/nb.po?source";
-import { SettingsAnswerSchema, answerSettings } from "../src/settings-api.ts";
+import { answerSettings } from "../src/settings-api.ts";
+import { SettingsAnswerSchema } from "../src/settings-protocol.ts";
 import { EXPECTED } from "../tests/expected-text.ts";
 
 // The settings the page opens with, as the form posts them (draftOf(INITIAL_SETTINGS) in src/data/settings.ts),

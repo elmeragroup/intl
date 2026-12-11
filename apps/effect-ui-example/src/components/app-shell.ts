@@ -26,7 +26,7 @@ import { INVOICE_RUN } from "../data/billing.ts";
 import { PlatformSchema } from "../data/platform.ts";
 import { SIDEBAR_COOKIE } from "../intl/locale.ts";
 import { AppRoutes } from "../routes.ts";
-import { APP_PAGE_BY_ID, APP_PAGE_GROUPS, pageOf } from "./app-config.ts";
+import { APP_PAGES, APP_PAGE_BY_ID, APP_PAGE_GROUPS, pageOf } from "./app-config.ts";
 import type { AppPage } from "./app-config.ts";
 import { CommandMenu } from "./command-menu.ts";
 import { UserMenu } from "./user-menu.ts";
@@ -47,6 +47,9 @@ const RememberSidebar = Command.make("RememberSidebar", { args: { open: Schema.B
     document.cookie = `${SIDEBAR_COOKIE}=${String(open)}; Path=/; Max-Age=${String(ONE_YEAR_IN_SECONDS)}; SameSite=Lax`;
   }).pipe(Effect.as(Component.noop))
 );
+
+// The page's overlays (the Model's fields after `open`), all closed: as the shell starts, restores and navigates.
+const CLOSED = { openMobile: false, tooltip: null, commandOpen: false, accountOpen: false } as const;
 
 const ShellMessage = UiSchema.TaggedEnum({
   Toggled: { open: Schema.Boolean },
@@ -77,21 +80,9 @@ export const AppShell = Html.component({
   reads: { intl: IntlKey },
   slots: ["page"],
   // What a reload of a pushed entry brings back: the rail as it was, and none of the page's overlays.
-  restore: (model) =>
-    UiStruct.evolve(model, {
-      openMobile: false,
-      tooltip: null,
-      commandOpen: false,
-      accountOpen: false,
-    }),
+  restore: (model) => UiStruct.evolve(model, CLOSED),
 }).make({
-  init: ($) => ({
-    open: $.props.sidebarOpen,
-    openMobile: false,
-    tooltip: null,
-    commandOpen: false,
-    accountOpen: false,
-  }),
+  init: ($) => ({ open: $.props.sidebarOpen, ...CLOSED }),
   update: {
     Toggled: ($, { open }) => $.evolve({ open: () => open }).run(RememberSidebar.make({ open })),
     ToggledMobile: ($, { open }) => $.evolve({ openMobile: () => open }),
@@ -100,13 +91,7 @@ export const AppShell = Html.component({
     RequestedAccountMenu: ($, { open }) => $.evolve({ accountOpen: () => open }),
     // The navigation reset: in the flush that shows the new page, every overlay of the page it left closes, so none
     // covers the page it led to, or holds focus away from its heading. The desktop rail stays as the visitor left it.
-    Navigated: ($) =>
-      $.evolve({
-        openMobile: () => false,
-        tooltip: () => null,
-        commandOpen: () => false,
-        accountOpen: () => false,
-      }),
+    Navigated: ($) => $.evolve(CLOSED),
     // The skip link, once the shell runs: focus moves into the page's content and history stays as it was. The
     // browser's own fragment navigation would add an entry the Router does not know, whose next push overwrites the
     // previous entry's saved state, so Back would bring the page before it back as new.
@@ -292,15 +277,19 @@ export const AppShell = Html.component({
                 ),
               // A narrow screen's way to every page before the client runs: Fuse hides the rail there, and the button
               // that opens its Sheet waits for the client with every other control. So while the root's fieldset is
-              // disabled (app.ts), until the client runs and always with JavaScript off, the sidebar's pages, from the
-              // same groups, show as plain links under the header, which the browser follows as document navigations.
-              // Hidden by CSS once the root is ready, never removed, so the hydrated page keeps the server's nodes.
+              // disabled (app.ts), until the client runs and always with JavaScript off, the sidebar's pages, in its
+              // order, show as plain links under the header, which the browser follows as document navigations.
+              // Hidden by CSS once the root is ready, never removed, so the hydrated page keeps the server's nodes;
+              // while a link holds focus it stays shown, so focus and the visitor's Enter survive adoption, until the
+              // page that link leads to focuses its heading.
               h.nav
                 .attr("aria-label", t("Pages"))
-                .class("hidden shrink-0 border-b border-border px-3 py-2 group-disabled/ready:max-md:block")
+                .class(
+                  "hidden shrink-0 border-b border-border px-3 py-2 group-disabled/ready:max-md:block focus-within:max-md:block"
+                )
                 .children(
                   h.ul.class("text-sm flex flex-wrap gap-x-4 gap-y-1").children(
-                    ...APP_PAGE_GROUPS.flatMap((group) => group.pages).map((page) =>
+                    ...APP_PAGES.map((page) =>
                       h.li.key(page.id).children(
                         h.a
                           .attr("href", page.href)

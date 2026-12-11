@@ -92,7 +92,7 @@ export const InvoicesTable = Html.component({
 }).make({
   // Due dates first, as the block sorts them; 25 a page.
   init: () => ({
-    table: { ...DataTable.makeState({ pageSize: 25 }), sorting: [{ id: "dueOn", desc: false }] },
+    table: DataTable.makeState({ pageSize: 25, sorting: [{ id: "dueOn", desc: false }] }),
     show: "all" as const,
     opened: null,
     sheetOpen: false,

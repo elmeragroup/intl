@@ -1,9 +1,12 @@
 // The Norwegian power market the portal trades in: its time zone and calendar, its price areas, the contracts a
-// customer can hold and the VAT on electricity. Constants and pure functions only, so the intl adapter, the settings
-// form, the invoice Sheet in the browser and the fixture generators each import it without building any of the
-// portal's data.
+// customer can hold and the VAT on electricity. Constants and pure functions only, so the charts, the settings form,
+// the invoice Sheet in the browser and the fixture generators each import it without building any of the portal's
+// data.
 
-/** The market's time zone, which every chart and date label uses, and the adapter hands the runtime. */
+/**
+ * The market's time zone, the calendar the charts of market days and months label their rows in. A request's own zone,
+ * when it stores none, is `DEFAULT_TIME_ZONE` (src/intl/locale.ts), the same zone.
+ */
 export const TIME_ZONE = "Europe/Oslo";
 
 /** The five Norwegian price areas. */

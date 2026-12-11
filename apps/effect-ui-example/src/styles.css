@@ -9,3 +9,11 @@
 @import "@elmeragroup/fuse-effect/themes.css";
 @source "../node_modules/@elmeragroup/fuse-effect";
 @source ".";
+
+/* A chart's keyboard entry point is Fuse's focusable `role="option"` in the chart's surface, which no fieldset disables.
+   While the root's fieldset is disabled (src/app.ts), until the client has adopted the page and always with JavaScript
+   off, the surface is hidden, so Tab never lands on an option whose keys no handler serves yet; the chart's title,
+   axes and description stay. Once the fieldset is enabled the option takes its tab stop again. */
+fieldset[disabled] [data-slot="chart-surface"] {
+  visibility: hidden;
+}

@@ -209,7 +209,7 @@ const Table = Html.component({
 }).make({
   // Customers A to Z; 25 a page; no filter applied.
   init: () => ({
-    table: { ...DataTable.makeState({ pageSize: 25 }), sorting: [{ id: "customer", desc: false }] },
+    table: DataTable.makeState({ pageSize: 25, sorting: [{ id: "customer", desc: false }] }),
     filter: { filters: [], open: null },
     query: "",
   }),

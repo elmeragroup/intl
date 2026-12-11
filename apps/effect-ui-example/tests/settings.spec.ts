@@ -278,7 +278,8 @@ async function postUnended(
   }
 }
 
-// request API cannot send. Resolves with the status, the cache header and the JSON body.
+// Ask the API to save `body` with Node's own client, framed as the browser's request API cannot send it: its length
+// stated, or in two chunks with none, and end the request. Resolves with the status, the cache header and the JSON body.
 async function postRaw(
   body: string,
   framing: "length" | "chunked",
