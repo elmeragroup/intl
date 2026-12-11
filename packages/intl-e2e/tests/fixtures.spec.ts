@@ -292,13 +292,16 @@ test.describe(`next fixture, ${BUILD}, request config`, () => {
     ["no", "Tekst fra rutebehandleren"],
   ] as const) {
     // A route handler loads no layout and imports only `/server`: the alias alone reaches the request module.
-    test(`answers a route handler in ${locale} with no setup import`, async ({ request }) => {
-      const response = await request.get(`${NEXT_URL}/api/translation`, {
-        headers: { cookie: cookieFor(locale) },
-      });
+    // Navigate directly in a fresh browser context. This exercises the first GET without a page setup
+    // or a warm-up, and avoids the separate APIRequestContext transport that stalled in #164.
+    test(`answers a route handler in ${locale} with no setup import`, async ({ page }) => {
+      if (locale === "en") {
+        await page.context().addCookies([{ name: "locale", value: locale, url: NEXT_URL }]);
+      }
+      const response = await page.goto(`${NEXT_URL}/api/translation`);
 
-      expect(response.status()).toBe(200);
-      expect(await response.text()).toBe(text);
+      expect(response?.status()).toBe(200);
+      expect(await response?.text()).toBe(text);
     });
   }
 
