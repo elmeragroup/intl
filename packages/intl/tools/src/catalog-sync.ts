@@ -13,7 +13,8 @@ import {
   readCatalog,
   readRegularFile,
   sameBytes,
-  sharedCatalogProblems,
+  catalogConflicts,
+  catalogsSeparated,
 } from "./catalog-files";
 import type { CatalogPlan, CatalogRead, PlannedCatalog } from "./catalog-plan";
 import { catalogChangedSinceAbsent, catalogShared, mergeCatalogs } from "./catalog-plan";
@@ -44,6 +45,12 @@ export type CatalogRecord = {
 /** No record: every catalog change is a change. */
 export const NO_RECORD: CatalogRecord = { untouched: () => false };
 
+/** A failed sync's per-path evidence for a first metadata sample. Absence supersedes even an earlier stamp. */
+export type CatalogObservation = {
+  readonly read: { readonly missing: boolean; readonly changed: () => boolean } | undefined;
+  readonly separated: ReadonlyArray<() => boolean>;
+};
+
 /**
  * What one watched sync did. A sync with problems (`Failed`, exactly when there is at least one) left no record, and
  * wrote nothing unless a write found its catalog had become another locale's file (`CatalogShared`): the writes before
@@ -53,8 +60,8 @@ export type CatalogSyncResult =
   | {
       readonly _tag: "Failed";
       readonly problems: ReadonlyArray<Problem>;
-      /** Only for a late initial sample. These failed reads never classify subsequent saves as our own. */
-      readonly unreadable?: ReadonlyMap<string, () => boolean>;
+      /** Per-path comparisons for a delayed first sample only. A failed sync never claims a later save as its own. */
+      readonly observations: ReadonlyMap<string, CatalogObservation>;
     }
   | {
       readonly _tag: "Synced";
@@ -131,30 +138,22 @@ export const extractCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.extractCat
  * sync leaves a record of the bytes it left in each catalog (`recordOf`).
  *
  * @param config - The project config.
+ * @param beforeReads - Signal that a sample from now on can miss a save to a catalog the sync has read.
  * @returns `Failed` with the problems, or `Synced` with the files written, whether a save superseded it, and the record
  *   it left; fails with `ProjectIoFailed` on I/O the commands do not classify.
  */
 export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs")(function* (
-  config: ProjectConfig
+  config: ProjectConfig,
+  beforeReads: Effect.Effect<void> = Effect.void
 ) {
-  const plan: CatalogPlan & { readonly catalogs?: ReadonlyArray<CatalogRead> } = yield* planCatalogs(
-    config,
-    "keep"
-  );
+  const plan = yield* planCatalogs(config, "keep", beforeReads);
 
   if (plan.problems.length > 0) {
-    // Keep only a private comparison with the exact failed read. Neither the bytes nor the
-    // comparison belongs to a Problem or the result a watch reports.
-    const unreadable = new Map<string, () => boolean>();
-    for (const { locale, path, bytes } of plan.catalogs ?? []) {
-      if (
-        bytes !== undefined &&
-        plan.problems.some((problem) => problem.code === "CatalogUnreadable" && problem.locale === locale)
-      ) {
-        unreadable.set(path, () => !sameBytes(readRegularFile(path), bytes));
-      }
-    }
-    return { _tag: "Failed", problems: plan.problems, unreadable } satisfies CatalogSyncResult;
+    return {
+      _tag: "Failed",
+      problems: plan.problems,
+      observations: plan.observations,
+    } satisfies CatalogSyncResult;
   }
 
   const files = yield* CatalogFiles;
@@ -184,7 +183,15 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
     });
 
     if (outcome._tag === "Shared") {
+      // Earlier writes stand, so compare their committed bytes and the other paths' original reads.
+      const observations = new Map(
+        plan.outputs.map(({ path, read }) => [path, observationOf(path, left.get(path) ?? read)] as const)
+      );
+
+      observeConflicts(observations, [{ path: output.path, other: outcome.other }]);
+
       return {
+        observations,
         _tag: "Failed",
         problems: [sharedAtWrite(config, output, outcome)],
       } satisfies CatalogSyncResult;
@@ -221,50 +228,89 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
  *
  * @param config - The project config.
  * @param unused - Whether entries no source uses any more are dropped (`extract`) or kept (`extract --watch`).
- * @returns The problems (if any), the message count and the outputs.
+ * @param beforeReads - The watch's signal before the first PO read.
+ * @returns The problems (if any), the message count, the outputs and the failed merge's observations.
  */
 const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
-  unused: UnusedEntries
+  unused: UnusedEntries,
+  beforeReads: Effect.Effect<void> = Effect.void
 ) {
   const scanned = yield* scanProject(config);
+  const refused = (problems: ReadonlyArray<Problem>) => {
+    const plan: CatalogPlan = {
+      problems,
+      messages: scanned._tag === "Failed" ? 0 : scanned.messages.length,
+      outputs: [],
+    };
+    return { ...plan, observations: new Map<string, CatalogObservation>() };
+  };
 
   if (scanned._tag === "Failed") {
-    return { problems: scanned.problems, messages: 0, outputs: [] } satisfies CatalogPlan;
+    return refused(scanned.problems);
   }
 
   if (scanned.unmatched.length > 0) {
-    return {
-      problems: scanned.unmatched,
-      messages: scanned.messages.length,
-      outputs: [],
-    } satisfies CatalogPlan;
+    return refused(scanned.unmatched);
   }
 
   // Two locales whose catalogs are one file (a link, a hard link) would write it in turn, each replacing the other's:
   // refused before anything is read or written (#120).
-  const shared = yield* sharedCatalogProblems(config);
+  const shared = yield* catalogConflicts(config);
 
   if (shared.length > 0) {
-    return {
-      problems: shared,
-      messages: scanned.messages.length,
-      outputs: [],
-    } satisfies CatalogPlan;
+    const plan = refused(shared.map(({ problem }) => problem));
+    observeConflicts(plan.observations, shared);
+    return plan;
   }
 
   // Each locale's PO, in the config's order, keyed by the exact path the storage reads and writes. Every locale's path
   // is a string of its own, which the config guarantees (`sharedCatalogPath`: unique locale identifiers, no `..` after
-  // `{locale}`), and no two name one file (`sharedCatalogProblems`), so each is read once with no dedupe. A write can
+  // `{locale}`), and no two name one file (`catalogConflicts`), so each is read once with no dedupe. A write can
   // still make a path reach another's file (a directory it creates completes a link), which each write checks itself.
+  yield* beforeReads;
   const catalogs: Array<CatalogRead> = [];
   for (const locale of config.locales) {
     catalogs.push(yield* readCatalog(config, locale));
   }
 
   const plan = mergeCatalogs(catalogs, scanned.messages, unused);
-  return unused === "keep" && plan.problems.length > 0 ? { ...plan, catalogs } : plan;
+  // A refused merge has no outputs, but we still know what each path held, including an absent PO behind
+  // a missing directory. Keep that evidence independent of which diagnostic refused the merge.
+  const observations = new Map<string, CatalogObservation>();
+  if (unused === "keep" && plan.problems.length > 0) {
+    for (const { path, bytes } of catalogs) {
+      observations.set(path, observationOf(path, bytes));
+    }
+  }
+
+  return { ...plan, observations };
 });
+
+function observationOf(path: string, bytes: Uint8Array | undefined): CatalogObservation {
+  return {
+    read: { missing: bytes === undefined, changed: () => !sameBytes(readRegularFile(path), bytes) },
+    separated: [],
+  };
+}
+
+// Either path can be repaired before its first sample, without changing a byte. Recheck only
+// the pairs that were actually sharing a file, including a link that changed during a write.
+function observeConflicts(
+  observations: Map<string, CatalogObservation>,
+  conflicts: ReadonlyArray<{ readonly path: string; readonly other: string }>
+): void {
+  for (const { path, other } of conflicts) {
+    const separated = () => catalogsSeparated(path, other);
+    for (const member of [path, other]) {
+      const current = observations.get(member);
+      observations.set(member, {
+        read: current?.read,
+        separated: [...(current?.separated ?? []), separated],
+      });
+    }
+  }
+}
 
 /**
  * Every configured catalog's path but the one a write goes to: what the write must not land on (`CatalogWrite.others`).

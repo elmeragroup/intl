@@ -21,7 +21,7 @@ import * as Semaphore from "effect/Semaphore";
 import { sep } from "node:path";
 
 import { CatalogFiles, ioFailureReason } from "./catalog-files";
-import type { CatalogRecord, CatalogSyncResult } from "./catalog-sync";
+import type { CatalogObservation, CatalogRecord, CatalogSyncResult } from "./catalog-sync";
 import { NO_RECORD, syncCatalogs } from "./catalog-sync";
 import { isCatalogTemp } from "./catalog-write";
 import type { Problem } from "./problem";
@@ -125,7 +125,10 @@ export class CatalogSync
     CatalogSync,
     {
       /** Sync the project's messages into its catalogs, as `syncCatalogs` does. */
-      readonly extract: (config: ProjectConfig) => Effect.Effect<CatalogSyncResult, SyncFailed>;
+      readonly extract: (
+        config: ProjectConfig,
+        beforeReads?: Effect.Effect<void>
+      ) => Effect.Effect<CatalogSyncResult, SyncFailed>;
     }
   >()("elmera-intl/CatalogSync")
 {
@@ -151,8 +154,11 @@ export class CatalogSync
         )(yield* Effect.context<SyncServices>());
 
         return {
-          extract: Effect.fn("CatalogSync.extract")(function* (config: ProjectConfig) {
-            return yield* syncCatalogs(config).pipe(
+          extract: Effect.fn("CatalogSync.extract")(function* (
+            config: ProjectConfig,
+            beforeReads?: Effect.Effect<void>
+          ) {
+            return yield* syncCatalogs(config, beforeReads).pipe(
               Effect.provideContext(services),
               Effect.mapError((failure) => new SyncFailed({ message: ioFailureReason(failure) })),
               Effect.catchDefect((defect) =>
@@ -245,10 +251,10 @@ type Pipeline = {
   readonly stop: Deferred.Deferred<void>;
   // Done once every tree is watched (a poll's first walks taken): the first sync starts then.
   readonly sourcesOpened: Deferred.Deferred<void>;
-  // Catalogs the first sync could not reach through a missing directory, before any late metadata sample.
-  readonly missingClimbs: Set<string>;
-  // Failed reads awaiting their first metadata sample, separate from the ordinary sync record.
-  readonly unreadable: Map<string, () => boolean>;
+  // Done when the first sync starts reading catalogs, after source discovery and preflight.
+  readonly readingCatalogs: Deferred.Deferred<void>;
+  // Only paths awaiting their first sample. Their latest failed read never suppresses a later save.
+  readonly pending: Map<string, CatalogObservation | undefined>;
   // Done once the first sync has run and its result and the ready line are queued: classification starts then.
   readonly firstSynced: Deferred.Deferred<void>;
   // Done once the ready line is written.
@@ -259,10 +265,11 @@ const makePipeline = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
   stop: Deferred.Deferred<void>
 ) {
+  const catalogs = new Set(config.locales.map((locale) => catalogPath(config, locale)));
   return {
     config,
     stop,
-    catalogs: new Set(config.locales.map((locale) => catalogPath(config, locale))),
+    catalogs,
     includeRoots: includePrefixes(config),
     record: yield* Ref.make<CatalogRecord>(NO_RECORD),
     intake: yield* Queue.unbounded<Change>(),
@@ -270,8 +277,8 @@ const makePipeline = /* @__PURE__ */ Effect.fnUntraced(function* (
     triggers: yield* Queue.dropping<void>(1),
     syncing: yield* Semaphore.make(1),
     sourcesOpened: yield* Deferred.make<void>(),
-    missingClimbs: new Set<string>(),
-    unreadable: new Map<string, () => boolean>(),
+    readingCatalogs: yield* Deferred.make<void>(),
+    pending: new Map([...catalogs].map((path) => [path, undefined] as const)),
     firstSynced: yield* Deferred.make<void>(),
     readyWritten: yield* Deferred.make<void>(),
   } satisfies Pipeline;
@@ -319,14 +326,23 @@ function writer<R>(pipeline: Pipeline, output: WatchOutput<R>) {
 function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
   return Effect.gen(function* () {
     yield* Queue.clear(pipeline.triggers);
-    const result = yield* catalogSync.extract(pipeline.config);
-    if (result._tag === "Failed" && !Deferred.isDoneUnsafe(pipeline.firstSynced)) {
-      for (const [path, changed] of result.unreadable ?? []) {
-        pipeline.unreadable.set(path, changed);
-      }
-      for (const problem of result.problems) {
-        if (problem.code === "CatalogClimbsMissing" && problem.locale !== undefined) {
-          pipeline.missingClimbs.add(catalogPath(pipeline.config, problem.locale));
+    const first = !Deferred.isDoneUnsafe(pipeline.firstSynced);
+    const result = yield* catalogSync.extract(
+      pipeline.config,
+      first ? Deferred.succeed(pipeline.readingCatalogs, undefined).pipe(Effect.asVoid) : Effect.void
+    );
+    // Preflight can observe a conflict without reading the PO. Keep its last read alongside that
+    // evidence until a successful sync replaces all failed observations with its own record.
+    for (const path of pipeline.pending.keys()) {
+      if (result._tag === "Synced") {
+        pipeline.pending.set(path, undefined);
+      } else {
+        const observation = result.observations.get(path);
+        if (observation !== undefined) {
+          pipeline.pending.set(path, {
+            read: observation.read ?? pipeline.pending.get(path)?.read,
+            separated: observation.separated,
+          });
         }
       }
     }
@@ -352,18 +368,56 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
   );
 }
 
-// A completed sync can already have left a byte record while its ready line is still queued.
-// Capture that fact before waiting for startup. A failed parse has no record, so compare its
-// original bytes only for this late sample, then discard the comparison for all later saves.
-const catalogBaseline = /* @__PURE__ */ Effect.fnUntraced(function* (pipeline: Pipeline, path: string) {
-  const recorded = (yield* Ref.get(pipeline.record)) !== NO_RECORD;
-  const changed = pipeline.unreadable.get(path);
+// A link can return to the very file an early sample saw, after the sync read or wrote something else.
+// A later sample can miss a save even if that save deleted the link or replaced it with a plain file.
+const catalogBaseline = /* @__PURE__ */ Effect.fnUntraced(function* (
+  pipeline: Pipeline,
+  path: string,
+  alias: boolean,
+  refresh: Effect.Effect<void>
+) {
+  const compareRecord =
+    alias || Deferred.isDoneUnsafe(pipeline.readingCatalogs) || Deferred.isDoneUnsafe(pipeline.firstSynced);
   yield* Deferred.await(pipeline.firstSynced);
-  pipeline.unreadable.delete(path);
-  if (recorded || changed?.() === true) {
-    return "compare" as const;
+  const shouldRefresh = yield* pipeline.syncing.withPermit(
+    Effect.gen(function* () {
+      if (
+        pipeline.pending.get(path) !== undefined ||
+        (compareRecord && (yield* Ref.get(pipeline.record)) !== NO_RECORD)
+      ) {
+        return true;
+      }
+      // Without a read or a record (for example after an I/O failure), the first stamp is
+      // our only evidence. Replacing it could swallow a repair made just after that sample.
+      pipeline.pending.delete(path);
+      return false;
+    })
+  );
+  if (!shouldRefresh) {
+    return "sampled" as const;
   }
-  return pipeline.missingClimbs.has(path) ? ("missing" as const) : ("sampled" as const);
+  // Refresh before comparing against the latest evidence. The metadata lookup can stall, so it
+  // must never hold the permit, delay readiness or block shutdown.
+  yield* refresh;
+  // A later sync may already be running. Consume this path's latest observation under the same permit
+  // as ordinary classification, then leave every subsequent save to the normal record.
+  return yield* pipeline.syncing.withPermit(
+    Effect.gen(function* () {
+      const observation = pipeline.pending.get(path);
+      pipeline.pending.delete(path);
+      if (
+        (yield* Ref.get(pipeline.record)) !== NO_RECORD ||
+        observation?.read?.changed() === true ||
+        observation?.separated.some((separated) => separated()) === true
+      ) {
+        return "compare" as const;
+      }
+      if (observation === undefined) {
+        return "sampled" as const;
+      }
+      return observation.read?.missing === true ? ("missing" as const) : ("refreshed" as const);
+    })
+  );
 });
 
 // Whether a change can alter a catalog, against the record as it stood when its batch was taken: a catalog the last
@@ -697,7 +751,7 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
                 Queue.offerUnsafe(pipeline.intake, change);
               }
             },
-            catalogBaseline(pipeline, path)
+            (alias, refresh) => catalogBaseline(pipeline, path, alias, refresh)
           )
         )
         .pipe(Effect.forkIn(watchers, { startImmediately: true })),

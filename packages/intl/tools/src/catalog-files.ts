@@ -564,23 +564,34 @@ export const catalogIdentities = /* @__PURE__ */ Effect.fnUntraced(function* (co
 });
 
 /**
- * Every configured locale whose catalog is the same file as an earlier locale's (`sharedCatalogs`), as problems:
- * `check`, `extract` and each watch sync refuse such a config before any write. A catalog path that names no file
- * (a link loop, a `..` after a missing directory) shares nothing here.
- *
- * @param config - The project config.
- * @returns A `CatalogShared` problem per locale sharing an earlier one's file, in the config's order; none when each
- *   locale's PO is its own.
+ * The configured paths in each conflicting pair and its diagnostic, in config order. A watch needs
+ * both paths to see a repair, even when the separated catalogs still hold identical bytes.
  */
-export const sharedCatalogProblems = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
+export const catalogConflicts = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
   const catalogs = yield* catalogIdentities(config);
 
-  return sharedCatalogs(catalogs.map(({ identity }) => identity)).flatMap(
-    ({ index, first }): ReadonlyArray<Problem> => {
-      const at = catalogs[index];
-      const other = catalogs[first];
+  return sharedCatalogs(catalogs.map(({ identity }) => identity)).flatMap(({ index, first }) => {
+    const at = catalogs[index];
+    const other = catalogs[first];
 
-      return at === undefined || other === undefined ? [] : [catalogShared(at, other)];
-    }
-  );
+    return at === undefined || other === undefined
+      ? []
+      : [
+          {
+            path: catalogPath(config, at.locale),
+            other: catalogPath(config, other.locale),
+            problem: catalogShared(at, other),
+          },
+        ];
+  });
+});
+
+/** Whether two configured paths that shared a file now resolve to distinct catalogs. */
+export function catalogsSeparated(path: string, other: string): boolean {
+  return !sameCatalog(catalogIdentity(path), catalogIdentity(other));
+}
+
+/** The preflight diagnostics alone for `check`, which watches no catalog identities. */
+export const sharedCatalogProblems = /* @__PURE__ */ Effect.fnUntraced(function* (config: ProjectConfig) {
+  return (yield* catalogConflicts(config)).map(({ problem }): Problem => problem);
 });
