@@ -25,8 +25,8 @@ catalogs:
       specifier: 0.1.0-canary.208
       version: 0.1.0-canary.208
     '@elmeragroup/fuse-effect':
-      specifier: 0.1.0-canary.2
-      version: 0.1.0-canary.2
+      specifier: 0.1.0-canary.3
+      version: 0.1.0-canary.3
     '@elmeragroup/internal':
       specifier: 0.2.0-canary.28
       version: 0.2.0-canary.28
@@ -303,7 +303,7 @@ importers:
         version: 4.2.0(effect@4.2.0)
       '@elmeragroup/fuse-effect':
         specifier: 'catalog:'
-        version: 0.1.0-canary.2(effect@4.2.0)(tailwindcss@4.3.3)
+        version: 0.1.0-canary.3(effect@4.2.0)(tailwindcss@4.3.3)
       '@elmeragroup/intl':
         specifier: workspace:*
         version: link:../../packages/intl
@@ -967,8 +967,8 @@ packages:
       effect: ^4.2.0
       vitest: '>=5.0.0 <6.0.0'
 
-  '@elmeragroup/fuse-effect@0.1.0-canary.2':
-    resolution: {integrity: sha512-8ghIQTNsgq2AkxG8FbOs7VkDgFwC2gDYXw13iILTtxInIdh8IdfQxTjZjh1na6HwsIO0MnkC9vXWcHODGFcncg==}
+  '@elmeragroup/fuse-effect@0.1.0-canary.3':
+    resolution: {integrity: sha512-+hIIya9llQCDAVW3VRaLNsGOASUosocMPioNDN6WerSrDrPiNtGn5HvKPXgS3crBEfjSjfGjAByCgMGjw65FYw==}
     peerDependencies:
       effect: ~4.2.0
       tailwindcss: ^4.1
@@ -5196,7 +5196,7 @@ snapshots:
       effect: 4.2.0
       vitest: 5.0.0(@types/node@26.6.5)(jsdom@29.1.1)(vite@8.2.0(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1))
 
-  '@elmeragroup/fuse-effect@0.1.0-canary.2(effect@4.2.0)(tailwindcss@4.3.3)':
+  '@elmeragroup/fuse-effect@0.1.0-canary.3(effect@4.2.0)(tailwindcss@4.3.3)':
     dependencies:
       '@internationalized/string': 3.2.10
       '@tanstack/table-core': 9.3.1

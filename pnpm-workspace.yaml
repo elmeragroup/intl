@@ -79,7 +79,7 @@ catalog:
   # Bump the three Tailwind entries together.
   "@elmeragroup/fuse": 0.1.0-canary.208
   # The Effect UI example's UI: Fuse's components on effect/ui's kit, no React.
-  "@elmeragroup/fuse-effect": 0.1.0-canary.2
+  "@elmeragroup/fuse-effect": 0.1.0-canary.3
   "@tailwindcss/postcss": 4.3.3
   "@tailwindcss/vite": 4.3.3
   "@tanstack/react-table": 9.2.4
@@ -148,4 +148,4 @@ minimumReleaseAgeExclude:
   # Canary line of the in-house tooling package; bump this exact entry with the catalog pin.
   - "@elmeragroup/internal@0.2.0-canary.28"
   # Fuse for Effect UI canary (published 2026-12-12); the entry can go after 2026-12-15.
-  - "@elmeragroup/fuse-effect@0.1.0-canary.2"
+  - "@elmeragroup/fuse-effect@0.1.0-canary.3"

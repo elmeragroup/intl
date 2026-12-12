@@ -9,9 +9,3 @@
 @import "@elmeragroup/fuse-effect/themes.css";
 @source "../node_modules/@elmeragroup/fuse-effect";
 @source ".";
-
-/* Fuse defers Tab until the plot is measured. Its options still accept pointer focus and advertise arrow keys
-   before hydration, so keep the surface hidden until the client can handle them. The summary stays readable. */
-fieldset[disabled] [data-slot="chart-surface"] {
-  visibility: hidden;
-}
