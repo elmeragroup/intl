@@ -7,7 +7,6 @@
 import * as Effect from "effect/Effect";
 import { relative } from "node:path";
 
-import type { WriteOutcome } from "./catalog-files";
 import {
   CatalogFiles,
   readCatalog,
@@ -15,12 +14,11 @@ import {
   sameBytes,
   sharedCatalogProblems,
 } from "./catalog-files";
-import type { CatalogPlan, CatalogRead, PlannedCatalog } from "./catalog-plan";
-import { catalogChangedSinceAbsent, catalogShared, mergeCatalogs } from "./catalog-plan";
+import type { CatalogPlan, CatalogRead } from "./catalog-plan";
+import { catalogChangedSinceAbsent, mergeCatalogs } from "./catalog-plan";
 import type { UnusedEntries } from "./po";
 import type { Problem } from "./problem";
 import { scanProject } from "./project";
-import { catalogPath } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
 
 /** What a one-shot extract did. */
@@ -94,15 +92,15 @@ export const extractCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.extractCat
   const written: Array<string> = [];
   for (const output of outputs) {
     const outcome = yield* files.write({
-      path: output.path,
+      config,
+      locale: output.locale,
       text: output.text,
       guard: output.read === undefined ? { _tag: "IfHolds", bytes: undefined } : { _tag: "Overwrite" },
-      others: otherCatalogs(config, output),
     });
 
     if (outcome._tag === "Shared") {
       return {
-        problems: [sharedAtWrite(config, output, outcome)],
+        problems: [outcome.problem],
         messages,
         written,
       } satisfies ExtractReport;
@@ -177,16 +175,16 @@ export const syncCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.syncCatalogs"
   // be on it yet, and a write that would reach another catalog's file is refused as `Shared`, never taken for its own.
   for (const output of plan.outputs) {
     const outcome = yield* files.write({
-      path: output.path,
+      config,
+      locale: output.locale,
       text: output.text,
       guard: { _tag: "IfHolds", bytes: output.read },
-      others: otherCatalogs(config, output),
     });
 
     if (outcome._tag === "Shared") {
       return {
         _tag: "Failed",
-        problems: [sharedAtWrite(config, output, outcome)],
+        problems: [outcome.problem],
       } satisfies CatalogSyncResult;
     }
 
@@ -265,45 +263,6 @@ const planCatalogs = /* @__PURE__ */ Effect.fnUntraced(function* (
   const plan = mergeCatalogs(catalogs, scanned.messages, unused);
   return unused === "keep" && plan.problems.length > 0 ? { ...plan, catalogs } : plan;
 });
-
-/**
- * Every configured catalog's path but the one a write goes to: what the write must not land on (`CatalogWrite.others`).
- *
- * @param config - The project config.
- * @param output - The locale and path written.
- * @returns The other locales' catalog paths, in the config's order.
- */
-export function otherCatalogs(
-  config: ProjectConfig,
-  output: Pick<PlannedCatalog, "locale" | "path">
-): ReadonlyArray<string> {
-  return config.locales
-    .filter((locale) => locale !== output.locale)
-    .map((locale) => catalogPath(config, locale));
-}
-
-/**
- * The problem a write refused as `Shared` reports: the locale written, and the locale whose catalog it reached.
- *
- * @param config - The project config.
- * @param output - The locale and path written.
- * @param outcome - The write's outcome.
- * @returns A `CatalogShared` problem.
- */
-export function sharedAtWrite(
-  config: ProjectConfig,
-  output: Pick<PlannedCatalog, "locale" | "path">,
-  outcome: Extract<WriteOutcome, { readonly _tag: "Shared" }>
-): Problem {
-  // `outcome.other` is one of the write's `others`, each a configured locale's path; the path stands in otherwise.
-  const other =
-    config.locales.find((locale) => catalogPath(config, locale) === outcome.other) ?? outcome.other;
-
-  return catalogShared(
-    { locale: output.locale, shown: relative(config.root, output.path) },
-    { locale: other, shown: relative(config.root, outcome.other) }
-  );
-}
 
 /**
  * The record a clean sync leaves: each catalog's bytes as the sync left it, keyed by that catalog's path alone. A

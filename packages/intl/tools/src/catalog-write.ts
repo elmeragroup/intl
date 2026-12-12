@@ -114,39 +114,22 @@ export function isCatalogTemp(path: string): boolean {
   return TEMP_NAME.test(basename(path));
 }
 
-/**
- * What a catalog write did: renamed its bytes onto the target, found the target changed before the rename, or found
- * it had become another configured catalog's file.
- */
-export type CatalogFileWrite =
-  | {
-      readonly _tag: "Written";
-      /** The bytes renamed onto the target: exactly those the write was handed and staged. */
-      readonly bytes: Uint8Array;
-    }
+/** The bytes committed, a change under the guard, or the caller's refusal at the final check. */
+export type CatalogFileWrite<Refusal = never> =
+  | { readonly _tag: "Written"; readonly bytes: Uint8Array }
   | { readonly _tag: "Changed" }
-  | {
-      readonly _tag: "Shared";
-      /** The other catalog's path, as `sharedWith` named it. */ readonly other: string;
-    };
+  | Refusal;
 
 /**
- * What a catalog write checks last, right before its rename. Under either guard, `sharedWith` names the other
- * configured catalog whose path now lands on the file the rename replaces (its real path, `catalogTarget`), if any: a
- * link made or retargeted while the bytes were written would otherwise have this locale's bytes show through it.
+ * The conflict lookup runs on the staged target before the path and byte checks. A retarget
+ * takes precedence over a conflict. For an ordinary guarded file the lookup always accepts.
  */
-export type FinalCheck =
-  /** Only the peers: the write replaces whatever the target holds (`extract`, on a catalog that existed at its read). */
-  | { readonly _tag: "Overwrite"; readonly sharedWith: (target: string) => string | undefined }
-  /**
-   * The peers, then that the path still lands on the file the write staged its bytes beside (a retarget wins over a
-   * peer), then that `holds` says that file, the one the rename replaces, still holds what the write may replace.
-   */
-  | {
-      readonly _tag: "IfHolds";
-      readonly sharedWith: (target: string) => string | undefined;
-      readonly holds: (target: string) => boolean;
-    };
+export type FinalCheck<Refusal = never> = {
+  readonly sharedWith: (target: string) => Refusal | undefined;
+} & (
+  | { readonly _tag: "Overwrite" }
+  | { readonly _tag: "IfHolds"; readonly holds: (target: string) => boolean }
+);
 
 /**
  * Write a catalog's whole bytes, its directory already made. The bytes go to `.elmera-intl.<pid>.<random>.tmp` beside
@@ -185,12 +168,12 @@ export type FinalCheck =
  *   when another catalog's path lands on the target the path still lands on.
  * @throws What the failed operation threw, as Node's synchronous call throws it: the write is a `ProjectIoFailed`.
  */
-export function writeCatalogFile(
+export function writeCatalogFile<Refusal = never>(
   ops: CatalogWriteOps,
   path: string,
   bytes: Uint8Array,
-  check: FinalCheck
-): CatalogFileWrite {
+  check: FinalCheck<Refusal>
+): CatalogFileWrite<Refusal> {
   const resolved = ops.target(path);
 
   if (resolved._tag === "NoTarget") {
@@ -233,7 +216,7 @@ export function writeCatalogFile(
     // asked after them: a link retargeted during their lookup is seen too. A retarget wins over a peer: it is a change
     // the caller's guarded retry re-plans, even where another catalog's path now lands on the file the path left. Only
     // the byte guard then runs before the rename.
-    const other = check.sharedWith(target);
+    const refusal = check.sharedWith(target);
 
     if (check._tag === "IfHolds" && !landsOn(ops, path, target)) {
       discard(ops, temp, undefined);
@@ -241,10 +224,10 @@ export function writeCatalogFile(
       return { _tag: "Changed" };
     }
 
-    if (other !== undefined) {
+    if (refusal !== undefined) {
       discard(ops, temp, undefined);
 
-      return { _tag: "Shared", other };
+      return refusal;
     }
 
     if (check._tag === "IfHolds" && !check.holds(target)) {

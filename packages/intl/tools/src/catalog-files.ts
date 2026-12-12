@@ -247,30 +247,22 @@ export type WriteGuard =
       readonly bytes: Uint8Array | undefined;
     };
 
-/** One catalog write: the text for a path, how it treats what the path holds, and the catalogs it must not reach. */
-export type CatalogWrite = {
-  /** The catalog's path, as configured. */
-  readonly path: string;
-  /** The catalog's whole text. */
+// The configured locale determines both the file and the peers it must never replace.
+type CatalogWrite = {
+  readonly config: ProjectConfig;
+  readonly locale: string;
   readonly text: string;
   readonly guard: WriteGuard;
-  /**
-   * Every other configured catalog's path. The write is refused (`Shared`) when the file it lands on is one of
-   * theirs, as the kernel resolves both in the same call: a write earlier in the sync may have made a link reachable.
-   */
-  readonly others: ReadonlyArray<string>;
 };
 
-/** What a guarded catalog write did. */
-export type WriteOutcome =
-  /**
-   * What the write did once it wrote (`CatalogFileWrite`): `Written` with the bytes renamed in, or nothing written
-   * because the catalog changed (no longer holds what the guard expected, or is no file it can read) or is another
-   * configured catalog's file (a `Shared` write leaves the directories it made).
-   */
-  | CatalogFileWrite
-  /** The catalog already held the text, so it was not written: its mtime stays. */
-  | { readonly _tag: "Unchanged" };
+type GuardedFileWrite = {
+  readonly path: string;
+  readonly text: string;
+  readonly read: Uint8Array | undefined;
+};
+
+type Shared = { readonly _tag: "Shared"; readonly other: string; readonly problem: Problem };
+type WriteOutcome<Refusal = never> = CatalogFileWrite<Refusal> | { readonly _tag: "Unchanged" };
 
 /**
  * The synchronous file operations a guarded write runs as one call, so its lookups, read, comparison and write never
@@ -288,7 +280,11 @@ export type CatalogFileSystem = {
    * catalog's, the path retargeted or the file changed: on Node, atomically (`writeCatalogFile`), the check run between the flush and the
    * rename.
    */
-  readonly write: (path: string, bytes: Uint8Array, check: FinalCheck) => CatalogFileWrite;
+  readonly write: <Refusal>(
+    path: string,
+    bytes: Uint8Array,
+    check: FinalCheck<Refusal>
+  ) => CatalogFileWrite<Refusal>;
 };
 
 // A file's bytes, undefined when it does not exist: a file removed between the existence check and the read (ENOENT) is
@@ -319,11 +315,34 @@ export const NODE_CATALOG_FILES: CatalogFileSystem = {
   write: (path, bytes, check) => writeCatalogFile(NODE_CATALOG_WRITE_OPS, path, bytes, check),
 };
 
-// The first of `others` whose file the write to `path` lands on, as the kernel resolves both now.
-function sharedWith(fs: CatalogFileSystem, path: string, others: ReadonlyArray<string>): string | undefined {
-  const own = fs.identity(path);
+// Keep the configured names for diagnostics, but resolve the file each path names anew at every check.
+// The last check compares against the target of the rename, which can differ from the configured path.
+function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome<Shared> {
+  const { config, locale, text, guard } = write;
+  const path = catalogPath(config, locale);
+  const peers = config.locales
+    .filter((other) => other !== locale)
+    .map((other) => ({ locale: other, path: catalogPath(config, other) }));
+  const sharedWith = (target: string): Shared | undefined => {
+    const own = fs.identity(target);
+    if (own === undefined) {
+      return undefined;
+    }
+    const peer = peers.find((other) => sameCatalog(own, fs.identity(other.path)));
 
-  return own === undefined ? undefined : others.find((other) => sameCatalog(own, fs.identity(other)));
+    return peer === undefined
+      ? undefined
+      : {
+          _tag: "Shared",
+          other: peer.path,
+          problem: catalogShared(
+            { locale, shown: relative(config.root, path) },
+            { locale: peer.locale, shown: relative(config.root, peer.path) }
+          ),
+        };
+  };
+
+  return writeFile(fs, path, text, guard, sharedWith);
 }
 
 // What a catalog's read can fail with because its path cannot be read as a file, as Node codes it: a directory at the
@@ -380,7 +399,7 @@ function guardedRead(fs: CatalogFileSystem, path: string, guard: WriteGuard): Gu
 }
 
 /**
- * One catalog write, as one synchronous call. Its order: the identity check (no directory made), the read and the
+ * One guarded file write, as one synchronous call. Its order: the identity check (no directory made), the read and the
  * guard, `Unchanged` when the text is already there, the missing directories, the identity check again (a directory
  * just made can let a link reach another catalog, `sv/catalog.po -> ../da/../da/catalog.po`), then the bytes. Between
  * their flush and their rename (`writeCatalogFile`), the identity check runs a third time on the file the rename
@@ -391,15 +410,23 @@ function guardedRead(fs: CatalogFileSystem, path: string, guard: WriteGuard): Gu
  * before the rename, leaves them and writes no catalog.
  *
  * @param fs - The operations.
- * @param write - The write.
+ * @param path - The file to update.
+ * @param text - The new file contents.
+ * @param guard - What the file must hold to accept the update.
+ * @param sharedWith - The conflict check, always accepting for an ordinary file.
  * @returns What it did.
  */
-function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome {
-  const { path, text, guard, others } = write;
-  const before = sharedWith(fs, path, others);
+function writeFile<Refusal>(
+  fs: CatalogFileSystem,
+  path: string,
+  text: string,
+  guard: WriteGuard,
+  sharedWith: (target: string) => Refusal | undefined
+): WriteOutcome<Refusal> {
+  const before = sharedWith(path);
 
   if (before !== undefined) {
-    return { _tag: "Shared", other: before };
+    return before;
   }
 
   const read = guardedRead(fs, path, guard);
@@ -420,25 +447,23 @@ function writeCatalog(fs: CatalogFileSystem, write: CatalogWrite): WriteOutcome 
   }
 
   fs.makeDirectory(path);
-  const after = sharedWith(fs, path, others);
+  const after = sharedWith(path);
 
   if (after !== undefined) {
-    return { _tag: "Shared", other: after };
+    return after;
   }
 
   // Both guards ask, last, whether another catalog's path lands on the file the rename replaces (`target`): a link
   // made since the check above would show this locale's bytes through it. `Overwrite` replaces whatever is there, so
   // it reads nothing more. `IfHolds` reads `target`, which the writer has just found the path still lands on.
-  const peer = (target: string) => sharedWith(fs, target, others);
-
   return fs.write(
     path,
     bytes,
     guard._tag === "Overwrite"
-      ? { _tag: "Overwrite", sharedWith: peer }
+      ? { _tag: "Overwrite", sharedWith }
       : {
           _tag: "IfHolds",
-          sharedWith: peer,
+          sharedWith,
           holds: (target) => guardedRead(fs, target, guard)._tag === "Holds",
         }
   );
@@ -466,7 +491,9 @@ export class CatalogFiles
        * read, its comparison and its write never yield to another fiber in between, so a save made from this process
        * meanwhile is either seen or lands after the write.
        */
-      readonly write: (write: CatalogWrite) => Effect.Effect<WriteOutcome, ProjectIoFailed>;
+      readonly write: (write: CatalogWrite) => Effect.Effect<WriteOutcome<Shared>, ProjectIoFailed>;
+      /** Write a non-catalog file atomically while it still holds the bytes read. */
+      readonly writeFile: (write: GuardedFileWrite) => Effect.Effect<WriteOutcome, ProjectIoFailed>;
     }
   >()("elmera-intl/CatalogFiles")
 {
@@ -504,6 +531,17 @@ export class CatalogFiles
         // The lookups, the read, the comparison and the write are one synchronous call: nothing can run between them.
         write: Effect.fn("CatalogFiles.write")(function* (write: CatalogWrite) {
           return yield* ioEdge("write", () => writeCatalog(fs, write));
+        }),
+        writeFile: Effect.fn("CatalogFiles.writeFile")(function* (write: GuardedFileWrite) {
+          return yield* ioEdge("write", () =>
+            writeFile<never>(
+              fs,
+              write.path,
+              write.text,
+              { _tag: "IfHolds", bytes: write.read },
+              () => undefined
+            )
+          );
         }),
       }))
     );

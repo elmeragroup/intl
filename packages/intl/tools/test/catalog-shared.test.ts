@@ -29,7 +29,7 @@ import { projectServices } from "../src/project-services";
 import { Reporter } from "../src/reporter";
 import type { Project } from "./project-fixture";
 import { openProject } from "./project-fixture";
-import { CONFIG, it } from "./watch-project";
+import { CONFIG, it, projectConfig } from "./watch-project";
 
 // A catalog written by hand: a header naming its locale, no entries.
 const HAND_WRITTEN_NB = 'msgid ""\nmsgstr ""\n"Language: nb\\n"\n';
@@ -643,8 +643,8 @@ describe("locales whose catalogs are one file", () => {
 // running and another configured catalog's path becoming nb's file between the write's own identity checks and its
 // rename: sv's path relinked to nb.po while nb's bytes flush, or nb's path relinked to ja.po (a file holding the same
 // bytes as nb's) after the checks, before the bytes are staged. Oracle: the contract by hand: the rename would show
-// nb's text through the other locale's path, so the write ends `Shared`, naming that path, and the file the other
-// locale's path names keeps the bytes it held.
+// nb's text through the other locale's path, so the write ends `Shared`, naming both locales and paths.
+// The file the other locale's path names keeps the bytes it held.
 describe("a write whose file becomes another catalog's before its rename", () => {
   const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
   const NEW = `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`;
@@ -653,13 +653,28 @@ describe("a write whose file becomes another catalog's before its rename", () =>
     ["IfHolds", { _tag: "IfHolds", bytes: OLD }],
   ];
 
-  // nb's write, its operations `fs`, the other catalogs `others`.
-  const write = (project: Project, fs: CatalogFileSystem, guard: WriteGuard, others: ReadonlyArray<string>) =>
-    Effect.runPromise(
-      CatalogFiles.use((files) =>
-        files.write({ path: project.path("messages/nb.po"), text: NEW, guard, others })
-      ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
+  const write = (project: Project, fs: CatalogFileSystem, guard: WriteGuard) => {
+    configure(project, { locales: ["nb", "sv", "ja"] });
+    const config = projectConfig(project);
+
+    return Effect.runPromise(
+      CatalogFiles.use((files) => files.write({ config, locale: "nb", text: NEW, guard })).pipe(
+        Effect.provide(projectServices(CatalogFiles.layer(fs)))
+      )
     );
+  };
+
+  const conflict = (project: Project, other: string) => ({
+    _tag: "Shared",
+    other: project.path(`messages/${other}.po`),
+    problem: {
+      code: "CatalogShared",
+      locale: "nb",
+      file: "messages/nb.po",
+      message: `nb's catalog is the same file as ${other}'s (messages/${other}.po), so each locale's write would replace the other's`,
+      fix: "give each locale a PO of its own",
+    },
+  });
 
   withProject.for(GUARDS)(
     "refuses nb's write once sv's path is linked to it while it flushes, %s",
@@ -681,10 +696,10 @@ describe("a write whose file becomes another catalog's before its rename", () =>
       };
 
       expect({
-        outcome: await write(project, fs, guard, [sv]),
+        outcome: await write(project, fs, guard),
         nb: project.read("messages/nb.po"),
         files: readdirSync(project.path("messages")).toSorted(),
-      }).toEqual({ outcome: { _tag: "Shared", other: sv }, nb: HAND_WRITTEN_NB, files: ["nb.po", "sv.po"] });
+      }).toEqual({ outcome: conflict(project, "sv"), nb: HAND_WRITTEN_NB, files: ["nb.po", "sv.po"] });
     }
   );
 
@@ -694,7 +709,6 @@ describe("a write whose file becomes another catalog's before its rename", () =>
       project.write("messages/nb.po", HAND_WRITTEN_NB);
       project.write("messages/ja.po", HAND_WRITTEN_NB);
       const nb = project.path("messages/nb.po");
-      const ja = project.path("messages/ja.po");
       const fs: CatalogFileSystem = {
         ...NODE_CATALOG_FILES,
         write: (path, bytes, check) => {
@@ -706,11 +720,11 @@ describe("a write whose file becomes another catalog's before its rename", () =>
       };
 
       expect({
-        outcome: await write(project, fs, guard, [ja]),
+        outcome: await write(project, fs, guard),
         ja: project.read("messages/ja.po"),
         files: readdirSync(project.path("messages")).toSorted(),
       }).toEqual({
-        outcome: { _tag: "Shared", other: ja },
+        outcome: conflict(project, "ja"),
         ja: HAND_WRITTEN_NB,
         files: ["ja.po", "nb.po", "old-nb.po"],
       });
@@ -742,14 +756,16 @@ describe("a guarded write whose path is retargeted onto a file another catalog's
       ...NODE_CATALOG_FILES,
       write: (path, bytes, check) => writeCatalogFile(ops, path, bytes, check),
     };
+    configure(project, { catalogs: "versions/current/{locale}.po", locales: ["nb", "ja"] });
+    const config = projectConfig(project);
     const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
     const outcome = await Effect.runPromise(
       CatalogFiles.use((files) =>
         files.write({
-          path: project.path("versions/current/nb.po"),
+          config,
+          locale: "nb",
           text: `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr ""\n`,
           guard: { _tag: "IfHolds", bytes: OLD },
-          others: [project.path("versions/current/ja.po")],
         })
       ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
     );
@@ -795,6 +811,8 @@ describe("a guarded write whose path is retargeted during its final peer lookup"
           },
         }),
     };
+    configure(project, { catalogs: "versions/current/{locale}.po", locales: ["nb", "ja"] });
+    const config = projectConfig(project);
     const OLD = new TextEncoder().encode(HAND_WRITTEN_NB);
     // Not ASCII, so the bytes the write reports are those of its UTF-8 encoding, not of any single-byte one.
     const NEW = `${HAND_WRITTEN_NB}\nmsgid "Ready"\nmsgstr "Klar for sjåføren"\n`;
@@ -802,10 +820,10 @@ describe("a guarded write whose path is retargeted during its final peer lookup"
       Effect.runPromise(
         CatalogFiles.use((files) =>
           files.write({
-            path: project.path("versions/current/nb.po"),
+            config,
+            locale: "nb",
             text: NEW,
             guard: { _tag: "IfHolds", bytes: OLD },
-            others: [project.path("versions/current/ja.po")],
           })
         ).pipe(Effect.provide(projectServices(CatalogFiles.layer(fs))))
       );

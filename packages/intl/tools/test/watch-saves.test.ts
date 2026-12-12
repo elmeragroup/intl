@@ -198,7 +198,6 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
     ({ project }) =>
       Effect.gen(function* () {
         project.write("elmera-intl.json", TWO_LOCALES);
-        const nb = project.path("messages/nb.po");
         const sv = project.path("messages/sv.po");
         let nbWritten = false;
         let saved = false;
@@ -223,9 +222,11 @@ describe("extract --watch keeps a catalog saved during a sync", () => {
               Effect.tap((outcome) =>
                 Effect.suspend(() => {
                   nbWritten ||=
-                    outcome._tag === "Written" && write.path === nb && write.text.includes(`msgid "Ready"`);
+                    outcome._tag === "Written" &&
+                    write.locale === "nb" &&
+                    write.text.includes(`msgid "Ready"`);
 
-                  return write.path === sv ? yieldingToSave : Effect.void;
+                  return write.locale === "sv" ? yieldingToSave : Effect.void;
                 })
               )
             ),
