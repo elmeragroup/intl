@@ -72,7 +72,7 @@ function saveByRename(project: Project, text: string): void {
 
 // intl()'s plugins, with each path its check plugin's buildStart passes to `addWatchFile` recorded as the call goes on
 // to the real context.
-function recordWatchFiles() {
+function recordWatchFiles(onWatch?: (path: string) => void) {
   const watched = new Set<string>();
   const plugins = intl().map((plugin): Plugin => {
     const { buildStart: hook } = plugin;
@@ -91,6 +91,9 @@ function recordWatchFiles() {
         const context = Object.create(this, {
           addWatchFile: {
             value: (id: string) => {
+              if (!watched.has(id)) {
+                onWatch?.(id);
+              }
               watched.add(id);
               forward(id);
             },
@@ -286,11 +289,20 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
   it("discovers new unimported sources after an unmatched include and after a passing build", async ({
     project,
   }) => {
+    // Widen the glob during startup. Either snapshot can win, but discovery must cover the glob the check
+    // reports as unmatched. The watch filter keeps the config edit itself from starting a rebuild.
     project.write(
       "elmera-intl.json",
-      JSON.stringify({ ...CONFIG, include: [...CONFIG.include, "extra/**/*.tsx"] })
+      JSON.stringify({ ...CONFIG, include: [...CONFIG.include, "extra/old/**/*.tsx"] })
     );
-    const { plugins, watched } = recordWatchFiles();
+    const { plugins, watched } = recordWatchFiles((file) => {
+      if (file === canonicalPath(project, "elmera-intl.json")) {
+        project.write(
+          "elmera-intl.json",
+          JSON.stringify({ ...CONFIG, include: [...CONFIG.include, "extra/**/*.tsx"] })
+        );
+      }
+    });
     const [log] = await watchBuild(
       project,
       { plugins },
@@ -298,7 +310,8 @@ describe("intl() vite build watch", { timeout: 15_000 }, () => {
     );
     const last = () => log?.outcomes.at(-1);
     await expect.poll(last, project.guard()).toContain("IncludeUnmatched");
-    project.write("extra/first.tsx", component("Hello"));
+    const first = last()?.includes("extra/old/") === true ? "extra/old/first.tsx" : "extra/first.tsx";
+    project.write(first, component("Hello"));
     await expect.poll(last, project.guard()).toBe("BUNDLE_END");
     // An output reached through a matching link must stay out of the watch even as a genuine input joins.
     project.write("dist/output.tsx", "export const value = 1;");
