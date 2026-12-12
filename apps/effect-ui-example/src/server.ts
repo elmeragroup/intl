@@ -32,6 +32,7 @@ import type { ServerAdapter } from "@elmeragroup/intl/core";
 import { resolveIntlConfig } from "@elmeragroup/intl/core";
 
 import { App } from "./app.ts";
+import { COLOR_SCHEME, COLOR_SCHEME_READY } from "./color-scheme.ts";
 import { platformOf } from "./data/platform.ts";
 import type { CatalogNotCompiled } from "./intl/adapter.ts";
 import { makeAdapter } from "./intl/adapter.ts";
@@ -52,23 +53,16 @@ const THEME_ATTRIBUTES = Object.entries(
   .map(([name, value]) => `${name}="${value}"`)
   .join(" ");
 
-// Fuse's color scheme bootstrap: the visitor's stored choice, else the system's, written to <html> as `data-theme`.
-// No other script reads the key.
-const COLOR_SCHEME_BOOTSTRAP = colorSchemeScriptSource({
-  storageKey: "effect-ui-example-color-scheme",
-  defaultColorScheme: "system",
-  enableSystem: true,
-});
-
-// The bootstrap inline in the head, so it runs before the first paint and a dark system never flashes light, and again
-// whenever the system's scheme changes while the page is open. React Fuse's provider follows the system after the
-// first paint; Fuse for Effect ships only the bootstrap, with no runtime counterpart, so the page runs that same
-// bootstrap on the media query's `change`: one resolution, Fuse's, before and after hydration alike.
+// Follow system changes until the client adopts the page. Fuse's browser layer then owns
+// subsequent changes, including updates to the preference in another tab.
 const COLOR_SCHEME_SCRIPT = [
   "(function(){",
-  `function apply(){${COLOR_SCHEME_BOOTSTRAP}}`,
+  `function apply(){${colorSchemeScriptSource(COLOR_SCHEME)}}`,
   "apply();",
-  'try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",apply)}catch(e){}',
+  'try{const media=matchMedia("(prefers-color-scheme: dark)");',
+  'media.addEventListener("change",apply);',
+  `document.addEventListener("${COLOR_SCHEME_READY}",()=>media.removeEventListener("change",apply),{once:true})`,
+  "}catch(e){}",
   "})()",
 ].join("");
 

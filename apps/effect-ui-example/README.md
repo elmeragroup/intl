@@ -13,8 +13,7 @@ translated. It is the recommended setup from the package's
 
 The block's source is Fuse's docs app at commit
 [`af6cd60aa2a4a9d677f93a92bc18526bbac9ae1a`](https://github.com/elmeragroup/fuse/tree/af6cd60aa2a4a9d677f93a92bc18526bbac9ae1a/apps/docs/src/app/%28docs%29/blocks/app-shell/demos)
-(`apps/docs/src/app/(docs)/blocks/app-shell/demos`), the commit
-`@elmeragroup/fuse-effect@0.1.0-canary.0` was published from. Fuse is MIT-licensed, © Elmera
+(`apps/docs/src/app/(docs)/blocks/app-shell/demos`). Fuse is MIT-licensed, © Elmera
 Group; each ported file names the block file it came from. Where Start's port of the block differs
 from the block, this one follows Start.
 
@@ -130,9 +129,9 @@ pnpm turbo run e2e --filter=@elmeragroup/effect-ui-example      # build the clie
   catalogs.
 - **Styled before JavaScript.** The server's head carries the stylesheet, Fuse's theme attributes
   on `<html>`, and Fuse's color-scheme bootstrap, an inline script that sets `data-theme` before the
-  first paint, so a dark-mode visitor sees no light flash. The same bootstrap runs again when the
-  system's scheme changes while the page is open: React Fuse's provider follows the system after
-  the first paint, and Fuse for Effect ships no counterpart.
+  first paint, so a dark-mode visitor sees no light flash. The script follows system changes
+  until the client adopts the page. Fuse's `color-scheme` layer then takes over. Both read the
+  same storage key from [src/color-scheme.ts](src/color-scheme.ts).
 - **The market's calendar is Oslo's; an instant is the visitor's.** A day, a month and the billing
   period are buckets of the Nordic market, so they are cut and named in Oslo whatever zone the
   visitor is in: the named formats `marketDay`, `marketDayMonth` and `marketMonth` carry their own

@@ -237,23 +237,18 @@ test("follows a link before the client runs", async ({ browser }) => {
   await context.close();
 });
 
-// Unit under test: the charts' keyboard entry points, Fuse's focusable `role="option"` in each chart's surface and the
-// scroll container of each chart's data table, which Chromium makes a tab stop, neither of which the disabled fieldset
-// disables, before and after the client runs (the stylesheet's rules on a disabled fieldset's charts, src/styles.css).
-// Oracle: HTML's sequential focus navigation, which passes over an element that is not visible and over a box that
-// does not scroll, and the readiness contract above, which holds every control until the client runs: with the bundle
-// held, Tab from the overview's invoice run link, the last link before the three charts, leaves the link and lands in
-// none of them, where a stop in any chart would hold it; once the client runs, the same Tab lands on the daily chart's
-// first point, March 1, as Fuse names it in English.
-test("keeps Tab off the charts' points until the client runs, and on them once it does", async ({
-  browser,
-}) => {
+// Unit under test: the overview's chart surfaces and collapsed table viewports, which a disabled fieldset cannot
+// disable. Oracle: the readiness contract above. While the bundle is held, no chart should offer arrow-key
+// navigation, even to a screen reader, and Tab must skip all three. Once measured, the daily chart starts on March 1.
+test("offers chart navigation only once the client runs", async ({ browser }) => {
   const context = await contextFor(browser, { browserLocale: EXPECTED.en.browserLocale, scripts: "on" });
   const page = await context.newPage();
   const { release } = await gotoHeld(page, "/");
   // The invoice run's link, "Open" in English (src/components/invoice-run-summary.ts).
   const open = page.locator("#app-content").getByRole("link", { name: "Open", exact: true });
 
+  const plots = page.locator("[data-slot=chart]").getByRole("listbox");
+  await expect(plots).toHaveCount(0);
   await open.focus();
   await page.keyboard.press("Tab");
   await expect(open).not.toBeFocused();
@@ -263,9 +258,15 @@ test("keeps Tab off the charts' points until the client runs, and on them once i
   expect(outsideCharts).toBe(true);
 
   await release();
+  await expect(plots).toHaveCount(3);
+  // The root can adopt the page before the browser measures the plot and Fuse enables its first point.
+  const firstPoint = page.getByRole("option", { name: /^March 1:/u });
+  await expect(firstPoint).toHaveJSProperty("tabIndex", 0);
   await open.focus();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("option", { name: /^March 1:/u })).toBeFocused();
+  await expect(firstPoint).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("option", { name: /^March 2:/u })).toBeFocused();
   await context.close();
 });
 

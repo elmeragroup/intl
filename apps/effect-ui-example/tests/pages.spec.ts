@@ -241,10 +241,10 @@ test.describe("hydration", () => {
     await context.close();
   });
 
-  // Unit under test: the color scheme after the first paint, the head's bootstrap run again on the media query's
-  // change. Oracle: the scheme Playwright emulates, changed twice while the page stays open, before and after the
-  // client bundle runs: a page that resolves the scheme only once keeps its first.
-  test("follows the system's color scheme while the page is open", async ({ browser }) => {
+  // Unit under test: the head script follows the system until Fuse's browser layer takes over. Oracle: the scheme
+  // Playwright emulates, overridden by a preference another tab stores until that tab clears it. A system change
+  // alone would also pass with only the head script or with Fuse listening on the wrong storage key.
+  test("follows the system and another tab's color scheme while the page is open", async ({ browser }) => {
     const context = await browser.newContext({ colorScheme: "light", locale: "en-US" });
     const page = await context.newPage();
     const html = page.locator("html");
@@ -254,9 +254,16 @@ test.describe("hydration", () => {
     await page.emulateMedia({ colorScheme: "dark" });
     await expect(html).toHaveAttribute("data-theme", "dark");
     await release();
-    await adopted(page);
     await page.emulateMedia({ colorScheme: "light" });
     await expect(html).toHaveAttribute("data-theme", "light");
+
+    const other = await context.newPage();
+    await other.goto("/settings");
+    await other.evaluate(() => localStorage.setItem("effect-ui-example-color-scheme", "dark"));
+    await expect(html).toHaveAttribute("data-theme", "dark");
+    await other.evaluate(() => localStorage.removeItem("effect-ui-example-color-scheme"));
+    await expect(html).toHaveAttribute("data-theme", "light");
+
     await page.emulateMedia({ colorScheme: "dark" });
     await expect(html).toHaveAttribute("data-theme", "dark");
     await context.close();

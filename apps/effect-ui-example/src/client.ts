@@ -10,9 +10,11 @@ import * as Schema from "effect/Schema";
 import * as BrowserRouter from "effect/ui/html/BrowserRouter";
 import * as HtmlHydrate from "effect/ui/html/HtmlHydrate";
 
+import * as FuseColorScheme from "@elmeragroup/fuse-effect/color-scheme";
 import type { Catalog } from "@elmeragroup/intl/core";
 
 import { App } from "./app.ts";
+import { COLOR_SCHEME, COLOR_SCHEME_READY } from "./color-scheme.ts";
 import { formats } from "./intl/formats.ts";
 import type { Locale } from "./intl/locale.ts";
 import { parseLocale } from "./intl/locale.ts";
@@ -74,9 +76,14 @@ const Main = Layer.unwrap(
         // Once no instance still waits to adopt the server's nodes, the client runs the page: the root's `ready`
         // enables its controls, in one render.
         yield* root.adopted;
+        // Keep the head script listening if the catalog or hydration fails and the layer closes.
+        document.dispatchEvent(new Event(COLOR_SCHEME_READY));
         root.setProps({ ...hydrated, ready: true });
       })
-    ).pipe(Layer.provide(BrowserRouter.layer({ routes: AppRoutes })));
+    ).pipe(
+      Layer.provide(BrowserRouter.layer({ routes: AppRoutes })),
+      Layer.provide(FuseColorScheme.layer(COLOR_SCHEME))
+    );
   })
 ).pipe(
   // The platform's HTTP client, on the browser's fetch: the settings form provides its own save over it.
