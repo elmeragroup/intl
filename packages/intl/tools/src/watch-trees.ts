@@ -138,23 +138,29 @@ export const followCatalogPath = /* @__PURE__ */ Effect.fnUntraced(function* (
   intervalMs: number,
   events: Queue.Queue<Change>,
   admit: (change: Change) => void,
-  firstSynced: Effect.Effect<"missing" | "compare" | "sampled">
+  establish: (
+    alias: boolean,
+    refresh: Effect.Effect<void>
+  ) => Effect.Effect<"missing" | "compare" | "sampled" | "refreshed">
 ) {
   const sample = (yield* SampleCatalog)(path);
-  let previous = yield* sample;
+  const first = yield* sample;
+  let previous = first;
   // A delayed tree notification for a transition back to a plain file (or a deletion) can
   // arrive after neither path resolves through a link. Keep that revision until the next edit.
   let delivered = false;
-  const baseline = yield* firstSynced;
-  if (baseline === "missing") {
-    // A repair can beat even the initial lookup. The first sync's refusal proves the catalog was missing.
+  const baseline = yield* establish(
+    first?.alias === true,
+    Effect.gen(function* () {
+      previous = yield* sample;
+    })
+  );
+  if (baseline === "sampled") {
+    previous = first;
+  } else if (baseline === "missing") {
     previous = undefined;
   } else if (baseline === "compare") {
-    // The sync finished before this lookup. Only its byte record can tell if the sample is
-    // already a save, even when a deletion or replacement has erased all evidence of the link.
-    // stat may predate a save made while realpath was pending. Otherwise the next sample
-    // would rediscover the very revision we are about to report.
-    previous = yield* sample;
+    // A save may have beaten this lookup, even when a deletion or replacement erased the link.
     delivered = true;
     admit({ event: "change", path });
   }

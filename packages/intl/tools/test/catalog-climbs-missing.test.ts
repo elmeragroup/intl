@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, symlinkSync } from "node:fs";
 import { execPath } from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -212,28 +212,46 @@ describe("a catalogs pattern that climbs out of a directory that does not exist"
 
 describe("the watch on a catalogs pattern that climbs out of a directory that does not exist", () => {
   // The first sync must refuse the missing climb without touching the translation. Exposing that
-  // existing PO alone must recover, even when the first metadata lookup finishes after the repair.
-  it.effect.each([POLLING, { _tag: "native" } as const])(
-    "recovers on the catalog appearing before a later source edit ($_tag)",
-    (mode, { project }) =>
+  // existing PO alone must recover. Both an early sample before the directory disappears and a
+  // late sample after it returns see the same PO, whose own metadata never changes during the repair.
+  it.effect.each(
+    [POLLING, { _tag: "native" } as const].flatMap((mode) => [
+      { mode, sample: "before disappearance" },
+      { mode, sample: "after repair" },
+    ])
+  )(
+    "recovers on the catalog appearing before a later source edit ($mode._tag, sample $sample)",
+    ({ mode, sample }, { project }) =>
       Effect.gen(function* () {
         const before = yield* translated(project, "missing");
         const events = deliveredEvents();
         const gate = yield* Deferred.make<void>();
+        const directory = project.path("messages/missing");
+        if (sample === "before disappearance") {
+          mkdirSync(directory);
+        }
         const { reports, results } = yield* startWatch(project, {
           mode,
           events: events.layer,
-          beforeSample: Deferred.await(gate),
+          ...(sample === "after repair"
+            ? { beforeSample: Deferred.await(gate) }
+            : {
+                afterSample: Effect.gen(function* () {
+                  if (yield* Deferred.succeed(gate, undefined)) {
+                    rmdirSync(directory);
+                  }
+                }),
+              }),
         });
 
         expect({
           reports: [...reports],
           problems: results[0]?._tag === "Failed" ? results[0].problems.map(({ code }) => code) : [],
           nb: project.read("messages/nb.po"),
-          missing: existsSync(project.path("messages/missing")),
+          missing: existsSync(directory),
         }).toEqual({ reports: ["Failed"], problems: ["CatalogClimbsMissing"], nb: before, missing: false });
 
-        mkdirSync(project.path("messages/missing"));
+        mkdirSync(directory);
         yield* Deferred.succeed(gate, undefined);
         yield* TestClock.adjust("1 second");
         expect(reports).toEqual(["Failed", "Written"]);
