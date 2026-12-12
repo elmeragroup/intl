@@ -13,6 +13,7 @@ import { mkdirSync, statSync, realpathSync } from "node:fs";
 import type { ProjectIoFailed } from "../src/catalog-files";
 import { CatalogFiles, ioFailureReason } from "../src/catalog-files";
 import type { CatalogSyncResult } from "../src/catalog-sync";
+import { catalogPath } from "../src/project-catalogs";
 import type { ProjectConfig } from "../src/project-config";
 import { loadConfig } from "../src/project-config";
 import { readConfigSnapshot } from "../src/project-config-read";
@@ -169,7 +170,12 @@ export function afterCatalogWrite(
       live.write(write).pipe(
         Effect.tap((outcome) =>
           Effect.sync(() => {
-            if (!done && outcome._tag === "Written" && write.path === path && matches(write.text)) {
+            if (
+              !done &&
+              outcome._tag === "Written" &&
+              catalogPath(write.config, write.locale) === path &&
+              matches(write.text)
+            ) {
               done = true;
               after(write.text);
             }
