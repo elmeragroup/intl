@@ -69,7 +69,9 @@ const isBuildConfig = (path: string): boolean => BUILD_CONFIGS.some((config) => 
 // A copy of the inputs in a new directory, which the round builds and serves from. Its name is new on every round, so
 // the server's modules load afresh from it rather than from Node's module cache, which holds a module by its URL.
 // Earlier rounds' snapshots are removed first, since a process that node --watch stops leaves its last one behind. A
-// file copied while it was half-written is harmless: the write that completes it starts the next round.
+// file copied while it was half-written is harmless: the write that completes it starts the next round. The app's
+// node_modules is linked beside the copy, not copied, so a path the stylesheet names from src (its `@source` on the
+// installed fuse-effect, src/styles.css) resolves in the snapshot as in the app.
 const snapshot = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   yield* fs.remove(SNAPSHOTS, { recursive: true, force: true });
@@ -82,6 +84,7 @@ const snapshot = Effect.gen(function* () {
       discard: true,
     }
   );
+  yield* fs.symlink(join(APP_DIR, "node_modules"), join(dir, "node_modules"));
 
   return dir;
 });
@@ -89,8 +92,8 @@ const snapshot = Effect.gen(function* () {
 // `vite build --mode development` of the snapshot into dist-dev: its vite.config.ts compiles the catalogs as they are
 // (no check), as the server does. `emptyOutDir: false` keeps the earlier builds' chunks: a page that loaded the previous
 // `client.js` still finds its catalog chunks, which a rebuild would otherwise delete before the page asks for them. The
-// chunks' names hold their content's hash, so the builds never clash, and only `client.js` is overwritten. dist-dev
-// is dev's alone, and `clean` removes it.
+// chunks' names hold their content's hash, so the builds never clash; only the entry and the stylesheet, `client.js`
+// and `client.css`, whose names are fixed, are overwritten. dist-dev is dev's alone, and `clean` removes it.
 const buildClient = (root: string) =>
   Effect.tryPromise({
     try: () =>

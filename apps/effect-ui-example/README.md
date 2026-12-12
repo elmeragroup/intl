@@ -1,20 +1,26 @@
 # Effect UI example
 
-`@elmeragroup/intl/ui` on [`effect/ui`](https://effect.website), Effect's UI framework: a page the
-server renders on Node in the request's language, which the browser then hydrates and keeps
-translated, in English (the source language), Norwegian Bokmål, Swedish and Finnish. It is the
-recommended setup from the package's [Effect UI](../../packages/intl/README.md#effect-ui) section,
-as the [Next.js](../next-example) and [TanStack Start](../start-example) examples are for their
-hosts.
+`@elmeragroup/intl/ui` on [`effect/ui`](https://effect.website), Effect's UI framework, in English
+(the source language), Norwegian Bokmål, Swedish and Finnish. The app is the same power retailer's
+back office as the [Next.js](../next-example) and [TanStack Start](../start-example) examples,
+built on Elmera's [Fuse](https://github.com/elmeragroup/fuse) design system through its `effect/ui`
+components, `@elmeragroup/fuse-effect`, with no React: Fuse's app-shell block (sidebar, header,
+command menu, user menu, overview, invoices, metering points and settings) with every string
+translated. Node renders each page in the request's language; the browser hydrates it and keeps it
+translated. It is the recommended setup from the package's
+[Effect UI](../../packages/intl/README.md#effect-ui) section. `/ui` is experimental while
+`effect/ui` is unstable, and so is this example.
 
-**Deliberately barebones.** The page is plain HTML with a few lines of CSS: no Fuse, no design
-system, no component kit. Elmera's Fuse design system native to Effect is still in motion, so this
-example shows only the intl setup, and holds nothing a move onto that design system would have to
-undo. `/ui` is experimental while `effect/ui` is unstable, and so is this example.
+The block's source is Fuse's docs app at commit
+[`af6cd60aa2a4a9d677f93a92bc18526bbac9ae1a`](https://github.com/elmeragroup/fuse/tree/af6cd60aa2a4a9d677f93a92bc18526bbac9ae1a/apps/docs/src/app/%28docs%29/blocks/app-shell/demos)
+(`apps/docs/src/app/(docs)/blocks/app-shell/demos`). Fuse is MIT-licensed, © Elmera
+Group; each ported file names the block file it came from. Where Start's port of the block differs
+from the block, this one follows Start.
 
 Node runs the server as written (`node src/main.ts`, types stripped), so every relative import
 names its `.ts` file and the source holds only syntax Node can erase (`erasableSyntaxOnly`). Vite
-bundles the client, and its plugin compiles the catalogs the client imports.
+bundles the client and the stylesheet, and its plugins compile the catalogs the client imports and
+Tailwind over Fuse's CSS.
 
 From the repository root, through turbo, which builds the package the app links first (a fresh
 checkout has no `dist`):
@@ -26,55 +32,123 @@ pnpm --filter @elmeragroup/effect-ui-example exec playwright install chromium   
 pnpm turbo run e2e --filter=@elmeragroup/effect-ui-example      # build the client (which checks), then the Playwright specs
 ```
 
-The page greets a customer by name, shows an invoice's amount and due date in the app's named
-styles, counts reminders with a button (a plural that re-renders in the browser), and switches the
-language with a button per language.
-
 ## Where each feature lives
 
-| Feature                                                                                                                      | File                                                                                                 |
-| ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| CLI config: sources, catalogs, locales, formats                                                                              | [elmera-intl.json](elmera-intl.json)                                                                 |
-| CLI scripts: `intl:extract`, `intl:check`, `extract --watch` beside `dev`                                                    | [package.json](package.json)                                                                         |
-| Catalogs: the POs translators edit                                                                                           | [src/intl/nb.po](src/intl/nb.po), [src/intl/sv.po](src/intl/sv.po), [src/intl/fi.po](src/intl/fi.po) |
-| Named formats, one module both sides import: a long date, kroner                                                             | [src/intl/formats.ts](src/intl/formats.ts)                                                           |
-| Locale and zone policy: the cookies, then Accept-Language through `negotiateLocale` (`/core`), then English and Oslo         | [src/intl/locale.ts](src/intl/locale.ts), [test/locale.test.ts](test/locale.test.ts)                 |
-| The server's `ServerAdapter`, over catalogs `loadCatalog` (`/compile`) compiles once at start                                | [src/intl/adapter.ts](src/intl/adapter.ts)                                                           |
-| The app root: the config in its props (`IntlConfigSchema`), `IntlProvider` around its view, the title and `lang` in its head | [src/app.ts](src/app.ts) (`App`)                                                                     |
-| Readers: `intlOf(h.reads.intl).t(…)` where they render; a placeholder and two named styles                                   | [src/app.ts](src/app.ts) (`Invoice`)                                                                 |
-| A Model that holds a count, never text, and a view that translates it in the language's plural forms                         | [src/app.ts](src/app.ts) (`Reminders`)                                                               |
-| The locale switch: an effect/ui Command over `createLocaleSwitcher` (`/core`) that sets the cookie and reloads               | [src/locale-switch.ts](src/locale-switch.ts), [src/app.ts](src/app.ts) (`LocaleSwitcher`)            |
-| The page route: `resolveIntlConfig` (`/core`), `HtmlServer.renderToHtml` with `includeProps`, `HtmlServer.document`          | [src/server.ts](src/server.ts)                                                                       |
-| The client: `decodeProps`, the locale's `*.po` import, the same `formats`, `hydrateEffect`                                   | [src/client.ts](src/client.ts), [vite.config.ts](vite.config.ts)                                     |
-| The entry points: the server on `PORT` (`NodeRuntime.runMain`); in dev, the client build before it                           | [src/main.ts](src/main.ts), [src/dev.ts](src/dev.ts)                                                 |
-| Vitest: the catalog check as a global setup; each compiled catalog's plural forms                                            | [vitest.config.ts](vitest.config.ts), [test/catalog.test.ts](test/catalog.test.ts)                   |
-| Playwright: the server's page in four languages before any JavaScript, hydration, the counter, the switch; the expected text | [tests/intl.spec.ts](tests/intl.spec.ts), [tests/expected-text.ts](tests/expected-text.ts)           |
+| Feature                                                                                                                                                                                                                                                                                                         | File                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI config: sources, catalogs, locales, formats                                                                                                                                                                                                                                                                 | [elmera-intl.json](elmera-intl.json)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| CLI scripts: `intl:extract`, `intl:check`, `extract --watch` beside `dev`                                                                                                                                                                                                                                       | [package.json](package.json)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Catalogs: the POs translators edit, Start's translations for every message the two apps share                                                                                                                                                                                                                   | [src/intl/nb.po](src/intl/nb.po), [src/intl/sv.po](src/intl/sv.po), [src/intl/fi.po](src/intl/fi.po)                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Named formats, one module both sides import: the market's days and months in Oslo, a time of day, kroner, a signed change                                                                                                                                                                                       | [src/intl/formats.ts](src/intl/formats.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Locale and zone policy: the cookies, then Accept-Language through `negotiateLocale` (`/core`), then English and Oslo                                                                                                                                                                                            | [src/intl/locale.ts](src/intl/locale.ts), [test/locale.test.ts](test/locale.test.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Fuse's own strings: its `LocaleProvider` driven by the request's locale (`en` → `en-US`) and zone                                                                                                                                                                                                               | [src/app.ts](src/app.ts), [src/intl/locale.ts](src/intl/locale.ts) (`fuseLocale`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| The server's `ServerAdapter`, over catalogs `loadCatalog` (`/compile`) compiles once at start                                                                                                                                                                                                                   | [src/intl/adapter.ts](src/intl/adapter.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| The app root: the config in its props (`IntlConfigSchema`), `IntlProvider` around its view, each page's title and `lang` in its head, the readiness its props carry                                                                                                                                             | [src/app.ts](src/app.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Routes: effect/ui's `Route` union, a catch-all that answers 404                                                                                                                                                                                                                                                 | [src/routes.ts](src/routes.ts), [src/pages/not-found.ts](src/pages/not-found.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| The shell: Fuse's Sidebar (remembered in a cookie; a Sheet on a narrow screen), the header's breadcrumb, the menus it opens and closes on every navigation                                                                                                                                                      | [src/components/app-shell.ts](src/components/app-shell.ts), [src/components/app-config.ts](src/components/app-config.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| The command menu: Fuse's Command in its dialog, its button and Ctrl/⌘K (the platform from the request's User-Agent), the pages in the visitor's language                                                                                                                                                        | [src/components/command-menu.ts](src/components/command-menu.ts), [src/data/platform.ts](src/data/platform.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| The user menu: Fuse's DropdownMenu, its trigger named for the user, a Settings link                                                                                                                                                                                                                             | [src/components/user-menu.ts](src/components/user-menu.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Messages declared with `msg()` at module scope, rendered later with `t.from`                                                                                                                                                                                                                                    | [src/intl/messages.ts](src/intl/messages.ts), [src/components/app-config.ts](src/components/app-config.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Overview: the layout, the welcome, KPI cards, three charts on the market's calendar, the run's states, the activity, relative times from the data's own moment, the price areas as a list                                                                                                                       | [src/pages/overview.ts](src/pages/overview.ts), [src/components/welcome.ts](src/components/welcome.ts), [src/components/key-figures.ts](src/components/key-figures.ts), [src/components/kpi-card.ts](src/components/kpi-card.ts), [src/components/daily-consumption-chart.ts](src/components/daily-consumption-chart.ts), [src/components/market-charts.ts](src/components/market-charts.ts), [src/components/invoice-run-summary.ts](src/components/invoice-run-summary.ts), [src/components/activity-timeline.ts](src/components/activity-timeline.ts) |
+| Invoices: the fixtures and the run's facts in one billing module, every count, total and due date derived from its rows; Fuse's DataTable with a state filter and one invoice's Sheet, rendered in the browser only, in the table's own component; one state badge for the summary, the table and the Sheet     | [src/pages/invoices.ts](src/pages/invoices.ts), [src/components/invoices-table.ts](src/components/invoices-table.ts), [src/components/invoice-detail.ts](src/components/invoice-detail.ts), [src/components/invoice-state-badge.ts](src/components/invoice-state-badge.ts), [src/data/billing.ts](src/data/billing.ts) (`INVOICE_RUN`)                                                                                                                                                                                                                   |
+| Metering points: Fuse's DataTable with a search and a filter bar, each new row set sent to the first page by Fuse's `FiltersApplied`, their definitions built in the visitor's language for the update and the view alike, one derivation for the rows, the facets and the count, an ICU plural that re-renders | [src/pages/metering-points.ts](src/pages/metering-points.ts), [src/components/metering-points-table.ts](src/components/metering-points-table.ts)                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Settings: Fuse's fields, the latest submission as one state (idle, a draft to fix, saving, answered, failed), so a field's message shows only after a Save it turned back and the last save's answer clears; the save's command, which reads the API's status and body together                                 | [src/pages/settings.ts](src/pages/settings.ts), [src/components/settings-form.ts](src/components/settings-form.ts), [src/components/save-settings.ts](src/components/save-settings.ts), [src/data/settings.ts](src/data/settings.ts), [test/settings.test.ts](test/settings.test.ts), [test/save-settings.test.ts](test/save-settings.test.ts)                                                                                                                                                                                                           |
+| The settings API: the body read as bytes, capped at 16 KiB, decoded as strict UTF-8 and then with Effect Schema as unknown input, a 400 for one that is no draft, a 413 past the cap, `createIntl` for the answer; the status and answer pairs it replies with, as one schema                                   | [src/settings-api.ts](src/settings-api.ts), [src/settings-protocol.ts](src/settings-protocol.ts), [src/server.ts](src/server.ts), [test/settings-api.test.ts](test/settings-api.test.ts)                                                                                                                                                                                                                                                                                                                                                                 |
+| The locale switch on Settings: an effect/ui Command over `createLocaleSwitcher` (`/core`) that sets the cookie and reloads                                                                                                                                                                                      | [src/locale-switch.ts](src/locale-switch.ts), [src/pages/settings.ts](src/pages/settings.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| The server: `resolveIntlConfig` (`/core`), `HtmlServer.renderToHtml` under the static Router with `includeProps`, the theme                                                                                                                                                                                     | [src/server.ts](src/server.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| The client: `decodeProps`, the locale's `*.po` import, the same `formats`, `hydrateEffect`, with the browser Router installed only once the catalog has loaded, then the root's `ready` once it adopts the page                                                                                                 | [src/client.ts](src/client.ts), [vite.config.ts](vite.config.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Fuse's CSS: Tailwind v4 through its Vite plugin, `@source` on fuse-effect's package                                                                                                                                                                                                                             | [src/styles.css](src/styles.css), [vite.config.ts](vite.config.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| The entry points: the server on `PORT` (`NodeRuntime.runMain`); in dev, the client build before it                                                                                                                                                                                                              | [src/main.ts](src/main.ts), [src/dev.ts](src/dev.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Vitest: the catalog check as a global setup; each compiled catalog's plural forms; the settings' parse, the API's answers and the save's reading of them                                                                                                                                                        | [vitest.config.ts](vitest.config.ts), [test/](test)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Playwright: every page in four languages before any JavaScript, hydration, the shell, the tables, settings and the switch                                                                                                                                                                                       | [tests/](tests), with the expected text in [tests/expected-text.ts](tests/expected-text.ts)                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ## Notes
 
 - **Only the request's choice crosses the wire.** The root's props are encoded with
-  `IntlConfigSchema`, so the SSR state carries `{ locale, timeZone }` and nothing else. The client
-  attaches its own compiled catalog and the same `formats` module (`{ ...intl, catalog, formats }`).
-  A client that forgets `formats` renders `{total, number, price}` as a plain number and the
-  overridden `short` date as the built-in one, unlike the server; the hydration spec catches it.
-- **Models hold data, views translate.** The reminder count is a number in the Model, and the
-  switcher's Model is empty: the text is translated where it renders, so a replayed message log never
-  carries a translation.
-- **Buttons wait for the client.** The server renders the reminder and language buttons
-  `disabled`, since a click before the client bundle runs would do nothing, and each component
-  enables its buttons once hydration adopts them (an `onMount` that runs only in the browser).
-- **The bundle is revalidated on every load.** `client.js` keeps its name across builds, so the
-  server sends the bundle with `Cache-Control: max-age=0`: the browser asks again each time (a
-  `304` while it is unchanged) and never runs an old build against new catalogs.
-- **The switch reloads.** A click stores the locale in a cookie named for the app (browsers share
-  cookies across ports on one host) and reloads, so the server renders the new language and the
-  client loads its catalog. `createLocaleSwitcher` lets the latest click win. The page sends
-  `Cache-Control: private, no-store`, since its text depends on the cookies and Accept-Language.
-- **Dates are Oslo's, wherever the server and browser run**, unless the zone cookie names another
-  IANA zone (`UTC` included; a numeric offset such as `+01:00` is refused, since the browser formats
-  with the zone again when it hydrates). The invoice is due at 11:30 on 20 March in Oslo; the specs
-  run the server in Kiritimati, where it is already 21 March, and the browser in Pago Pago, where it
-  is still 19 March.
+  `IntlConfigSchema`, so the SSR state carries `{ locale, timeZone }`, the route, the sidebar's
+  state, the visitor's platform (for the shortcut hint) and `ready: false`, and nothing else. The client attaches its own compiled catalog and the same `formats`
+  module (`{ ...intl, catalog, formats }`). A client that forgets `formats` renders
+  `{total, number, price}` as a plain number and the overridden `short` date as the built-in one,
+  unlike the server; the hydration specs catch it.
+- **Models hold data, views translate.** Every Model holds numbers, tags and drafts: the opened
+  invoice's number, the table's state, the settings as typed. The text is translated where it
+  renders, so a replayed message log never carries a translation, and the data modules
+  (`src/data`) hold no English: their labels are `msg()` descriptors in `src/intl/messages.ts`.
+  One text is the exception: the settings form keeps the server's answer to a save, which the
+  server translated in the request's language (the API's point). It is the reply as received, not
+  a translation the client made, and Back drops it with the save's state (`restore`). The save
+  takes a reply only as the API gives one, its status and body together (`SettingsReplySchema`):
+  `Saved` with 200, `Invalid` with 400 or 413. Any other pair, such as a proxy's 500 or a `Saved`
+  body on a 400, is a save that did not go through, shown translated.
+- **Fuse's strings are Fuse's.** The sidebar toggle, the table pagination and the chart tables read
+  Fuse's own dictionaries through its `LocaleProvider`, which the root feeds the request's locale
+  (`fuseLocale`) and zone. It wraps the shell in `src/app.ts`, not inside the shell: a provider
+  inside a component does not reach that component's slot content, the page.
+- **Controls wait for the client.** A click or keystroke before the client bundle runs would be
+  lost, so the root wraps the app in one `<fieldset disabled>` (laid out as if absent, `contents`)
+  while its `ready` prop is false: HTML disables every button, input and select inside it, Fuse's
+  own included, and leaves links usable. The server renders `ready: false`; the client hydrates
+  with the same, waits for the root to adopt the server's page (`root.adopted`), then sets it true.
+  The specs wait for the header's command button to turn enabled, as a visitor would. On a narrow
+  screen the sidebar is a Sheet only the client opens, so while the fieldset is disabled (before
+  the client runs, and for good with JavaScript off) the shell shows the sidebar's pages as plain
+  links above the content, from the same page list. Once the client is ready CSS hides them,
+  unless one holds focus: then they lie over the content under the header until focus leaves.
+- **Pages navigate in the browser.** effect/ui's browser Router takes over the links once the page
+  hydrates, and only then: the client installs it inside the layer that hydrates, after the
+  catalog's chunk has loaded, so a link clicked while that chunk is on its way is an ordinary
+  document navigation. Then a click pushes a history entry, the root's `head` sets the new page's
+  title, and the new page's heading takes focus. On every navigation, Back and Forward included, the shell closes the
+  phone's sidebar Sheet, the command menu and the user menu, and mounts the page's content again
+  at its top (keyed by the route). The document never scrolls: the content does, in its own
+  container at every width, so a page opens at its top with its heading in view, on a phone too.
+  What history brings back is what the visitor chose (a table's filter, search, sorting and page,
+  a form's fields), never an overlay over it: each component's `restore` closes its Sheet, its
+  filter editor with any draft it held, and its menus. A path no page owns is the localized 404
+  page, never a redirect. The skip link is a plain `#app-content` link the browser follows before
+  the client runs; once it runs, the shell handles its click (its default prevented, so neither the
+  Router nor the browser adds a history entry) and focuses the content by command, so the next Tab
+  lands inside the page and Back still returns to the page before, as the visitor left it.
+- **The settings API answers in the request's language.** `POST /api/settings` resolves the
+  request's config with `resolveIntlConfig`, the same as the page, and translates its answer with
+  `createIntl` over it: a plain function the route calls, testable without a server. `CurrentIntl`
+  (`/effect`) would serve an Effect program that translates in several places; this answer is one
+  message. The body is read as bytes and decoded as UTF-8 in fatal mode, so a malformed sequence is
+  refused, never replaced. A body that is not UTF-8, no JSON, no object or no draft is a 400 with a translated refusal, never
+  a crash, and one past 16 KiB, by its stated length or counted as it streams, is a 413 with
+  one. The schemas name the choices (contracts, payment terms) as literals, so the client decodes a
+  saved reply into parsed settings and a value outside them never reaches the Model.
+- **The language switcher lives on Settings,** as in Start; the header has none. A click stores the
+  locale in a cookie named for the app (browsers share cookies across ports on one host) and
+  reloads, so the server renders the new language and the client loads its catalog.
+  `createLocaleSwitcher` lets the latest click win.
+- **Responses never cache across visitors.** Pages and the API send `Cache-Control: private,
+  no-store`, since their text depends on the cookies and Accept-Language. `client.js` and
+  `client.css` keep their names across builds, so the server sends them with `max-age=0`: the
+  browser asks again each time (a `304` while unchanged) and never runs an old build against new
+  catalogs.
+- **Styled before JavaScript.** The server's head carries the stylesheet, Fuse's theme attributes
+  on `<html>`, and Fuse's color-scheme bootstrap, an inline script that sets `data-theme` before the
+  first paint, so a dark-mode visitor sees no light flash. The script follows system changes
+  until the client adopts the page. Fuse's `color-scheme` layer then takes over. Both read the
+  same storage key from [src/color-scheme.ts](src/color-scheme.ts).
+- **The market's calendar is Oslo's; an instant is the visitor's.** A day, a month and the billing
+  period are buckets of the Nordic market, so they are cut and named in Oslo whatever zone the
+  visitor is in: the named formats `marketDay`, `marketDayMonth` and `marketMonth` carry their own
+  `timeZone`, which wins over the config's, and the charts take Fuse's `timeZone` and `interval`
+  with `Date` values. An instant (the spot price's quarter-hours, a time of day) formats in the
+  request's zone: Oslo, unless the zone cookie names another IANA zone (`UTC` included; a numeric
+  offset such as `+01:00` is refused, since the browser formats with the zone again when it
+  hydrates). The specs run the server in Kiritimati and the browser in Pago Pago, and set the
+  cookie to Pago Pago and Troll, so a date in any of those zones shows.
+- **The shortcut hint follows the request's User-Agent.** The server reads the platform from it
+  (`⌘` on Apple's, `Ctrl` elsewhere) and passes it in the root's props, so the hint hydrates to the
+  server's text on every platform.
+- **Charts draw in the browser.** Fuse for Effect measures a chart's plot in the browser before it
+  draws a mark (its chart core starts with no plot sizes, and a bar part renders nothing until
+  measured), so with JavaScript off a chart shows its title, its description with the lowest and
+  highest values, and a loading skeleton where the marks go. Its table of every row is in the
+  page, but behind a toggle that needs the script.
 - **Dev compiles the catalogs as they are; the build checks them.** `pnpm dev` runs `src/dev.ts`,
   which `node --watch-path=src` restarts on any change under `src`, a PO included, and which
   rebuilds itself on a change to `vite.config.ts` or `elmera-intl.json` (its header says why). Each
@@ -82,15 +156,16 @@ language with a button per language.
   with `intlCatalogs()` (development mode) into `dist-dev` and only then starts the snapshot's server
   over it, so the page is never served before its bundle, both sides read the same POs and
   `formats.ts` however you save meanwhile, and both render the same text while a new message waits
-  for its translation (it renders its English source), as the other hosts' dev servers do. A failed
-  build waits for the next save. `dist-dev` keeps dev away from the production build in `dist`, and
-  keeps earlier builds' hashed chunks for a page that loaded before a rebuild. `pnpm build` uses `intl()`,
-  which fails on a missing translation or a catalog out of sync with the source.
+  for its translation (it renders its English source). The stylesheet's `@source` names the
+  installed package from the snapshot too. A failed build waits for the next save. `pnpm build` uses
+  `intl()`, which fails on a missing translation or a catalog out of sync with the source.
 - **Two compilers, one result.** The server compiles the POs with `loadCatalog` at start (no
   bundler runs it), and the client's bundle compiles them through the Vite plugin; the hydration
-  spec proves both render the same text. English is the source catalog, `nb.po`'s msgids.
-- **Not shown:** a design system, routing (`effect/ui`'s `Router`), queries, and in-place locale
-  switching without a reload.
+  specs prove both render the same text. English is the source catalog, `nb.po`'s msgids.
+- **Not ported from Start:** the overview's Send-reminder toast, the metering points' selection,
+  bulk reminder and CSV export, the user menu's appearance choice and sign-out, the command menu's
+  actions, the settings' test alert and the API greeting, copy-link, and in-place locale switching
+  without a reload.
 - **Type-check** reads the package's built declarations (`tsrs --noEmit --customConditions null`)
   under Node's own resolution (`--module NodeNext --moduleResolution NodeNext`), as an app installing
   it from npm and running its server unbundled does; the client's `*.po` imports type through

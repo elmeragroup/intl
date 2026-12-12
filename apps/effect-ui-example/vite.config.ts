@@ -1,9 +1,12 @@
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 import { intl, intlCatalogs } from "@elmeragroup/intl/vite";
 
-// The client bundle only: Node runs the server from source (src/main.ts). The entry at a fixed name, so the server's
-// document names it without a manifest; the catalogs' chunks go under assets/.
+// The client bundle only: Node runs the server from source (src/main.ts). Two entries at fixed names, the script
+// (client.js) and the stylesheet (client.css, from src/styles.css), so the server's document names them without a
+// manifest and links the stylesheet in its head, styled before the script runs; the catalogs' chunks go under assets/.
+// `tailwindcss()` builds the stylesheet with Fuse's CSS, in both modes.
 //
 // Two modes, as the package's own dev server and build have:
 // - `vite build` (production, `pnpm build`): `intl()`, which runs `elmera-intl check` first and fails on a message
@@ -16,12 +19,19 @@ import { intl, intlCatalogs } from "@elmeragroup/intl/vite";
 //   inputs.
 //   `elmera-intl extract --watch` keeps the POs in step with the source.
 export default defineConfig(({ mode }) => ({
-  plugins: mode === "development" ? [intlCatalogs()] : [...intl()],
+  plugins: mode === "development" ? [intlCatalogs(), tailwindcss()] : [...intl(), tailwindcss()],
   build: {
     outDir: "dist",
     rolldownOptions: {
-      input: "src/client.ts",
-      output: { entryFileNames: "client.js", chunkFileNames: "assets/[name]-[hash].js" },
+      input: { client: "src/client.ts", styles: "src/styles.css" },
+      output: {
+        entryFileNames: "client.js",
+        chunkFileNames: "assets/[name]-[hash].js",
+        // The one stylesheet, the entry's; a font or image the CSS referenced would be named apart, and the server's
+        // allowlist would refuse it.
+        assetFileNames: (asset) =>
+          asset.names.some((name) => name.endsWith(".css")) ? "client.css" : "assets/[name]-[hash][extname]",
+      },
     },
   },
 }));

@@ -1,44 +1,84 @@
-// The composition root: the catalogs compiled, the routes over them, the port opened. The page route resolves the
-// request's config through the app's `ServerAdapter` and renders the app with it in the root's props (`includeProps`),
-// the package's recommended setup; srvx's static middleware serves the client bundle `vite build` wrote. Served
-// on srvx's Node listener through `HttpRouter.toWebHandler` (effect's own Node server lives in `@effect/platform-node`,
-// which the workspace does not install), its lifetime tied to the layer's scope.
+// The composition root: the catalogs compiled, the routes over them, the port opened. A page request resolves its URL
+// with the app's routes (a path no page owns is the catch-all's 404), resolves the request's config through the app's
+// `ServerAdapter`, and renders the app under effect/ui's static Router at that URL, the config and route in the root's
+// props (`includeProps`), the package's recommended setup, beside the sidebar's state and the platform the
+// User-Agent names (the shortcut hint's). `POST /api/settings` answers the settings form in the request's language
+// (src/settings-api.ts), its body read up to `SETTINGS_BODY_LIMIT`. srvx's static middleware serves the client bundle
+// and the stylesheet `vite build` wrote. Served on srvx's Node listener through `HttpRouter.toWebHandler` (effect's own
+// Node server lives in `@effect/platform-node`, which the workspace does not install), its lifetime tied to the layer's
+// scope.
+// `HtmlServerHttp.layerHttp` would serve the pages too, but its props are `Router.props(routes)`, the route alone, and
+// it captures the component's services when its layer is built, shared by every request; this root's props are the
+// request's own (its config, the sidebar's state, the platform), so the page route renders each request itself.
+import * as ByteSize from "effect/ByteSize";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HtmlServer from "effect/ui/html/HtmlServer";
+import * as Router from "effect/ui/Router";
 import { fileURLToPath } from "node:url";
 import type { ServerMiddleware } from "srvx";
 import { serve } from "srvx/node";
 import { staticMiddleware } from "srvx/static";
 
+import { colorSchemeScriptSource, documentAttributes } from "@elmeragroup/fuse-effect/theme";
 import type { ServerAdapter } from "@elmeragroup/intl/core";
 import { resolveIntlConfig } from "@elmeragroup/intl/core";
 
 import { App } from "./app.ts";
+import { COLOR_SCHEME, COLOR_SCHEME_READY } from "./color-scheme.ts";
+import { platformOf } from "./data/platform.ts";
 import type { CatalogNotCompiled } from "./intl/adapter.ts";
 import { makeAdapter } from "./intl/adapter.ts";
+import { SIDEBAR_COOKIE } from "./intl/locale.ts";
+import { AppRoutes } from "./routes.ts";
+import { SETTINGS_BODY_LIMIT, answerSettings, answerTooLarge } from "./settings-api.ts";
 
-// What `vite build` wrote: the entry at a fixed name, its chunks (the catalogs) under assets/. Only these are served:
-// the allowlist keeps anything else a build might leave in its directory private.
-const ASSET = /^\/(?:client|assets\/[\w-]+)\.js$/u;
+// What `vite build` wrote: the entry and the stylesheet at fixed names, the entry's chunks (the catalogs, the pages'
+// shared code) under assets/. Only these are served: the allowlist keeps anything else a build might leave in its
+// directory private.
+const ASSET = /^\/(?:client\.(?:js|css)|assets\/[\w-]+\.js)$/u;
+
+// Fuse's theme on <html> for the first paint, as Start's root writes it: Elmera's neutral identity, the fkas brand,
+// the private segment, the dense density.
+const THEME_ATTRIBUTES = Object.entries(
+  documentAttributes({ theme: { identity: "neutral", brand: "fkas", segment: "private" }, density: "dense" })
+)
+  .map(([name, value]) => `${name}="${value}"`)
+  .join(" ");
+
+// Follow system changes until the client adopts the page. Fuse's browser layer then owns
+// subsequent changes, including updates to the preference in another tab.
+const COLOR_SCHEME_SCRIPT = [
+  "(function(){",
+  `function apply(){${colorSchemeScriptSource(COLOR_SCHEME)}}`,
+  "apply();",
+  'try{const media=matchMedia("(prefers-color-scheme: dark)");',
+  'media.addEventListener("change",apply);',
+  `document.addEventListener("${COLOR_SCHEME_READY}",()=>media.removeEventListener("change",apply),{once:true})`,
+  "}catch(e){}",
+  "})()",
+].join("");
 
 // The page's static markup, which `HtmlServer.document` fills: the root's `lang` and the head's title from the app's
-// `head`, its markup at the marker, and the SSR state before </body>. No attribute the head sets is written here. The
-// stylesheet is the browser's own and a few lines: the page shows the setup, not a design (README).
+// `head`, its markup at the marker, and the SSR state before </body>. The stylesheet is linked in the head, so the
+// page is styled before any script runs and without one.
 const TEMPLATE = [
   "<!doctype html>",
-  "<html>",
+  `<html ${THEME_ATTRIBUTES}>`,
   "<head>",
   '<meta charset="utf-8">',
   '<meta name="viewport" content="width=device-width, initial-scale=1">',
-  "<style>body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 40rem; padding: 0 1rem; }</style>",
+  `<script>${COLOR_SCHEME_SCRIPT}</script>`,
+  '<link rel="stylesheet" href="/client.css">',
   "</head>",
-  "<body>",
+  '<body class="m-0 min-w-80 bg-background font-sans text-foreground antialiased">',
   '<div id="app"><!--app-html--></div>',
   '<script type="module" src="/client.js"></script>',
   "</body>",
@@ -46,8 +86,12 @@ const TEMPLATE = [
 ].join("\n");
 
 // The page's text depends on the request's cookies and Accept-Language, so no shared cache stores it, and the browser
-// asks again after a switch.
+// asks again after a switch. The settings API's answer is translated too, and says what one visitor saved.
 const LOCALIZED_CACHE_CONTROL = "private, no-store";
+
+// The platform's HTTP client, which the settings form's save requires: a server render runs no Command, but the root's
+// services are the same on both sides, and the form provides its own save over this.
+const PLATFORM = FetchHttpClient.layer;
 
 /** The server could not listen: the port is taken, or the host cannot be bound. */
 export class ServerListenFailed extends Schema.TaggedError<ServerListenFailed>()("ServerListenFailed", {
@@ -61,17 +105,87 @@ export class ServerListenFailed extends Schema.TaggedError<ServerListenFailed>()
   }
 }
 
-const page = (adapter: ServerAdapter) =>
+// Every GET no asset answered: a page, a 404, or a redirect to a page's normal form (a trailing slash).
+const pages = (adapter: ServerAdapter) =>
   HttpRouter.add(
     "GET",
-    "/",
+    "/*",
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
+      // The request's path and query as it came, origin-relative: the path the browser's Router reads from `location`
+      // (its pathname and search), so both resolve the same route. It is never parsed again as a URL, where a path
+      // such as `//evil.example/x` would read as another host.
+      const path = request.url;
+      // The union has a catch-all, so every path resolves: to a page, or to the catch-all's 404.
+      const resolved = Option.getOrThrowWith(
+        AppRoutes.resolve(path),
+        () => new Error(`no route for ${path}`)
+      );
+
+      // Only a page is put in its normal form. A path no page owns is the 404 where it was asked, never a redirect to
+      // a path the catch-all printed. Only the path has a normal form: the query goes along as the request gave it.
+      if (resolved.redirected && !resolved.notFound) {
+        const query = path.indexOf("?");
+        return HttpServerResponse.redirect(
+          `${AppRoutes.print(resolved.route)}${query === -1 ? "" : path.slice(query)}`,
+          { status: 301 }
+        );
+      }
+
       const webRequest = yield* HttpServerRequest.toWeb(request);
       const intl = yield* Effect.promise(() => resolveIntlConfig(adapter, webRequest));
-      const rendered = yield* HtmlServer.renderToHtml(App, { intl }, { includeProps: true });
+      // Open unless the visitor closed it: the shell writes `false` when they do.
+      const sidebarOpen = request.cookies[SIDEBAR_COOKIE] !== "false";
+      // The shortcut hint's platform, which the client hydrates with as the server rendered it.
+      const platform = platformOf(request.headers["user-agent"]);
+      const rendered = yield* HtmlServer.renderToHtml(
+        App,
+        { route: resolved.route, intl, sidebarOpen, platform, ready: false },
+        { includeProps: true }
+      ).pipe(Effect.provide([Router.static({ routes: AppRoutes, url: path }), PLATFORM]));
 
       return HttpServerResponse.html(HtmlServer.document(TEMPLATE, rendered)).pipe(
+        HttpServerResponse.setStatus(resolved.notFound ? 404 : 200),
+        HttpServerResponse.setHeader("cache-control", LOCALIZED_CACHE_CONTROL)
+      );
+    })
+  );
+
+// How the body of a save was read: its bytes, whole, or refused at the limit.
+type SettingsBody = { readonly _tag: "Read"; readonly bytes: Uint8Array } | { readonly _tag: "TooLarge" };
+
+// A save of the settings form. The body is read as bytes, at most `SETTINGS_BODY_LIMIT` of them: effect's
+// `MaxBodySize` refuses a larger stated length before reading and counts the bytes of a body without one, chunked
+// included, so a larger body is a 413 and never held whole. The bytes are decoded in `answerSettings`
+// (src/settings-api.ts), as UTF-8 that refuses a malformed sequence, then as JSON, so a body that is not UTF-8, no
+// JSON, or no draft is a 400 with a translated answer, never a crash. A body that cannot be read at all is one too: it
+// reads as no bytes. The answer is in the request's language, from
+// `createIntl` over the config `resolveIntlConfig` resolves from the same cookie and Accept-Language a page reads.
+const settingsApi = (adapter: ServerAdapter) =>
+  HttpRouter.add(
+    "POST",
+    "/api/settings",
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* request.arrayBuffer.pipe(
+        Effect.map((buffer): SettingsBody => ({ _tag: "Read", bytes: new Uint8Array(buffer) })),
+        Effect.catch((error) =>
+          Effect.succeed<SettingsBody>(
+            error.reason._tag === "RequestParseError" && error.reason.reason === "BodyTooLarge"
+              ? { _tag: "TooLarge" }
+              : { _tag: "Read", bytes: new Uint8Array() }
+          )
+        ),
+        // @effect-diagnostics-next-line unstableApiUsage:off -- MaxBodySize takes a ByteSize, which only the ByteSize module constructs, so the body cap uses it
+        Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.bytes(SETTINGS_BODY_LIMIT))
+      );
+      const intl = yield* Effect.promise(() =>
+        resolveIntlConfig(adapter, { headers: new Headers(request.headers) })
+      );
+      const { status, answer } =
+        body._tag === "TooLarge" ? answerTooLarge(intl) : answerSettings(body.bytes, intl);
+
+      return HttpServerResponse.jsonUnsafe(answer, { status }).pipe(
         HttpServerResponse.setHeader("cache-control", LOCALIZED_CACHE_CONTROL)
       );
     })
@@ -115,9 +229,12 @@ export function appLayer(
     Effect.gen(function* () {
       const port = yield* Config.schema(ListenPort, "PORT").pipe(Config.withDefault(DEFAULT_PORT));
       const adapter = yield* makeAdapter();
-      const { handler, dispose } = HttpRouter.toWebHandler(page(adapter), {
-        disableLogger: true,
-      });
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        Layer.mergeAll(pages(adapter), settingsApi(adapter)),
+        {
+          disableLogger: true,
+        }
+      );
       yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
 
       const server = yield* Effect.acquireRelease(

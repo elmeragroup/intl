@@ -2,7 +2,7 @@
   "name": "@elmeragroup/effect-ui-example",
   "version": "0.0.0",
   "private": true,
-  "description": "Example: @elmeragroup/intl/ui on effect/ui, Effect's UI framework: a server-rendered page hydrated in the browser, in English, Norwegian Bokmål, Swedish and Finnish. Barebones HTML until Fuse on Effect settles.",
+  "description": "Example: @elmeragroup/intl/ui on effect/ui, Effect's UI framework: the customer portal on Fuse's effect/ui components, server-rendered and hydrated in the browser, in English, Norwegian Bokmål, Swedish and Finnish.",
   "type": "module",
   "scripts": {
     "build": "vite build",
@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@effect/platform-node-shared": "catalog:",
+    "@elmeragroup/fuse-effect": "catalog:",
     "@elmeragroup/intl": "workspace:*",
     "effect": "catalog:",
     "srvx": "catalog:"
@@ -29,7 +30,9 @@
   "devDependencies": {
     "@elmeragroup/typescript-config": "workspace:*",
     "@playwright/test": "catalog:",
+    "@tailwindcss/vite": "catalog:",
     "@types/node": "catalog:",
+    "tailwindcss": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
