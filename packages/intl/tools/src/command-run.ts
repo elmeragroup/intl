@@ -12,6 +12,7 @@ import { runCheck, runExtract } from "./commands";
 import { renderJsonDocument } from "./json-report";
 import type { Problem } from "./problem";
 import { describeProblem } from "./problem";
+import type { ConfigLoaded, ProjectConfig } from "./project-config";
 import { readConfig } from "./project-config-read";
 import type { ProjectServices } from "./project-services";
 import { projectServices } from "./project-services";
@@ -47,10 +48,8 @@ export const dieOnUnclassifiedIo = <A, R>(
 // unclassified I/O a crash (`dieOnUnclassifiedIo`).
 const commandReport = /* @__PURE__ */ Effect.fn("elmera-intl.report")(function* (
   command: OneShotCommand,
-  configPath: string
+  loaded: ConfigLoaded
 ) {
-  const loaded = yield* readConfig(configPath);
-
   if (loaded._tag === "ConfigInvalid") {
     return {
       report: { problems: [loaded.problem], messages: 0, written: [], unreachable: [] },
@@ -110,7 +109,7 @@ export const runOnce = /* @__PURE__ */ Effect.fn("elmera-intl.once")(function* (
   json: boolean,
   configPath: string
 ) {
-  const { problems } = yield* printedRun(command, json, configPath);
+  const { problems } = yield* printedRun(command, json, yield* readConfig(configPath));
 
   if (problems > 0) {
     return yield* new ProblemsFound({ count: problems });
@@ -121,10 +120,10 @@ export const runOnce = /* @__PURE__ */ Effect.fn("elmera-intl.once")(function* (
 const printedRun = /* @__PURE__ */ Effect.fn("elmera-intl.printed")(function* (
   command: OneShotCommand,
   json: boolean,
-  configPath: string
+  loaded: ConfigLoaded
 ) {
   const reporter = yield* Reporter;
-  const { report, sources } = yield* commandReport(command, configPath);
+  const { report, sources } = yield* commandReport(command, loaded);
 
   if (json) {
     // stdout carries only the JSON document, so tooling can parse it.
@@ -177,45 +176,32 @@ export type CrashHandling =
 /** How a one-shot command ended: clean, with problems it printed, or crashed. */
 export type OneShotOutcome = "ok" | "problems" | "crashed";
 
-/** A one-shot command as a host ran it in-process: how it ended, and the source files a check read. */
-export type InProcessRun = {
-  /** Clean, with problems it printed, or crashed. */
-  readonly outcome: OneShotOutcome;
-  /** Each source file the check read, as its path joined to the project root; undefined without a scan. */
-  readonly sources: ReadonlyArray<string> | undefined;
-};
-
 /**
- * `elmera-intl <command> --config <configPath>` as a host runs it in-process: the same output as the executable,
- * without parsing arguments, ending in how it went and what a check read. A watch build watches those sources, so a
- * repair of one checks again even when the failed check stopped the build from loading it.
+ * Run and print the CLI check for a build. Register the configured inputs before any of their reads can fail.
+ * A scan, even one with problems, pairs its files with the same config so discovery follows the globs it checked.
  *
- * @param command - The command to run.
- * @param options - The project's config path and how a crash is taken.
- * @returns An effect that writes the report on the Reporter and succeeds with the outcome (`"ok"` when clean,
- *   `"problems"` when the command printed problems, `"crashed"` on a reported crash) and the sources a check read; with
- *   `crash: "reject"`, a crash stays its defect.
+ * @param configPath - The project's config path.
+ * @param watchInputs - Register the configured catalogs and formats module.
+ * @returns Whether the check passed and the scan when one ran. A crash stays a defect.
  */
-export const inProcessRun = /* @__PURE__ */ Effect.fn("elmera-intl.inProcess")(function* (
-  command: OneShotCommand,
-  options: { readonly configPath: string; readonly crash: CrashHandling }
+export const checkInProcess = /* @__PURE__ */ Effect.fn("elmera-intl.inProcess")(function* (
+  configPath: string,
+  watchInputs: (config: ProjectConfig) => void
 ) {
-  const program = printedRun(command, false, options.configPath).pipe(
-    Effect.map(({ problems, sources }): InProcessRun => ({
-      outcome: problems > 0 ? "problems" : "ok",
-      sources,
-    }))
-  );
+  const loaded = yield* readConfig(configPath);
+  if (loaded._tag === "Config") {
+    watchInputs(loaded.config);
+  }
+  const { problems, sources } = yield* printedRun("check", false, loaded);
 
-  return yield* options.crash === "report"
-    ? reportCrash(program).pipe(
-        Effect.catchDefect(() => Effect.succeed<InProcessRun>({ outcome: "crashed", sources: undefined }))
-      )
-    : program;
+  return {
+    ok: problems === 0,
+    scan: loaded._tag === "Config" && sources !== undefined ? { config: loaded.config, sources } : undefined,
+  };
 });
 
 /**
- * `inProcessRun`'s outcome alone, for a host that watches nothing.
+ * Run and print a one-shot command for a host that watches nothing.
  *
  * @param command - The command to run.
  * @param options - The project's config path and how a crash is taken.
@@ -226,9 +212,14 @@ export const oneShot = /* @__PURE__ */ Effect.fn("elmera-intl.oneShot")(function
   command: OneShotCommand,
   options: { readonly configPath: string; readonly crash: CrashHandling }
 ) {
-  const { outcome } = yield* inProcessRun(command, options);
+  const program = readConfig(options.configPath).pipe(
+    Effect.flatMap((loaded) => printedRun(command, false, loaded)),
+    Effect.map(({ problems }): OneShotOutcome => (problems > 0 ? "problems" : "ok"))
+  );
 
-  return outcome;
+  return yield* options.crash === "report"
+    ? reportCrash(program).pipe(Effect.catchDefect(() => Effect.succeed("crashed" as const)))
+    : program;
 });
 
 /**

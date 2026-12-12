@@ -9,11 +9,12 @@ import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
 import { compileCatalogImport } from "./catalog-import";
-import { inProcessRun } from "./command-run";
+import { checkInProcess } from "./command-run";
 import type { HostSessions } from "./host-sessions";
 import { hostSessions } from "./host-sessions";
 import { describeProblem } from "./problem";
 import { catalogLocales, catalogPath } from "./project-catalogs";
+import type { ProjectConfig } from "./project-config";
 import { CONFIG_FILE, loadConfig } from "./project-config";
 import type { ProjectServices } from "./project-services";
 import type { ProjectWatchEnd, ProjectWatcher } from "./project-watcher";
@@ -219,29 +220,33 @@ export function intlPlugins(
         const outputs = outputDirectories(this.environment.getTopLevelConfig());
         const watching = this.environment.mode === "build" && this.meta.watchMode;
         discoveries.get(this.environment)?.stop();
-        const loaded = loadConfig(config);
-        catalogInputs(config, loaded).forEach(({ path: input, catalog }) => {
-          const real = realPathSync(nearestExisting(input));
-          this.addWatchFile(real);
+        this.addWatchFile(realPathSync(nearestExisting(config)));
+        const { scan, error } = await check(buildSessions, this.environment, config, (project) => {
+          for (const locale of project.locales) {
+            const input = catalogPath(project, locale);
+            const real = realPathSync(nearestExisting(input));
+            this.addWatchFile(real);
 
-          if (
-            watching &&
-            catalog &&
-            real !== input &&
-            real === canonical(input) &&
-            lstatSync(input, { throwIfNoEntry: false })?.isSymbolicLink() === true &&
-            !linkedIntoOutput(atRealDirectory(input), real, outputs)
-          ) {
-            this.addWatchFile(input);
+            if (
+              watching &&
+              real !== input &&
+              real === canonical(input) &&
+              lstatSync(input, { throwIfNoEntry: false })?.isSymbolicLink() === true &&
+              !linkedIntoOutput(atRealDirectory(input), real, outputs)
+            ) {
+              this.addWatchFile(input);
+            }
+          }
+          if (project.formats !== undefined) {
+            this.addWatchFile(realPathSync(nearestExisting(project.formats)));
           }
         });
-        const result = await check(buildSessions, this.environment, config);
         const sourcePaths = (source: string) => {
           const paths = watchedPaths(source);
           return paths.some((path) => outputs.some((output) => isWithin(output, path))) ? [] : paths;
         };
         const watch = watching ? this.environment.config.build.watch : null;
-        if (watch && loaded._tag === "Config" && result.sources !== undefined) {
+        if (watch && scan !== undefined) {
           const discovery = discoveries.get(this.environment) ?? sourceWatch(signalName);
           discoveries.set(this.environment, discovery);
           this.addWatchFile(discovery.signal);
@@ -251,9 +256,9 @@ export function intlPlugins(
             resolve: bundler.rolldownOptions?.cwd ?? process.cwd(),
           });
           discovery.follow(
-            loaded.config,
+            scan.config,
             outputs,
-            result.sources,
+            scan.sources,
             (path) => sourcePaths(path).some((candidate) => matches(candidate)),
             watch.buildDelay ?? 0,
             (message) => {
@@ -267,12 +272,12 @@ export function intlPlugins(
         // `build.watch.include` drops it. Never one under an output directory (a bundle the config's `include`
         // matches), which every build rewrites: watched, it rebuilds itself. The outputs are canonical, and so is the
         // second of a source's paths when the first is not.
-        result.sources?.flatMap(sourcePaths).forEach((path) => {
+        scan?.sources.flatMap(sourcePaths).forEach((path) => {
           this.addWatchFile(path);
         });
 
-        if (!result.ok) {
-          this.error(result.output);
+        if (error !== undefined) {
+          this.error(error);
         }
       },
       // Each build's end, per environment: the environment's runtime goes once its running checks have ended. A watch
@@ -310,27 +315,21 @@ function invalidateCatalogs(server: ViteDevServer): void {
 async function check(
   sessions: HostSessions<Environment, PluginServices>,
   session: Environment,
-  config: string
-): Promise<
-  { readonly sources: ReadonlyArray<string> | undefined } & (
-    | { readonly ok: true }
-    | { readonly ok: false; readonly output: string }
-  )
-> {
+  config: string,
+  watchInputs: (project: ProjectConfig) => void
+) {
   let output = "";
   const collect = (text: string) => {
     output += text;
   };
-  const { outcome, sources } = await sessions.run(
+  const { ok, scan } = await sessions.run(
     session,
-    inProcessRun("check", { configPath: config, crash: "reject" }).pipe(
+    checkInProcess(config, watchInputs).pipe(
       Effect.provide(Reporter.layer({ stdout: collect, stderr: collect }))
     )
   );
 
-  return outcome === "ok"
-    ? { ok: true, sources }
-    : { ok: false, output: `${NAME} check failed:\n${output}`, sources };
+  return { scan, error: ok ? undefined : `${NAME} check failed:\n${output}` };
 }
 
 // An environment's resolved build options, as far as its output directories go: Vite 8 resolves `rolldownOptions` (its
@@ -438,25 +437,6 @@ function isWithin(directory: string, path: string): boolean {
   const below = relative(directory, path);
 
   return below === "" || (below !== ".." && !below.startsWith(`..${sep}`) && !isAbsolute(below));
-}
-
-// The config, each locale's PO (`catalog`) and the formats module; just the config when it is missing or invalid, so
-// fixing it rebuilds.
-function catalogInputs(
-  config: string,
-  loaded: ReturnType<typeof loadConfig>
-): Array<{ readonly path: string; readonly catalog: boolean }> {
-  if (loaded._tag === "ConfigInvalid") {
-    return [{ path: config, catalog: false }];
-  }
-
-  const { formats, locales } = loaded.config;
-
-  return [
-    { path: config, catalog: false },
-    ...locales.map((locale) => ({ path: catalogPath(loaded.config, locale), catalog: true })),
-    ...(formats === undefined ? [] : [{ path: formats, catalog: false }]),
-  ];
 }
 
 /**
