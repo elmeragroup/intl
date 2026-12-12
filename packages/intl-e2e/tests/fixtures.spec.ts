@@ -298,9 +298,11 @@ test.describe(`next fixture, ${BUILD}, request config`, () => {
       if (locale === "en") {
         await page.context().addCookies([{ name: "locale", value: locale, url: NEXT_URL }]);
       }
-      const response = await page.goto(`${NEXT_URL}/api/translation`);
+      // Read the complete handler response with text() without waiting for the browser's document load.
+      const response = await page.goto(`${NEXT_URL}/api/translation`, { waitUntil: "commit" });
 
       expect(response?.status()).toBe(200);
+      expect(response?.request().redirectedFrom()).toBeNull();
       expect(await response?.text()).toBe(text);
     });
   }
