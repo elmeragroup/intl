@@ -182,7 +182,7 @@ const refusal = (reason: string): InitReport => ({
 });
 
 // Read the file, plan its text and, unless unchanged, write it through the catalogs' guarded writer
-// (`CatalogFiles.write`): atomically, so an interrupted run leaves the old file or the new one, a symlinked file stays
+// (`CatalogFiles.writeFile`): atomically, so an interrupted run leaves the old file or the new one, a symlinked file stays
 // a link, the file keeps its mode, and a read-only one fails with `EACCES`, a crash as every I/O the commands do not
 // classify. The writer reads the file again in the same synchronous call as the write, and once more right before its
 // rename, and writes only while it holds the bytes the plan was made from, so an editor's save since is never written
@@ -210,12 +210,10 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
   }
 
   const files = yield* CatalogFiles;
-  const snapshot = read._tag === "Text" ? read.bytes : undefined;
-  const outcome = yield* files.write({
+  const outcome = yield* files.writeFile({
     path,
     text: plan.text,
-    guard: { _tag: "IfHolds", bytes: snapshot },
-    others: [],
+    read: read._tag === "Text" ? read.bytes : undefined,
   });
 
   switch (outcome._tag) {
@@ -224,9 +222,6 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (path: string) {
       return done satisfies Attempt;
     case "Changed":
       return { _tag: "Changed" } satisfies Attempt;
-    case "Shared":
-      // No other path is passed, so no other file can be the one written.
-      return yield* Effect.die(new Error(`${path} was refused as another catalog's file, with none named`));
   }
 });
 

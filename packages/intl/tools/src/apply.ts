@@ -18,7 +18,6 @@ import { IGNORE_SAME, judgeTranslation, sourceKindConflicts, sourceSlots } from 
 import { CatalogFiles } from "./catalog-files";
 import type { PreflightedCatalog } from "./catalog-preflight";
 import { loadProject, preflightCatalog } from "./catalog-preflight";
-import { otherCatalogs, sharedAtWrite } from "./catalog-sync";
 import { dieOnUnclassifiedIo, printProblems, ProblemsFound, refuseCommand } from "./command-run";
 import { entryBasis } from "./entry-basis";
 import { scanJsonMembers } from "./json-members";
@@ -446,11 +445,11 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
 
   const files = yield* CatalogFiles;
   const outcome = yield* files.write({
-    path: catalog.path,
+    config,
+    locale: catalog.locale,
     text: judged.text,
     // The bytes the preflight read: a save since, even of bytes that decode to the same text, is never written over.
     guard: { _tag: "IfHolds", bytes: catalog.bytes },
-    others: otherCatalogs(config, catalog),
   });
 
   switch (outcome._tag) {
@@ -465,7 +464,7 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
         _tag: "Done",
         report: {
           _tag: "Judged",
-          problems: [sharedAtWrite(config, catalog, outcome)],
+          problems: [outcome.problem],
           fields: fieldsOf(judged.results, "NotWritten"),
         },
       } satisfies Attempt;
