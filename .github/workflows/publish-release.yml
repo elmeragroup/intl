@@ -59,10 +59,10 @@ jobs:
         run: pnpm install --frozen-lockfile --no-runtime
 
       # The engine runs the first `npm` on PATH, publishes under `pending` and promotes with `npm dist-tag add`, which
-      # authenticates over OIDC from npm 11.21.0 (docs.npmjs.com/trusted-publishers). The npm bundled with Node 26.13.0
-      # is 11.20.0. A global install skips pnpm's minimumReleaseAge, so raise the pin only to a release older than its
-      # window. The OIDC exchange stores its token in npm's `cli` config layer, which outranks the placeholder
-      # `_authToken` setup-node writes to `.npmrc`.
+      # authenticates over OIDC from npm 11.21.0 (docs.npmjs.com/trusted-publishers). Node 26.15.1 bundles npm 11.21.3,
+      # which has it too, so this step now only holds the release on one exact npm. A global install skips pnpm's
+      # minimumReleaseAge, so raise the pin only to a release older than its window. The OIDC exchange stores its token
+      # in npm's `cli` config layer, which outranks the placeholder `_authToken` setup-node writes to `.npmrc`.
       - name: Install npm with OIDC dist-tag support
         run: npm install --global npm@11.21.1
 
