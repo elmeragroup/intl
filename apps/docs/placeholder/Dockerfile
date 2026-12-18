@@ -7,7 +7,7 @@
 #   docker build --platform linux/amd64 -f apps/docs/placeholder/Dockerfile -t intl-docs-placeholder apps/docs/placeholder
 
 # Equal to .node-version and devEngines.runtime in package.json (tooling/lint/test/workspace.test.ts holds them).
-ARG NODE_VERSION=26.13.0
+ARG NODE_VERSION=26.15.1
 
 FROM node:${NODE_VERSION}-bookworm-slim
 ENV NODE_ENV=production \

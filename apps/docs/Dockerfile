@@ -8,7 +8,7 @@
 # and its static assets, and serving fetches nothing from the network.
 
 # Equal to .node-version and devEngines.runtime in package.json (tooling/lint/test/workspace.test.ts holds the three).
-ARG NODE_VERSION=26.13.0
+ARG NODE_VERSION=26.15.1
 
 FROM node:${NODE_VERSION}-bookworm-slim AS base
 ENV PNPM_HOME=/pnpm \
