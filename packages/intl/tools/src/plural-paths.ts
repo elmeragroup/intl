@@ -8,10 +8,15 @@
 // takes its key, else `other`. Per argument, the values that reach the same arm at every selector on it, in the source
 // (English rules) and the translation (the locale's), form one dispatch class; a path picks one class per argument, so
 // the number of paths is bounded by the arms, not by the sample. A path renders each message to a text: its literal
-// text as written, and a token for every argument it displays, so every count of one class renders the same text.
+// text as written, and a token for every argument it displays, so every count of one class renders the same text. A
+// token shows its argument less an offset, so where a message shows the count less an offset other than 0, the texts
+// are compared count by count, each number formatted as the runtime formats it (`droppedIn`).
+import type { CatalogStyles, IrEntry } from "@elmeragroup/intl/internal/catalog";
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
+import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
+import { formatEntry } from "@elmeragroup/intl/internal/icu";
 
-import { dateTimeStyle, numberStyle, styleKey } from "./compile-ir";
+import { compileEntry, createStyleTable, dateTimeStyle, numberStyle, styleKey } from "./compile-ir";
 import { pluralRules } from "./compile-message";
 import type { MessageFormatElement } from "./icu-parse";
 import type { PluralType } from "./plural-categories";
@@ -21,6 +26,7 @@ type Element = MessageFormatElement;
 type Selector = Extract<Element, { type: 5 | 6 }>;
 type Plural = Extract<Element, { type: 6 }>;
 type Styled = Extract<Element, { type: 2 | 3 | 4 }>;
+type NumberNode = Extract<Element, { type: 2 }>;
 
 /** Above this many paths in one entry, both rules stand down: nesting multiplies them. */
 export const MAX_PATHS = 256;
@@ -64,6 +70,13 @@ export type DroppedCount = {
   /** The two smallest such counts of one text. */
   readonly witnesses: readonly [number, number];
   /**
+   * How the translation renders the two witnesses: it omits the count for both (`Hidden`), displays the same number for
+   * both after applying a plural offset (`Shifted`), or shows it for one alone (`Mixed`). For example, `=1 {{n, number}}`
+   * and `other {#}` under offset:1 both show 1 for 1 and 2; `=1 {1 treff}` and `other {# treff}` under offset:1 render
+   * "1 treff" for 1 without the count, and for 2 with it.
+   */
+  readonly display: "Hidden" | "Shifted" | "Mixed";
+  /**
    * Where the text renders: an arm of a plural on the argument both counts take (`Shared`); each count's own arm, when
    * they share none (`Each`); else, with no plural on the argument there, the innermost arm of another argument's
    * selector enclosing the text (`Branch`), or the whole message when no selector encloses it (`Message`).
@@ -98,32 +111,53 @@ export type PluralPaths =
     }
   | { readonly _tag: "StoodDown" };
 
-// One side of the comparison: a message, the locale whose rules its plurals select by, the categories asked of those
-// rules in this judgement for values outside the base sample (`sampleCategories` holds the sample's), keyed by type and
-// value, and each styled argument's token form (`styleForm`), which every path renders alike. Scoped to one judgement:
-// a memo kept across entries grew with every distinct offset in a catalog.
+// One side of the comparison: a message, the locale whose rules its plurals select by and whose numbers it formats,
+// the categories asked of those rules in this judgement for values outside the base sample (`sampleCategories` holds
+// the sample's), keyed by type and value, each styled argument's token form (`styleForm`), which every path renders
+// alike, and the app's formats, with each number display compiled once to format it (`formatted`). Scoped to one
+// judgement: a memo kept across entries grew with every distinct offset in a catalog.
 type Side = {
   readonly ast: ReadonlyArray<Element>;
   readonly locale: string;
   readonly categories: Map<string, string>;
   readonly styles: WeakMap<Styled, string>;
+  readonly formats: ResolvedFormats;
+  readonly numbers: Map<NumberNode, { readonly ir: IrEntry; readonly styles: CatalogStyles } | undefined>;
 };
 
-// A dispatch class: its position among its argument's classes, the value the paths render it with, how many sampled
-// counts it holds (none for a select argument, an exact key outside the sample, or a value a negative offset shifted
-// below zero, which reaches arms yet is no count) and the two smallest of them.
+// A dispatch class: its position among its argument's classes, the value the paths render it with, and the sampled
+// counts it holds, ascending (none for a select argument, an exact key outside the sample, or a value a negative offset
+// shifted below zero, which reaches arms yet is no count; at most the argument's candidates, `MAX_CANDIDATES`).
 type DispatchClass = {
   readonly id: number;
   readonly value: Value;
-  readonly counts: number;
-  readonly smallest: ReadonlyArray<number>;
+  readonly counts: ReadonlyArray<number>;
 };
 
 type Entered = ReadonlyArray<{ readonly selector: Selector; readonly key: string }>;
 
-// What one message renders on one path: the arms it enters, its text, and the arguments whose value the text displays,
-// as `{A}`, `{A, number}` or a `#` bound to a plural on `A`.
-type Rendered = { readonly entered: Entered; readonly text: string; readonly shown: ReadonlySet<string> };
+// What one message renders on one path, on its side: the arms it enters, and its text, as the literal parts between
+// every value it displays, in the order written, and those displays: an argument as `{A}`, `{A, number}` or a `#` bound
+// to a plural on `A`, less an offset (the plural's for a `#`, else 0). `text` holds a token in place of each display,
+// without its offset; `textFor` fills in the numbers, and `formattedFor` formats them.
+type Rendered = {
+  readonly side: Side;
+  readonly entered: Entered;
+  readonly text: string;
+  readonly parts: ReadonlyArray<string>;
+  readonly displays: ReadonlyArray<Display>;
+};
+
+// A value a text displays: its argument, the offset subtracted from it, its token (the argument and the form it renders
+// in, `styleForm`), and the number node the runtime formats it by: the node itself for `{A, number}`, an unstyled one
+// on the argument for a `#` (icu.ts `OP_POUND1` formats as an unstyled `OP_NUM` does), and none for a plain `{A}`,
+// which renders text alone (`readPlainArg`).
+type Display = {
+  readonly argument: string;
+  readonly offset: number;
+  readonly token: string;
+  readonly node: NumberNode | undefined;
+};
 
 type Path = ReadonlyMap<string, DispatchClass>;
 
@@ -133,12 +167,14 @@ type Path = ReadonlyMap<string, DispatchClass>;
  * @param source - The source message, parsed; its plurals select by English rules.
  * @param translation - The translation, parsed for `locale`.
  * @param locale - The locale the translation renders in.
+ * @param formats - The app's named styles, resolved, which both sides format their numbers with.
  * @returns The arms that drop the count and the exact cases dropped, or why the rules stood down.
  */
 export function judgePluralPaths(
   source: ReadonlyArray<Element>,
   translation: ReadonlyArray<Element>,
-  locale: string
+  locale: string,
+  formats: ResolvedFormats
 ): PluralPaths {
   // Both rules dispatch the translation by its locale's rules: another language's would judge a text it does not render.
   if (pluralCategories(locale, "cardinal") === undefined) {
@@ -149,10 +185,15 @@ export function judgePluralPaths(
     source: selectorsOf(source),
     translation: selectorsOf(translation),
   };
-  const sides = {
-    source: { ast: source, locale: SOURCE_LOCALE, categories: new Map(), styles: new WeakMap() },
-    translation: { ast: translation, locale, categories: new Map(), styles: new WeakMap() },
-  } as const satisfies Record<string, Side>;
+  const side = (ast: ReadonlyArray<Element>, of: string): Side => ({
+    ast,
+    locale: of,
+    categories: new Map(),
+    styles: new WeakMap(),
+    formats,
+    numbers: new Map(),
+  });
+  const sides = { source: side(source, SOURCE_LOCALE), translation: side(translation, locale) };
   const all = [
     ...selectors.source.map((s) => ({ s, side: sides.source })),
     ...selectors.translation.map((s) => ({ s, side: sides.translation })),
@@ -264,26 +305,23 @@ function dispatchClasses(
     return undefined;
   }
 
-  const classes = new Map<string, { value: Value; counts: number; smallest: Array<number> }>();
+  const classes = new Map<string, { readonly value: Value; readonly counts: Array<number> }>();
   for (const value of candidates.values()) {
     const signature = on.map(({ s, side }) => armOf(s, value, side)).join("\u0000");
-    const found = classes.get(signature) ?? { value, counts: 0, smallest: [] };
+    const found = classes.get(signature) ?? { value, counts: [] };
     classes.set(signature, found);
 
+    // Each count is a candidate once.
     if (value._tag === "Count" && sample.has(value.count)) {
-      found.counts += 1;
-      // The two smallest counts, ascending: each count is a candidate once.
-      const [first, second] = found.smallest;
-
-      if (first === undefined || value.count < first) {
-        found.smallest = first === undefined ? [value.count] : [value.count, first];
-      } else if (second === undefined || value.count < second) {
-        found.smallest = [first, value.count];
-      }
+      found.counts.push(value.count);
     }
   }
 
-  return [...classes.values()].map((one, id) => ({ id, ...one }));
+  return [...classes.values()].map(({ value, counts }, id) => ({
+    id,
+    value,
+    counts: counts.toSorted((a, b) => a - b),
+  }));
 }
 
 // Every combination of one class per argument.
@@ -387,25 +425,45 @@ function hasCategoryArm(selector: Plural): boolean {
 // alone (`readPlainArg`), a number never, so it keeps a token of its own.
 function render(side: Side, path: Path): Rendered {
   const entered: Array<{ readonly selector: Selector; readonly key: string }> = [];
-  const shown = new Set<string>();
+  const displays: Array<Display> = [];
+  const parts: Array<string> = [];
+  let part = "";
   let text = "";
+  const literal = (value: string) => {
+    part += value;
+    text += value;
+  };
+  const display = (one: Display) => {
+    displays.push(one);
+    parts.push(part);
+    part = "";
+    text += one.token;
+  };
   const walk = (elements: ReadonlyArray<Element>, plural: Plural | undefined): void => {
     for (const element of elements) {
       switch (element.type) {
         case 0:
-          text += escaped(element.value);
+          literal(escaped(element.value));
           break;
         case 1:
-          shown.add(element.value);
-          text += token(1, element.value, "");
+          display({
+            argument: element.value,
+            offset: 0,
+            token: token(1, element.value, ""),
+            node: undefined,
+          });
           break;
         case 2:
-          shown.add(element.value);
-          text += numberToken(element.value, 0, styleForm(side, element));
+          display({
+            argument: element.value,
+            offset: 0,
+            token: numberToken(element.value, styleForm(side, element)),
+            node: element,
+          });
           break;
         case 3:
         case 4:
-          text += token(element.type, element.value, styleForm(side, element));
+          literal(token(element.type, element.value, styleForm(side, element)));
           break;
         case 5:
         case 6: {
@@ -418,16 +476,20 @@ function render(side: Side, path: Path): Rendered {
         }
         case 7:
           if (plural === undefined) {
-            text += "#";
+            literal("#");
           } else {
-            shown.add(plural.value);
-            text += numberToken(plural.value, plural.offset, "null");
+            display({
+              argument: plural.value,
+              offset: plural.offset,
+              token: numberToken(plural.value, "null"),
+              node: unstyled(plural),
+            });
           }
           break;
         case 8:
-          text += token(8, element.value, "<");
+          literal(token(8, element.value, "<"));
           walk(element.children, plural);
-          text += token(8, element.value, ">");
+          literal(token(8, element.value, ">"));
           break;
         default:
           break;
@@ -435,8 +497,53 @@ function render(side: Side, path: Path): Rendered {
     }
   };
   walk(side.ast, undefined);
+  parts.push(part);
 
-  return { entered, text, shown };
+  return { side, entered, text, parts, displays };
+}
+
+// The number node a `#` bound to `plural` formats as: unstyled, on its argument. One per plural, so `formatted` compiles
+// it once.
+const UNSTYLED = new WeakMap<Plural, NumberNode>();
+
+function unstyled(plural: Plural): NumberNode {
+  const known = UNSTYLED.get(plural);
+
+  if (known !== undefined) {
+    return known;
+  }
+
+  const node: NumberNode = { type: 2, value: plural.value, style: null };
+  UNSTYLED.set(plural, node);
+
+  return node;
+}
+
+// `value` formatted as the runtime formats `node` on `side`: in its locale, with the app's formats, through the node
+// compiled alone (as the compiler's dry format probes a node), or undefined when it does not compile or format, which
+// the rules for the node's style report (`TranslationUnformattable`, `SourceUnformattable`).
+function formatted(side: Side, node: NumberNode, value: number): string | undefined {
+  if (!side.numbers.has(node)) {
+    const styles = createStyleTable();
+    const ir = compileEntry([node], styles);
+    side.numbers.set(node, ir === undefined ? undefined : { ir, styles });
+  }
+
+  const compiled = side.numbers.get(node);
+
+  if (compiled === undefined) {
+    return undefined;
+  }
+
+  try {
+    const output = formatEntry<string>(compiled.ir, compiled.styles, side.locale, "UTC", side.formats, {
+      [node.value]: value,
+    });
+
+    return Array.isArray(output) ? output.join("") : output;
+  } catch {
+    return undefined;
+  }
 }
 
 // A styled argument's form in its token: `null` for the default format; otherwise its style keyed as the compiler
@@ -462,9 +569,9 @@ function styleForm(side: Side, element: Styled): string {
   return form;
 }
 
-// An argument displayed as a number: the argument, the offset subtracted from it, and its style's form (`styleForm`).
-function numberToken(name: string, offset: number, form: string): string {
-  return token(2, name, `${offset}\u0002${form}`);
+// An argument displayed as a number: the argument and its style's form (`styleForm`).
+function numberToken(name: string, form: string): string {
+  return token(2, name, form);
 }
 
 // An argument displayed, or a tag's edge, in a rendered text: delimited by U+0001 and U+0002, which `escaped` keeps out
@@ -485,15 +592,14 @@ function escaped(text: string): string {
 
 type RenderedPath = { readonly path: Path; readonly source: Rendered; readonly translation: Rendered };
 
-// A count the source tells apart, with the arms the translation renders it through.
-type Witness = { readonly count: number; readonly entered: Entered };
+// A count the source tells apart, with the arms the translation renders it through, and whether its text shows the count.
+type Witness = { readonly count: number; readonly entered: Entered; readonly display: "Hidden" | "Shown" };
 
 // `PluralCountDropped`, per argument `A` and per value of every other argument (the path's other classes, held fixed):
-// the source tells a sampled count apart when no other count renders its text. A text displaying `A` is unique per
-// count; one without it, rendered for one count alone, is too (`one {One goal}`, `=0 {No goals}`). A text the
-// translation renders without `A` for two or more counts the source tells apart fails, wherever it renders: through an
-// arm of a plural on `A`, or in a branch with none. One finding repeated in several branches (a plural under each arm of
-// a select) is reported once, with its smallest counts.
+// the source tells a sampled count apart when no other count renders its text, whether it shows the count or not
+// (`one {One goal}`, `=0 {No goals}`). A text the translation renders for two or more counts the source tells apart
+// fails, wherever it renders: through an arm of a plural on `A`, or in a branch with none. One finding repeated in
+// several branches (a plural under each arm of a select) is reported once, with its smallest counts.
 function droppedCounts(
   rendered: ReadonlyArray<RenderedPath>,
   names: ReadonlyArray<string>
@@ -510,7 +616,7 @@ function droppedCounts(
     );
     for (const group of held.values()) {
       for (const dropped of droppedIn(group, argument)) {
-        const id = JSON.stringify([argument, dropped.through]);
+        const id = JSON.stringify([argument, dropped.display, dropped.through]);
         const best = found.get(id)?.witnesses;
         const [first, second] = dropped.witnesses;
 
@@ -525,48 +631,49 @@ function droppedCounts(
 }
 
 // In one group of paths that differ in `argument` alone, the texts the translation renders for two or more counts the
-// source tells apart: each with its two smallest such counts and where it renders.
+// source tells apart: each with its two smallest such counts and where it renders. Where every display, of the count or of
+// an argument held fixed, on either side, shows its number as it is (offset 0), a text showing the count is one count's
+// alone and a text without it every count's of its class, so each class's two smallest counts stand in for all of it. A
+// display less an offset can show two numbers as one: two counts of two classes (`=1 {{n, number} treff}` shows 1 for 1,
+// `other {# treff}` under offset:1 shows 2 - 1 for 2), or the held value under two offsets that round alike past 2^53.
+// There every sampled count is compared, by the text the runtime renders for it (`formattedFor`), each held argument at
+// its class's one representative value, never every value of it.
 function droppedIn(group: ReadonlyArray<RenderedPath>, argument: string): Array<DroppedCount> {
   const counted = group.flatMap(({ path, source, translation }) => {
     const of = path.get(argument);
 
-    return of === undefined || of.counts === 0 ? [] : [{ of, source, translation }];
+    return of === undefined || of.counts.length === 0 ? [] : [{ path, of, source, translation }];
   });
+  const shows = ({ displays }: Rendered) => displays.some((display) => display.argument === argument);
+  const shifted = counted.some(({ source, translation }) =>
+    [...source.displays, ...translation.displays].some((display) => display.offset !== 0)
+  );
+  const compared = ({ counts }: DispatchClass) => (shifted ? counts : counts.slice(0, 2));
+  const textOf = (rendered: Rendered, path: Path, count: number) =>
+    shifted ? formattedFor(rendered, path, argument, count) : textFor(rendered, argument, count);
 
-  // Per source text without the count: the first count rendering it, and whether another does too.
-  const once = new Map<string, { readonly first: number; readonly more: boolean }>();
-  for (const { of, source } of counted) {
-    if (!source.shown.has(argument)) {
-      const known = once.get(source.text);
-      once.set(source.text, {
-        first: known?.first ?? of.smallest[0] ?? 0,
-        more: known !== undefined || of.counts > 1,
-      });
+  // How many counts render each source text: one without the count, every count of its class.
+  const sourceTexts = new Map<string, number>();
+  for (const { path, of, source } of counted) {
+    for (const count of shows(source) ? compared(of) : of.counts.slice(0, 1)) {
+      const text = textOf(source, path, count);
+      sourceTexts.set(text, (sourceTexts.get(text) ?? 0) + (shows(source) ? 1 : of.counts.length));
     }
   }
 
-  // Per translation text without the count: the two smallest counts the source tells apart.
+  // Per translation text: the two smallest counts the source tells apart.
   const texts = new Map<string, ReadonlyArray<Witness>>();
-  for (const { of, source, translation } of counted) {
-    if (translation.shown.has(argument)) {
-      continue;
+  for (const { path, of, source, translation } of counted) {
+    const display: Witness["display"] = shows(translation) ? "Shown" : "Hidden";
+    for (const count of compared(of)) {
+      if (sourceTexts.get(textOf(source, path, count)) === 1) {
+        const text = textOf(translation, path, count);
+        const witnesses = [...(texts.get(text) ?? []), { count, entered: translation.entered, display }]
+          .toSorted((a, b) => a.count - b.count)
+          .slice(0, 2);
+        texts.set(text, witnesses);
+      }
     }
-
-    const alone = once.get(source.text);
-    const toldApart = source.shown.has(argument)
-      ? of.smallest
-      : alone !== undefined && !alone.more
-        ? [alone.first]
-        : [];
-    texts.set(
-      translation.text,
-      [
-        ...(texts.get(translation.text) ?? []),
-        ...toldApart.map((count) => ({ count, entered: translation.entered })),
-      ]
-        .toSorted((a, b) => a.count - b.count)
-        .slice(0, 2)
-    );
   }
 
   return [...texts.values()].flatMap(([first, second]) =>
@@ -576,10 +683,51 @@ function droppedIn(group: ReadonlyArray<RenderedPath>, argument: string): Array<
           {
             argument,
             witnesses: [first.count, second.count] as const,
+            display: pairDisplay(first, second),
             through: through(first, second, argument),
           },
         ]
   );
+}
+
+// How the translation renders the two witnesses, from whether each one's text shows the count.
+function pairDisplay(first: Witness, second: Witness): DroppedCount["display"] {
+  if (first.display !== second.display) {
+    return "Mixed";
+  }
+
+  return first.display === "Hidden" ? "Hidden" : "Shifted";
+}
+
+// The text `rendered` renders for `count` of `argument`: its tokens, and the number each display shows, in the order
+// written: `count` less the display's offset for `argument`, computed as the runtime computes it (so two counts an offset
+// rounds to one number past 2^53 show one), and the offset alone for another argument, held at one value in a group.
+function textFor(rendered: Rendered, argument: string, count: number): string {
+  const numbers = rendered.displays.map((display) =>
+    display.argument === argument ? `=${count - display.offset}` : `${display.offset}`
+  );
+
+  return `${rendered.text}\u0000${numbers.join(",")}`;
+}
+
+// The text `rendered` renders on `path` for `count` of `argument`, its numbers as the runtime formats them: a display of
+// `argument` shows `count` less its offset, and one of another argument the value less its offset that `path` holds the
+// argument at (its class's representative), each formatted in its side's locale and style between the literal parts,
+// so a literal "1" and a 1 formatted as "1" read alike. A display with no number to format (a plain `{A}`, an argument
+// held at no count, a style that does not format) keeps its token, with the number it shows, or its offset.
+function formattedFor(rendered: Rendered, path: Path, argument: string, count: number): string {
+  return rendered.displays.reduce((text, display, index) => {
+    const held = path.get(display.argument)?.value;
+    const value = display.argument === argument ? count : held?._tag === "Count" ? held.count : undefined;
+    const shown = value === undefined ? undefined : value - display.offset;
+    const number =
+      shown === undefined || display.node === undefined
+        ? undefined
+        : formatted(rendered.side, display.node, shown);
+    const kept = shown === undefined ? `${display.offset}` : `=${shown}`;
+
+    return `${text}${number === undefined ? `${display.token}${kept}\u0001` : escaped(number)}${rendered.parts[index + 1] ?? ""}`;
+  }, rendered.parts[0] ?? "");
 }
 
 // Where one text renders for two counts: the innermost arm of a plural on `argument` both take, else each count's own

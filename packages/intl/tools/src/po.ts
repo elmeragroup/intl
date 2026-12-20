@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 
 import { keyOf, SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
 
+import { keySeparatorFailure } from "./key-separator.ts";
 import type { PoMessage } from "./po-document.ts";
 import { PoText } from "./po-text.ts";
 
@@ -44,7 +45,8 @@ const encodePoText = /* @__PURE__ */ Schema.encodeSync(PoText);
  * Parse PO text.
  *
  * @param text - The file's content.
- * @returns The catalog, or why it is not a PO file this tool reads.
+ * @returns The catalog, or why it is not a PO file this tool reads: one that does not read as PO, or a msgid or msgctxt
+ *   holding the catalog key's separator (`keySeparatorFailure`), which no build route may key.
  */
 export function parsePo(text: string): { readonly _tag: "Parsed"; readonly file: PoFile } | PoParseError {
   const decoded = decodePoText(text);
@@ -54,6 +56,16 @@ export function parsePo(text: string): { readonly _tag: "Parsed"; readonly file:
   }
 
   const { header = {}, messages } = decoded.success;
+  for (const { id, context } of messages) {
+    const reason =
+      keySeparatorFailure(`msgid ${JSON.stringify(id)}`, id) ??
+      keySeparatorFailure(`msgctxt ${JSON.stringify(context)}`, context);
+
+    if (reason !== undefined) {
+      return { _tag: "PoParseError", reason };
+    }
+  }
+
   const entries = messages.map((message): PoEntry => ({
     source: message.id,
     context: message.context === "" ? undefined : message.context,

@@ -56,7 +56,10 @@ tools rely on that reading (`test/cli.test.ts`, "keeps each entry's flags to its
 starts at `msgctxt`, or at a `msgid` not after one, blank line or not; a comment belongs to the entry it precedes, across
 blank lines; every `#,` line of an entry is read; an obsolete (`#~`) entry is dropped with the comments before it; and
 comments after the last entry are dropped. The codec reads that way itself, so where po-parser reads otherwise, the
-GNU reading wins.
+GNU reading wins. So does the whitespace after a keyword: a tab, form feed, vertical tab or carriage return after
+`msgctxt`, `msgid`, `msgid_plural` or `msgstr` separates it from its string as a space does, and `msgctxt` may meet its
+quote (`test/cli.test.ts`, "keeps each entry's context"), where a reader taking only a space dropped the line, and with
+it an entry's context. On a `msgctxt` or `msgid` line, and a line continuing either, adjacent quoted strings form a single key field regardless of the separator (“reads one context”). A space-prefixed `msgstr` keeps the recorded reader’s handling of inner quotes, and `msgid"a"` stays dropped.
 
 | Case                                                         | po-parser                                       | Ours                                                                   | GNU msgcat 1.0                                                             |
 | ------------------------------------------------------------ | ----------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------- |

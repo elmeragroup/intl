@@ -8,7 +8,7 @@ file you have no permission to read.
 
 ## What it means
 
-Catalogs hold entries of `msgctxt`, `msgid` and `msgstr` with `#.`, `#:` and `#,` comments. Translator comments (`# `), previous-msgid comments (`#|`) and `msgid_plural` fail with the line, as does malformed PO syntax.
+Catalogs hold entries of `msgctxt`, `msgid` and `msgstr` with `#.`, `#:` and `#,` comments. Translator comments (`# `), previous-msgid comments (`#|`) and `msgid_plural` fail with the line, as does malformed PO syntax. A `msgid` or `msgctxt` holding U+0004, the separator between a context and its source in the catalog key, fails too: `msgid "verb\u0004Open"` would be the key of "Open" in context "verb", another entry's.
 
 ## Why it fails
 

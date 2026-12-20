@@ -1029,6 +1029,133 @@ describe("check", () => {
     }
   );
 
+  // Oracle: GNU msgcat 1.0, which reads a keyword followed by a tab, a form feed, a vertical tab, a carriage return or
+  // nothing before its quote as it reads one followed by a space: each case writes back as `msgctxt "status"\nmsgid
+  // "Open"\nmsgstr "Åpen"`. The page's "Open" in context "status" and the verb file's "Open" without one keep their own
+  // translations through check and extract.
+  it.for([
+    ["a tab follows msgctxt", 'msgctxt\t"status"\nmsgid "Open"\nmsgstr "Åpen"'],
+    ["a tab follows every keyword", 'msgctxt\t"status"\nmsgid\t"Open"\nmsgstr\t"Åpen"'],
+    ["a tab and spaces follow msgctxt", 'msgctxt\t  "status"\nmsgid "Open"\nmsgstr "Åpen"'],
+    ["msgctxt meets its quote", 'msgctxt"status"\nmsgid "Open"\nmsgstr "Åpen"'],
+    ["a carriage return follows every keyword", 'msgctxt\r"status"\nmsgid\r"Open"\nmsgstr\r"Åpen"'],
+    [
+      "a form feed and a vertical tab follow every keyword",
+      'msgctxt\f\v"status"\nmsgid\f\v"Open"\nmsgstr\f\v"Åpen"',
+    ],
+  ] as const)("keeps each entry's context when %s", async ([_label, status], { project }) => {
+    project.write(
+      "src/verb.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const OPEN = msg("Open");\n`
+    );
+    await cli(project, "extract");
+    await translateAll(project);
+    // `translateAll` gave the first "Open", the verb file's, the status's "Åpen": the verb takes "Åpne" of its own.
+    const verb = '#: src/verb.tsx\nmsgid "Open"\nmsgstr "Åpne"';
+    const translated = project
+      .read("messages/nb.po")
+      .replace('#: src/verb.tsx\nmsgid "Open"\nmsgstr "Åpen"', verb);
+    const spaced = 'msgctxt "status"\nmsgid "Open"\nmsgstr "Åpen"';
+    project.write("messages/nb.po", translated.replace('msgctxt "status"\nmsgid "Open"\nmsgstr ""', status));
+    const problems = async () => {
+      const { code, report } = await check(project);
+
+      return [code, report.problems.map((problem) => problem.code)];
+    };
+    const expected = translated.replace('msgctxt "status"\nmsgid "Open"\nmsgstr ""', spaced);
+
+    expect([expected.includes(verb), expected.includes(spaced)]).toEqual([true, true]);
+    expect(await problems()).toEqual([0, []]);
+    expect((await cli(project, "extract")).code).toBe(0);
+    expect(project.read("messages/nb.po")).toBe(expected);
+    expect(await problems()).toEqual([0, []]);
+  });
+
+  // Oracle: GNU msgcat 1.0, which joins the quoted strings of one keyword line and reads `\"` in one as a quote: each
+  // case writes back as the entry's one string (`msgctxt "statusverb"`), so its context, and with it its translation,
+  // is kept through extract.
+  it.for([
+    ["two strings meet msgctxt", "statusverb", 'msgctxt"status" "verb"\nmsgid\t"Open"\nmsgstr\t"Åpne"'],
+    [
+      "a split context before a tabbed msgid",
+      "statusverb",
+      'msgctxt "status" "verb"\nmsgid\t"Open"\nmsgstr\t"Åpne"',
+    ],
+    [
+      "a split msgid after a tabbed context",
+      "statusverb",
+      'msgctxt\t"statusverb"\nmsgid "Op" "en"\nmsgstr\t"Åpne"',
+    ],
+    ["two strings follow a tab", 'ver" "b', 'msgctxt\t"ver\\" " "\\"b"\nmsgid\t"Open"\nmsgstr\t"Åpne"'],
+    ["an escaped quote follows a tab", 'say "hi"', 'msgctxt\t"say \\"hi\\""\nmsgid\t"Open"\nmsgstr\t"Åpne"'],
+    [
+      "two strings continue a tabbed context",
+      "statusverb",
+      'msgctxt\t"status"\n"ve"\t"rb"\nmsgid\t"Open"\nmsgstr\t"Åpne"',
+    ],
+    [
+      "two strings continue a context",
+      "statusverb",
+      'msgctxt "status"\n"ve" "rb"\nmsgid "Open"\nmsgstr "Åpne"',
+    ],
+    [
+      "two strings continue a tabbed msgid",
+      "statusverb",
+      'msgctxt\t"statusverb"\nmsgid\t"O"\n"p"\t"en"\nmsgstr\t"Åpne"',
+    ],
+  ] as const)("reads one context from %s", async ([_label, context, written], { project }) => {
+    project.write(
+      "src/verb.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const OPEN = msg("Open", { context: ${JSON.stringify(context)} });\n`
+    );
+    await cli(project, "extract");
+    const entry = `msgctxt ${JSON.stringify(context)}\nmsgid "Open"\nmsgstr`;
+    const translated = project.read("messages/nb.po").replace(`${entry} ""`, `${entry} "Åpne"`);
+    project.write("messages/nb.po", translated.replace(`${entry} "Åpne"`, written));
+
+    expect(translated).toContain(`${entry} "Åpne"`);
+    expect((await cli(project, "extract")).code).toBe(0);
+    expect(project.read("messages/nb.po")).toBe(translated);
+  });
+
+  // Oracle: the catalog key, `keyOf`, which joins a context and its source with U+0004: a hand-edited `msgid
+  // "verb\u0004Open"` would be the key of "Open" in context "verb", whose entry it replaced, and carry "Wrong" to it.
+  // A first entry with an empty msgid and msgstr is the header only without a context, so an entry with a context there,
+  // after the header's blank line, is a message whose context is a key's too. Check and extract refuse the file, which
+  // extract leaves as it was.
+  const verb = 'msgctxt "verb"\nmsgid "Open"\nmsgstr ""';
+  it.for([
+    [
+      "its msgid",
+      (text: string) => text.replace(verb, 'msgid "verb\u0004Open"\nmsgstr "Wrong"'),
+      'msgid "verb\\u0004Open" holds U+0004, which separates a context from its source in the catalog key, so it could name another message; remove the character',
+    ],
+    [
+      "the context of a first entry with an empty msgid",
+      (text: string) => text.replace("\n\n", '\n\nmsgctxt "verb\u0004Open"\nmsgid ""\nmsgstr ""\n\n'),
+      'msgctxt "verb\\u0004Open" holds U+0004, which separates a context from its source in the catalog key, so it could name another message; remove the character',
+    ],
+  ] as const)("refuses a catalog with U+0004 in %s", async ([_label, alias, reason], { project }) => {
+    project.write(
+      "src/verb.tsx",
+      `import { msg } from "@elmeragroup/intl/react";\nexport const OPEN = msg("Open", { context: "verb" });\n`
+    );
+    await cli(project, "extract");
+    const aliased = alias(project.read("messages/nb.po"));
+    project.write("messages/nb.po", aliased);
+    const { code, report } = await check(project);
+
+    expect(aliased).toContain("verb\u0004Open");
+    expect([
+      code,
+      report.problems
+        .filter((problem) => problem.code === "CatalogUnreadable")
+        .map(({ locale, message }) => [locale, message]),
+    ]).toEqual([1, [["nb", reason]]]);
+    expect((await cli(project, "extract")).code).toBe(1);
+    expect(project.read("messages/nb.po")).toBe(aliased);
+  });
+
   it("reports an ignore-same flag on a translation that differs from its source", async ({ project }) => {
     await cli(project, "extract");
     await translateAll(project);

@@ -1,6 +1,6 @@
 // The slots of an ICU message a translation must keep: argument names, the kind of value each takes, and tags.
-import type { IcuSyntaxError, MessageFormatElement } from "./icu-parse";
-import { parseIcu } from "./icu-parse";
+import type { IcuSyntaxError, MessageFormatElement } from "./icu-parse.ts";
+import { parseIcu } from "./icu-parse.ts";
 
 /**
  * How a message uses an argument: plain `{x}`, `{x, select}`, a number (number, plural, selectordinal) or a date

@@ -1,7 +1,8 @@
 // The PO text format, as one codec: `PoText` decodes PO text to a `PoDocument` and encodes one back. It reads what
-// GNU msgcat reads where the tools rely on it (where an entry ends, which entry a comment belongs to, `#,` lines and
-// obsolete entries), and otherwise what the PO reader and writer it was ported from (NOTICE) do, call for call: their
-// quirks are part of the format our catalogs were written in, and test/po-conformance holds both.
+// GNU msgcat reads where the tools rely on it (where an entry ends, which entry a comment belongs to, `#,` lines,
+// obsolete entries and the whitespace after a keyword), and otherwise what the PO reader and writer it was ported from
+// (NOTICE) do, call for call: their quirks are part of the format our catalogs were written in, and test/po-conformance
+// holds both.
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -106,6 +107,34 @@ function quoted(text: string): Result.Result<string, string> {
 
 const hasPrefix = (line: string, prefix: string): boolean => line.startsWith(`${prefix} `);
 
+// The whitespace GNU msgcat reads between a keyword and its string, its first character: a space, a tab, a form feed, a
+// vertical tab or a carriage return.
+const KEYWORD_SEPARATOR = /^[ \t\f\v\r]/u;
+// One or more complete quoted strings, each closed by an unescaped quote, apart by that whitespace or none.
+const STRINGS = /^(?:[ \t\f\v\r]*"(?:[^"\\]|\\.)*")+[ \t\f\v\r]*$/u;
+const STRING = /"((?:[^"\\]|\\.)*)"/gu;
+
+// A key must mean the same thing with any separator. GNU msgcat joins adjacent quoted strings, so
+// `msgctxt "status" "verb"` names the context "statusverb". Keep the ported reader's treatment of space-prefixed
+// translation values and its permissive inner quotes on old inputs (po-conformance, "edge: inner quotes").
+function keywordValue(keyword: Keyword, rest: string): Result.Result<string, string> {
+  const text = KEYWORD_SEPARATOR.test(rest) ? rest.slice(1) : rest;
+
+  return rest.startsWith(" ") ? portedValue(keyword, text) : joinedStrings(text);
+}
+
+// The strings after a space, or on a line that continues a keyword's value: the ported reader's one string, except a
+// key's adjacent strings, which join, so a continuation `"ve"\t"rb"` of `msgctxt "status"` adds "verb", as in GNU msgcat.
+function portedValue(keyword: Keyword, text: string): Result.Result<string, string> {
+  return keyword === "msgstr" || !/"[ \t\f\v\r]*"/u.test(text) ? quoted(text) : joinedStrings(text);
+}
+
+function joinedStrings(text: string): Result.Result<string, string> {
+  return STRINGS.test(text)
+    ? Result.succeed(Array.from(text.matchAll(STRING), ([, inner = ""]) => inner).join(""))
+    : Result.fail(`Incomplete quoted string:\n> ${text}`);
+}
+
 type PendingComment = { readonly text: string; readonly line: number };
 
 // Why reading stopped, and the 1-based line where it did.
@@ -156,7 +185,7 @@ class PoReader {
       return started;
     }
 
-    const reason = this.inHeader ? this.readField(text) : this.readEntryLine(text);
+    const reason = this.inHeader ? this.readField(text) : this.readEntryLine(text, word);
 
     return reason === undefined ? undefined : failureAt(line, reason);
   }
@@ -261,16 +290,19 @@ class PoReader {
     return undefined;
   }
 
-  // A line of the entry that is not a comment: a keyword's string, or a quoted line continuing the last one. Any other
-  // line is dropped.
-  private readEntryLine(text: string): string | undefined {
-    if (hasPrefix(text, "msgid_plural")) {
-      return `Plural forms (msgid_plural) are not supported, use ICU pluralization instead:\n> ${text}`;
-    }
+  // Read every msgctxt, even when it meets its opening quote. Dropping one can give its translation to a different
+  // entry. The other keywords require a separator: the ported reader ignores `msgid"a"` and `msgstr[0]`.
+  private readEntryLine(text: string, word: string | undefined): string | undefined {
+    if (word !== undefined) {
+      const rest = text.slice(word.length);
+      const separated = KEYWORD_SEPARATOR.test(rest);
 
-    for (const keyword of ["msgctxt", "msgid", "msgstr"] as const) {
-      if (hasPrefix(text, keyword)) {
-        return this.readKeyword(keyword, text.slice(keyword.length + 1));
+      if (word === "msgctxt" || (separated && (word === "msgid" || word === "msgstr"))) {
+        return this.readKeyword(word, keywordValue(word, rest));
+      }
+
+      if (separated && word === "msgid_plural") {
+        return `Plural forms (msgid_plural) are not supported, use ICU pluralization instead:\n> ${text}`;
       }
     }
 
@@ -283,9 +315,7 @@ class PoReader {
     return this.draft;
   }
 
-  private readKeyword(keyword: Keyword, rest: string): string | undefined {
-    const value = quoted(rest);
-
+  private readKeyword(keyword: Keyword, value: Result.Result<string, string>): string | undefined {
     if (Result.isFailure(value)) {
       return value.failure;
     }
@@ -294,8 +324,14 @@ class PoReader {
     draft[keyword] = unescape(value.success);
     this.lastKeyword = keyword;
 
-    // The header: the first message with an empty msgid and msgstr. Its comments are dropped.
-    if (this.messages.length === 0 && draft.msgid === "" && draft.msgstr === "") {
+    // The header: the first message with an empty msgid and msgstr, and no context. Its comments are dropped. An entry with
+    // a context is a message, as GNU msgcat reads it, so parsePo judges its context as every other.
+    if (
+      this.messages.length === 0 &&
+      draft.msgctxt === undefined &&
+      draft.msgid === "" &&
+      draft.msgstr === ""
+    ) {
       this.inHeader = true;
       this.draft = undefined;
       this.lastKeyword = undefined;
@@ -312,7 +348,7 @@ class PoReader {
       return `Encountered unexpected quoted line:\n> ${text}`;
     }
 
-    const value = quoted(text);
+    const value = portedValue(lastKeyword, text);
 
     if (Result.isFailure(value)) {
       return value.failure;
