@@ -692,6 +692,55 @@ test("formats a display with the app's style", () => {
   ).toEqual([shiftedEach("{n, plural}", "=1", 1, "other", 2)]);
 });
 
+// The premise the next table relies on, asserted against the running Node: `::compact-short` formats 1000 and 1001 alike
+// in nb.
+test("Node's nb compact-short formats 1000 and 1001 alike", () => {
+  const compact = new Intl.NumberFormat("nb", { notation: "compact", compactDisplay: "short" });
+
+  expect(compact.format(1001)).toBe(compact.format(1000));
+});
+
+// Unit under test: the same judge's message and fix where both counts show the count without an offset, yet render one
+// text. Oracle: the premise above and the hand-written source texts, which the source's `offset:1` makes the check
+// format: the source renders 999 and 1,000 for 1000 and 1001, the translation one compact number for both. Neither the
+// offset nor a missing count explains that text, so neither is named.
+describe("PluralCountDropped where both counts show the count", () => {
+  const full = "show each count in full";
+
+  test.for([
+    [
+      "an arm of a plural",
+      "{n, plural, offset:1 =0 {No replies} =1 {1 reply} other {1 and # more replies}}",
+      "{n, plural, =0 {Ingen svar} =1 {1 svar} other {{n, number, ::compact-short} svar}}",
+      "{n, plural} arm `other` renders one text for 1000 and 1001, though it shows the count, where the source tells them apart",
+      `${full} in that arm (an unrounded {n, number}), or give the counts it covers arms of their own (\`=N\` for one number) in the msgstr in messages/nb.po`,
+    ],
+    [
+      "the whole message",
+      "{n, plural, offset:1 one {You and # other} other {You and # others}}",
+      "{n, number, ::compact-short} personer",
+      "the translation renders one text for n = 1000 and n = 1001, with no plural on n, though it shows the count, where the source tells them apart",
+      `${full} (an unrounded {n, number}) in the msgstr in messages/nb.po`,
+    ],
+    [
+      "an arm of another argument's select",
+      "{view, select, compact {{n, plural, offset:1 one {1 and # more} other {# more}}} other {{n, plural, one {# file} other {# files}}}}",
+      "{view, select, compact {{n, number, ::compact-short}} other {{n, plural, one {# fil} other {# filer}}}}",
+      "{view, select} arm `compact` renders one text for n = 1000 and n = 1001, with no plural on n, though it shows the count, where the source tells them apart",
+      `in that arm, ${full} (an unrounded {n, number}) in the msgstr in messages/nb.po`,
+    ],
+  ] as const)("%s", ([, source, translation, message, fix]) => {
+    const problems = judgeTranslation(
+      { source, context: undefined, translation, references: [], comments: [], flags: [] },
+      source,
+      sourceSlots(source),
+      { file: "messages/nb.po", locale: "nb", formats: resolveFormats(undefined) }
+    ).problems.map((problem) => ({ code: problem.code, message: problem.message, fix: problem.fix }));
+
+    expect(problems).toEqual([{ code: "PluralCountDropped", message, fix }]);
+  });
+});
+
 const exact = (selector: string, key: string, path: string) =>
   `ExactCaseDropped: the source's ${selector} arm \`${key}\` renders for ${path}, and the translation renders no \`${key}\` arm of a ${selector} there`;
 

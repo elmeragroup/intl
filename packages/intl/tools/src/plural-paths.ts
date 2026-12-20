@@ -70,12 +70,13 @@ export type DroppedCount = {
   /** The two smallest such counts of one text. */
   readonly witnesses: readonly [number, number];
   /**
-   * How the translation renders the two witnesses: it omits the count for both (`Hidden`), displays the same number for
-   * both after applying a plural offset (`Shifted`), or shows it for one alone (`Mixed`). For example, `=1 {{n, number}}`
-   * and `other {#}` under offset:1 both show 1 for 1 and 2; `=1 {1 treff}` and `other {# treff}` under offset:1 render
-   * "1 treff" for 1 without the count, and for 2 with it.
+   * How the translation renders the two witnesses: it omits the count for both (`Hidden`), shows it for both and less a
+   * plural offset for at least one (`Shifted`), shows it for both without an offset (`Shown`), or shows it for one alone
+   * (`Mixed`). For example, `=1 {{n, number}}` and `other {#}` under offset:1 both show 1 for 1 and 2; `=1 {1 treff}` and
+   * `other {# treff}` under offset:1 render "1 treff" for 1 without the count, and for 2 with it; `{n, number,
+   * ::compact-short}` shows 1000 and 1001 alike, where an offset elsewhere has the texts compared as formatted.
    */
-  readonly display: "Hidden" | "Shifted" | "Mixed";
+  readonly display: "Hidden" | "Shown" | "Shifted" | "Mixed";
   /**
    * Where the text renders: an arm of a plural on the argument both counts take (`Shared`); each count's own arm, when
    * they share none (`Each`); else, with no plural on the argument there, the innermost arm of another argument's
@@ -592,8 +593,13 @@ function escaped(text: string): string {
 
 type RenderedPath = { readonly path: Path; readonly source: Rendered; readonly translation: Rendered };
 
-// A count the source tells apart, with the arms the translation renders it through, and whether its text shows the count.
-type Witness = { readonly count: number; readonly entered: Entered; readonly display: "Hidden" | "Shown" };
+// A count the source tells apart, with the arms the translation renders it through, and whether its text shows the count:
+// not at all, only as it is (offset 0), or less an offset in at least one display.
+type Witness = {
+  readonly count: number;
+  readonly entered: Entered;
+  readonly display: "Hidden" | "Shown" | "Shifted";
+};
 
 // `PluralCountDropped`, per argument `A` and per value of every other argument (the path's other classes, held fixed):
 // the source tells a sampled count apart when no other count renders its text, whether it shows the count or not
@@ -616,7 +622,12 @@ function droppedCounts(
     );
     for (const group of held.values()) {
       for (const dropped of droppedIn(group, argument)) {
-        const id = JSON.stringify([argument, dropped.display, dropped.through]);
+        // A count shown for both, under an offset or not, is one finding, so its smallest witnesses win either way.
+        const id = JSON.stringify([
+          argument,
+          dropped.display === "Shown" ? "Shifted" : dropped.display,
+          dropped.through,
+        ]);
         const best = found.get(id)?.witnesses;
         const [first, second] = dropped.witnesses;
 
@@ -664,7 +675,7 @@ function droppedIn(group: ReadonlyArray<RenderedPath>, argument: string): Array<
   // Per translation text: the two smallest counts the source tells apart.
   const texts = new Map<string, ReadonlyArray<Witness>>();
   for (const { path, of, source, translation } of counted) {
-    const display: Witness["display"] = shows(translation) ? "Shown" : "Hidden";
+    const display = witnessDisplay(translation, argument);
     for (const count of compared(of)) {
       if (sourceTexts.get(textOf(source, path, count)) === 1) {
         const text = textOf(translation, path, count);
@@ -690,13 +701,24 @@ function droppedIn(group: ReadonlyArray<RenderedPath>, argument: string): Array<
   );
 }
 
-// How the translation renders the two witnesses, from whether each one's text shows the count.
-function pairDisplay(first: Witness, second: Witness): DroppedCount["display"] {
-  if (first.display !== second.display) {
-    return "Mixed";
+// Whether `rendered` shows the count of `argument`, and whether any display of it subtracts an offset.
+function witnessDisplay({ displays }: Rendered, argument: string): Witness["display"] {
+  const own = displays.filter((display) => display.argument === argument);
+
+  if (own.length === 0) {
+    return "Hidden";
   }
 
-  return first.display === "Hidden" ? "Hidden" : "Shifted";
+  return own.some((display) => display.offset !== 0) ? "Shifted" : "Shown";
+}
+
+// How the translation renders the two witnesses, from whether each one's text shows the count, and under an offset.
+function pairDisplay(first: Witness, second: Witness): DroppedCount["display"] {
+  if (first.display === "Hidden" || second.display === "Hidden") {
+    return first.display === second.display ? "Hidden" : "Mixed";
+  }
+
+  return first.display === "Shown" && second.display === "Shown" ? "Shown" : "Shifted";
 }
 
 // The text `rendered` renders for `count` of `argument`: its tokens, and the number each display shows, in the order

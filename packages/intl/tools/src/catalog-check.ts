@@ -472,17 +472,29 @@ function droppedCountText(
 ): Pick<Problem, "message" | "fix"> {
   const where = `where the source tells them apart`;
   const exact = `(\`=N\` for one number)`;
-  const addPlural = `show the count ({${argument}, number}), or select its words with a plural on ${argument}`;
-  const counts = `${argument} = ${first} and ${argument} = ${second}, with no plural on ${argument} and without showing it`;
+  // Both counts show the count, as it is, yet render one text: say so, and nothing of why (a rounding style, most often).
+  const shown = ", though it shows the count";
+  const full = `show each count in full`;
+  const unrounded = `(an unrounded {${argument}, number})`;
+  // With no plural on the argument there, no `#` shows it, so no offset shifts it.
+  const addPlural =
+    display === "Hidden"
+      ? `show the count ({${argument}, number}), or select its words with a plural on ${argument}`
+      : `${full} ${unrounded}`;
+  const counts = `${argument} = ${first} and ${argument} = ${second}, with no plural on ${argument}${
+    { Hidden: " and without showing it", Shown: shown, Shifted: "", Mixed: "" }[display]
+  }`;
   // Even a single large offset can round two counts to the same number.
   const how = {
     Hidden: " without showing the count",
+    Shown: shown,
     Shifted: " (both counts display the same number after applying the offset)",
     Mixed: "",
   }[display];
   const show = (arms: string) =>
     ({
       Hidden: `show the count in ${arms} (\`#\` or {${argument}, number})`,
+      Shown: `${full} in ${arms} ${unrounded}`,
       Shifted: `use {${argument}, number} in ${arms} to show the original count (\`#\` subtracts the plural's \`offset\`)`,
       Mixed: `use {${argument}, number} in ${arms} to show each count as it is`,
     })[display];

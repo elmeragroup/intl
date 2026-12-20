@@ -22,7 +22,7 @@ A reader of the translation cannot tell how many: "Ziele" for 0, 2 and 1000 goal
 
 ## Fix
 
-Show the count in the arm (`#`, or `{n, number}`), or give the counts it covers arms of their own: the locale's categories (Russian `few` and `many`), or an exact `=N` for one number (`=0 {keine Ziele}`). If applying an offset makes two counts display the same number, use `{n, number}` to display the original count.
+Show the count in the arm (`#`, or `{n, number}`), or give the counts it covers arms of their own: the locale's categories (Russian `few` and `many`), or an exact `=N` for one number (`=0 {keine Ziele}`). If applying an offset makes two counts display the same number, use `{n, number}` to display the original count. Where the check formats the numbers it compares, a style that rounds, such as `::compact-short`, can also display two counts alike without any offset; show each count in full with an unrounded `{n, number}`.
 
 ## Example
 
