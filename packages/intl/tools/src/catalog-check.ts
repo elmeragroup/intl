@@ -449,7 +449,7 @@ export function judgeTranslation(
   }
 
   if (source._tag === "Slots") {
-    problems.push(...pathProblems(source.ast, translated.ast, where));
+    problems.push(...pathProblems(source.ast, translated.ast, { ...where, formats: at.formats }));
   }
 
   const compiled = compileMessage(translated.ast, at.locale, at.formats, createStyleTable());
@@ -467,20 +467,43 @@ const armSelector = ({ argument, kind }: Arm) =>
 
 // A `PluralCountDropped`'s message and fix, naming where the one text renders.
 function droppedCountText(
-  { argument, witnesses: [first, second], through }: DroppedCount,
+  { argument, witnesses: [first, second], display, through }: DroppedCount,
   file: string
 ): Pick<Problem, "message" | "fix"> {
   const where = `where the source tells them apart`;
-  const shown = `(\`#\` or {${argument}, number})`;
   const exact = `(\`=N\` for one number)`;
-  const addPlural = `show the count ({${argument}, number}), or select its words with a plural on ${argument}`;
-  const counts = `${argument} = ${first} and ${argument} = ${second}, with no plural on ${argument} and without showing it`;
+  // Both counts show the count, as it is, yet render one text: say so, and nothing of why (a rounding style, most often).
+  const shown = ", though it shows the count";
+  const full = `show each count in full`;
+  const unrounded = `(an unrounded {${argument}, number})`;
+  // With no plural on the argument there, no `#` shows it, so no offset shifts it.
+  const addPlural =
+    display === "Hidden"
+      ? `show the count ({${argument}, number}), or select its words with a plural on ${argument}`
+      : `${full} ${unrounded}`;
+  const counts = `${argument} = ${first} and ${argument} = ${second}, with no plural on ${argument}${
+    { Hidden: " and without showing it", Shown: shown, Shifted: "", Mixed: "" }[display]
+  }`;
+  // Even a single large offset can round two counts to the same number.
+  const how = {
+    Hidden: " without showing the count",
+    Shown: shown,
+    Shifted: " (both counts display the same number after applying the offset)",
+    Mixed: "",
+  }[display];
+  const show = (arms: string) =>
+    ({
+      Hidden: `show the count in ${arms} (\`#\` or {${argument}, number})`,
+      Shown: `${full} in ${arms} ${unrounded}`,
+      Shifted: `use {${argument}, number} in ${arms} to show the original count (\`#\` subtracts the plural's \`offset\`)`,
+      Mixed: `use {${argument}, number} in ${arms} to show each count as it is`,
+    })[display];
 
   switch (through._tag) {
     case "Shared":
       return {
-        message: `${armSelector(through.arm)} arm \`${through.arm.key}\` renders one text for ${first} and ${second} without showing the count, ${where}`,
-        fix: `show the count in that arm ${shown}, or give the counts it covers arms of their own ${exact} in the msgstr in ${file}`,
+        message: `${armSelector(through.arm)} arm \`${through.arm.key}\` renders one text for ${first} and ${second}${how}, ${where}`,
+        fix: `${show("that arm")}, or give the counts it covers arms of their own ${exact} in the msgstr in ${file}`,
       };
     case "Each": {
       const [one, other] = through.arms;
@@ -490,8 +513,8 @@ function droppedCountText(
           : `${armSelector(one)} arm \`${one.key}\` for ${first} and ${armSelector(other)} arm \`${other.key}\` for ${second}`;
 
       return {
-        message: `${arms} render one text without showing the count, ${where}`,
-        fix: `show the count in those arms ${shown}, or give the counts they cover arms of their own ${exact} in the msgstr in ${file}`,
+        message: `${arms} render one text${how}, ${where}`,
+        fix: `${show("those arms")}, or give the counts they cover arms of their own ${exact} in the msgstr in ${file}`,
       };
     }
     case "Branch":
@@ -511,9 +534,17 @@ function droppedCountText(
 function pathProblems(
   source: ReadonlyArray<MessageFormatElement>,
   translation: ReadonlyArray<MessageFormatElement>,
-  at: { readonly file: string; readonly locale: string; readonly key: string }
+  {
+    formats,
+    ...at
+  }: {
+    readonly file: string;
+    readonly locale: string;
+    readonly key: string;
+    readonly formats: ResolvedFormats;
+  }
 ): Array<Problem> {
-  const judged = judgePluralPaths(source, translation, at.locale);
+  const judged = judgePluralPaths(source, translation, at.locale, formats);
 
   if (judged._tag === "StoodDown") {
     return [];

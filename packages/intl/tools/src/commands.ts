@@ -2,6 +2,7 @@
 // is an effect over its edges (the scan, the formats module, the catalogs' reads and writes); what it decides from what
 // it read is pure, in `catalog-plan.ts` and `catalog-check.ts`. `extract`'s sync is `catalog-sync.ts`'s.
 import * as Effect from "effect/Effect";
+import { createHash } from "node:crypto";
 import { relative } from "node:path";
 
 import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
@@ -62,7 +63,10 @@ export const runExtract = /* @__PURE__ */ Effect.fn("elmera-intl.extract")(funct
  * source message is present and translated, no entry is obsolete, every msgid and msgstr parses, each translation
  * keeps its source's arguments and tags, no two keys share a wire key, the serializer version matches, every source
  * and translation dry-formats with the app's `formats` (reported beside the other rules' problems), and, once all of
- * that passed, each locale's catalog (and the English one) compiles whole, as the loaders will compile it.
+ * that passed, each locale's catalog (and the English one) compiles whole, as the loaders will compile it. Each
+ * catalog is read once for the rules and again for each compile; a compile read that differs from the rules' is
+ * reported (`CatalogChanged`) and not compiled. That catches a catalog changed between its own reads, not a set of
+ * catalogs that never existed together: one changed and changed back between them reads as unchanged.
  *
  * @param config - The project config.
  * @returns Every problem found, each naming its fix, and the arms the compile does not reach, with the source files
@@ -105,8 +109,12 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   }
 
   const problems: Array<Problem> = [...sources.problems];
+  // Each catalog's bytes as the rules read them, by path, as a digest: one catalog is held at a time.
+  const checked = new Map<string, string>();
   for (const locale of config.locales) {
-    problems.push(...checkLocale(yield* readCatalog(config, locale), sources.compiled, resolved));
+    const catalog = yield* readCatalog(config, locale);
+    checked.set(catalog.path, digestOf(catalog.bytes));
+    problems.push(...checkLocale(catalog, sources.compiled, resolved));
   }
 
   if (problems.length > 0) {
@@ -118,9 +126,10 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   // configured compiles from the first locale's PO: every PO holds the same msgids once in sync.
   const files = yield* CatalogFiles;
   const unreachable: Array<UnreachableArm> = [];
-  // The catalogs found not UTF-8 at a compile's read: reported once each, and not read again (`en` may compile from
-  // one), so a later read of a file removed meanwhile cannot crash the run and lose the problem.
-  const notUtf8 = new Set<string>();
+  // The catalogs refused at a compile's read, not UTF-8 or changed since the rules read them: reported once each, and
+  // not read again (`en` may compile from one), so a later read of a file removed meanwhile cannot crash the run and
+  // lose the problem.
+  const refused = new Set<string>();
   // `locale` is the one compiled for; `catalogLocale` the one whose PO it compiles from, which diagnostics name.
   const own = config.locales.map((locale) => ({ locale, catalogLocale: locale }));
   const compiles = config.locales.some(isSourceLocale)
@@ -129,17 +138,25 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   for (const { locale, catalogLocale } of compiles) {
     const path = catalogPath(config, catalogLocale);
 
-    if (notUtf8.has(path)) {
+    if (refused.has(path)) {
       continue;
     }
 
     const file = relative(config.root, path);
-    const text = decodeUtf8(yield* files.readExisting(path));
+    const bytes = yield* files.readExisting(path);
+    const text = decodeUtf8(bytes);
 
     // Read again, it may have been saved in another encoding since the rules read it.
     if (text === undefined) {
-      notUtf8.add(path);
+      refused.add(path);
       problems.push(notUtf8Problem({ file, locale: catalogLocale }));
+      continue;
+    }
+
+    // Or saved otherwise, or replaced through a link on its path: the rules passed on other bytes.
+    if (digestOf(bytes) !== checked.get(path)) {
+      refused.add(path);
+      problems.push(catalogChangedDuringCheck({ file, locale: catalogLocale }));
       continue;
     }
 
@@ -153,3 +170,20 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
     sources: read,
   } satisfies CheckRun;
 });
+
+// A catalog's bytes as a digest, absent included, for telling whether a later read of it read the same.
+function digestOf(bytes: Uint8Array | undefined): string {
+  return bytes === undefined ? "" : createHash("sha256").update(bytes).digest("base64");
+}
+
+// The problem that a catalog's compile read differs from its rules' read: the rules' verdict is of other bytes, so the
+// compile is skipped. The message states only what was observed; what can cause it is on the problem's page.
+function catalogChangedDuringCheck(at: { readonly file: string; readonly locale: string }): Problem {
+  return {
+    code: "CatalogChanged",
+    message: `${at.locale}'s catalog ${at.file} changed between validation and compilation, so check did not compile it`,
+    fix: "run `elmera-intl check` again after the catalogs stop changing",
+    file: at.file,
+    locale: at.locale,
+  };
+}

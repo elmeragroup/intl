@@ -19,8 +19,15 @@ import {
   unwrap,
   VALUE_TRANSPARENT,
 } from "./bindings.ts";
-import type { MessageReader, StaticName, StaticValueOf } from "./extract-message.ts";
-import { extractMsg, extractT, literalValue, propertyKey, stringValue } from "./extract-message.ts";
+import type { MessageForm, MessageReader, StaticName, StaticValueOf } from "./extract-message.ts";
+import {
+  declarationFailure,
+  extractMsg,
+  extractT,
+  literalValue,
+  propertyKey,
+  stringValue,
+} from "./extract-message.ts";
 import type { Scope, ScopeTree } from "./scopes.ts";
 import { analyzeScopes, resolveName } from "./scopes.ts";
 import type { SourcePosition } from "./source-position.ts";
@@ -951,7 +958,7 @@ class Extraction {
         if (source === undefined || first === undefined) {
           this.fail(node, "t() takes a string literal; for a msg() descriptor use t.from(descriptor)");
         } else {
-          this.push(source, undefined, []);
+          this.push(node, "t()", source, undefined, []);
         }
       } else if (callee.name === "t") {
         // In every file, a t rooted in an app import may be the package's translator, returned by a wrapper the
@@ -1004,7 +1011,7 @@ class Extraction {
     const source = literalValue(first);
 
     if (source !== undefined && first !== undefined) {
-      this.push(source, undefined, []);
+      this.push(node, ".t()", source, undefined, []);
     } else {
       this.fail(node, ".t() takes a string literal; for a msg() descriptor use .t.from(descriptor)");
     }
@@ -1019,7 +1026,21 @@ class Extraction {
     );
   }
 
-  private push(source: string, context: string | undefined, tags: ReadonlyArray<string>): void {
+  private push(
+    node: Node,
+    form: MessageForm,
+    source: string,
+    context: string | undefined,
+    tags: ReadonlyArray<string>
+  ): void {
+    const failure = declarationFailure(form, source, context);
+
+    if (failure !== undefined) {
+      this.fail(node, failure);
+
+      return;
+    }
+
     // Every message is read while its call (or `<T>`'s jsx call) is the node being visited.
     this.offsets?.push(this.ancestors.at(-1)?.start ?? 0);
     this.messages.push({ key: keyOf(source, context), source, context, tags });
@@ -1031,8 +1052,8 @@ class Extraction {
       fail: (node, message) => {
         this.fail(node, message);
       },
-      push: (source, context, tags) => {
-        this.push(source, context, tags);
+      push: (node, form, source, context, tags) => {
+        this.push(node, form, source, context, tags);
       },
       isJsxCall: (node): node is CallExpression => this.isJsxCall(node),
       isPackageBinding: (node, name) => this.isPackageBinding(node, name),

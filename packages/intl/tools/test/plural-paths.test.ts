@@ -48,12 +48,12 @@ describe("the categories the outcomes rely on", () => {
   );
 });
 
-const judge = (source: string, translation: string, locale: string) =>
+const judge = (source: string, translation: string, locale: string, formats = resolveFormats(undefined)) =>
   judgeTranslation(
     { source, context: undefined, translation, references: [], comments: [], flags: [] },
     source,
     sourceSlots(source),
-    { file: `messages/${locale}.po`, locale, formats: resolveFormats(undefined) }
+    { file: `messages/${locale}.po`, locale, formats }
   )
     .problems.filter(({ code }) => code === "PluralCountDropped" || code === "ExactCaseDropped")
     .map(({ code, message }) => `${code}: ${message}`);
@@ -73,8 +73,36 @@ const droppedEach = (
 const droppedBranch = (selector: string, key: string, argument: string, first: number, second: number) =>
   `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${argument} = ${first} and ${argument} = ${second}, with no plural on ${argument} and without showing it, where the source tells them apart`;
 
+const shiftedShared = (selector: string, key: string, first: number, second: number) =>
+  `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${first} and ${second} (both counts display the same number after applying the offset), where the source tells them apart`;
+
+const shiftedEach = (
+  selector: string,
+  first: string,
+  firstCount: number,
+  second: string,
+  secondCount: number
+) =>
+  `PluralCountDropped: ${selector} arms \`${first}\` for ${firstCount} and \`${second}\` for ${secondCount} render one text (both counts display the same number after applying the offset), where the source tells them apart`;
+
+// One witness shows the count and the other does not: neither "without showing the count" nor "both counts display".
+const mixedShared = (selector: string, key: string, first: number, second: number) =>
+  `PluralCountDropped: ${selector} arm \`${key}\` renders one text for ${first} and ${second}, where the source tells them apart`;
+
+const mixedEach = (
+  selector: string,
+  first: string,
+  firstCount: number,
+  second: string,
+  secondCount: number
+) =>
+  `PluralCountDropped: ${selector} arms \`${first}\` for ${firstCount} and \`${second}\` for ${secondCount} render one text, where the source tells them apart`;
+
 const GOALS = "{n, plural, one {# goal} other {# goals}}";
 const FILES = "{n, plural, one {# file} other {# files}}";
+// m's `=2` arm shows m under two offsets for n = 1 and n = 2, and n itself past them.
+const ROUNDED_M =
+  "{m, plural, =2 {{n, plural, =1 {{m, plural, offset:-9007199254740990 other {#}}} =2 {{m, plural, offset:-9007199254740991 other {#}}} other {{n, number} / {m, number}}}} other {{n, number} / #}}";
 
 describe("PluralCountDropped", () => {
   test.for([
@@ -479,6 +507,156 @@ describe("PluralCountDropped", () => {
       '{n, plural, =0 {\u00012\u0002m\u00020\u0002"s:integer"\u0001} one {{m, number, integer}} other {# Ziele {m, number}}}',
       [],
     ],
+    // A `#` displays the count less its plural's offset, `{n, number}` the count itself (icu.ts `OP_POUND1`, `OP_NUM`).
+    // The witness's: `=1 {{n, number} treff}` renders "1 treff" for 1, and `other {# treff}` under offset:1 renders
+    // "1 treff" for 2, where the source renders "1 result" and "2 results".
+    [
+      "{n, number} in one arm and a # under offset:1 in another, one text",
+      "{n, plural, one {# result} other {# results}}",
+      "nb",
+      "{n, plural, offset:1 =0 {Ingen treff} =1 {{n, number} treff} other {# treff}}",
+      [shiftedEach("{n, plural}", "=1", 1, "other", 2)],
+    ],
+    // The same past the smallest counts of each arm: `=5` renders "5 treff" for 5, and `other` renders it for 6.
+    [
+      "{n, number} in an =N arm and a # under offset:1, one text past the smallest counts",
+      "{n, plural, one {# result} other {# results}}",
+      "nb",
+      "{n, plural, offset:1 =0 {Ingen treff} =5 {{n, number} treff} other {# treff}}",
+      [shiftedEach("{n, plural}", "=5", 5, "other", 6)],
+    ],
+    // Both counts take the outer `other`: the inner `=1` shows 1, the inner `other` under offset:1 shows 2 - 1.
+    [
+      "{n, number} and a # under offset:1 in arms of an inner plural, one text",
+      "{n, plural, one {# result} other {# results}}",
+      "nb",
+      "{n, plural, other {{n, plural, offset:1 =1 {{n, number} treff} other {# treff}}}}",
+      [shiftedShared("{n, plural}", "other", 1, 2)],
+    ],
+    // The source renders "1 hits" for 1 and for 2 the same way, so it tells them not apart, and the translation may not.
+    [
+      "{n, number} and a # under offset:1 in the source, one text",
+      "{n, plural, offset:1 =1 {{n, number} hits} other {# hits}}",
+      "nb",
+      "{n, plural, offset:1 =1 {{n, number} treff} other {# treff}}",
+      [],
+    ],
+    // The same source, and a translation without the count for 1 and 2 ("ett treff"): the source renders "1 hits" for
+    // both, so it tells neither apart, though it shows the count.
+    [
+      "{n, number} and a # under offset:1 in the source, one text without the count",
+      "{n, plural, offset:1 =1 {{n, number} hits} other {# hits}}",
+      "nb",
+      "{n, plural, =1 {ett treff} =2 {ett treff} other {# treff}}",
+      [],
+    ],
+    // 1 + 9007199254740991 and 2 + 9007199254740991 round to one number, so the `#` shows 1 and 2 alike, but the second
+    // display shows each as it is: "9,007,199,254,740,992 / 1" and "9,007,199,254,740,992 / 2" are two texts.
+    [
+      "a # under an offset that rounds two counts alike, beside the count itself",
+      "{n, plural, other {# results}}",
+      "nb",
+      "{n, plural, offset:-9007199254740991 =0 {{n, number} / {n, number}} other {# / {n, number}}}",
+      [],
+    ],
+    // A display renders as the runtime formats it, beside the literal text: the source renders "1 hit" for 1 (`=1`'s
+    // literal) and for 2 (`#` under offset:1 shows 2 - 1), so it tells them not apart, and the translation may not.
+    [
+      "a literal number in one arm and a # under offset:1 in the source, one text",
+      "{n, plural, offset:1 =1 {1 hit} other {# hit}}",
+      "nb",
+      "{n, plural, offset:1 =1 {{n, number} treff} other {# treff}}",
+      [],
+    ],
+    // `{n, number, integer}` formats 1 as "1", as `#` under offset:1 formats 2 - 1: the source renders "1 file" for 1 and
+    // 2, so the translation may render "1 Datei" for both.
+    [
+      "{n, number, integer} and a # under offset:1 in the source, one text",
+      "{n, plural, offset:1 =1 {{n, number, integer} file} other {# file}}",
+      "de",
+      "{n, plural, offset:1 =1 {{n, number} Datei} other {# Datei}}",
+      [],
+    ],
+    // The same in the translation: "1 Datei" for 1 and 2, where the source renders "1 file" and "2 files".
+    [
+      "{n, number, integer} and a # under offset:1 in the translation, one text",
+      FILES,
+      "de",
+      "{n, plural, offset:1 =1 {{n, number, integer} Datei} other {# Datei}}",
+      [shiftedEach("{n, plural}", "=1", 1, "other", 2)],
+    ],
+    // m held at 2 (its `=2` arm): the source's two `#` on m show 2 + 9007199254740990 and 2 + 9007199254740991, which
+    // round to one number, so it renders "1 / 9,007,199,254,740,992" for n = 1 and n = 2; the translation renders
+    // "1 von 2" for both.
+    [
+      "a held argument shown under two offsets that round to one number, one text",
+      "{m, plural, =2 {{n, plural, offset:1 =1 {{n, number} / {m, plural, offset:-9007199254740990 other {#}}} other {# / {m, plural, offset:-9007199254740991 other {#}}}}} other {{n, number} / #}}",
+      "de",
+      "{m, plural, =2 {{n, plural, offset:1 =1 {{n, number} von {m, number}} other {# von {m, number}}}} other {{n, number} von #}}",
+      [],
+    ],
+    // The witnesses are the two smallest counts, 0 and 1, and neither arm shows the count ("1 treff" is literal text);
+    // that `other`'s `#` under offset:1 also renders "1 treff" for 2 is no part of the pair.
+    [
+      "two literal arms and a # under offset:1, one text, the smallest pair hidden",
+      "{n, plural, one {# result} other {# results}}",
+      "nb",
+      "{n, plural, offset:1 =0 {1 treff} =1 {1 treff} other {# treff}}",
+      [droppedEach("{n, plural}", "=0", 0, "=1", 1)],
+    ],
+    // The pair is 1, whose `=1` renders the literal "1 treff", and 2, whose `#` under offset:1 shows 2 - 1: one witness
+    // hides the count and the other shows it.
+    [
+      "a literal arm and a # under offset:1, one text",
+      "{n, plural, one {# result} other {# results}}",
+      "nb",
+      "{n, plural, offset:1 =0 {Ingen} =1 {1 treff} other {# treff}}",
+      [mixedEach("{n, plural}", "=1", 1, "other", 2)],
+    ],
+    // The same inside one outer arm both counts take.
+    [
+      "a literal arm and a # under offset:1 of an inner plural, one text",
+      "{n, plural, one {# result} other {# results}}",
+      "nb",
+      "{n, plural, other {{n, plural, offset:1 =1 {1 treff} other {# treff}}}}",
+      [mixedShared("{n, plural}", "other", 1, 2)],
+    ],
+    // m held at 2, its `=2` arm's value, alone: no other m is tried with each n. Only m's displays have an offset, and
+    // m + 9007199254740990 and m + 9007199254740991 round to one number, so the source renders one text for n = 1 and
+    // n = 2, as the translation does.
+    [
+      "a held argument shown under offsets that round to one number, in the source",
+      ROUNDED_M,
+      "de",
+      "{m, plural, =2 {{n, plural, =1 {eins} =2 {eins} other {{n, number} von {m, number}}}} other {{n, number} von #}}",
+      [],
+    ],
+    // The same message as the translation: it renders one text for n = 1 and n = 2, where the source renders
+    // "1 result of 2" and "2 results of 2".
+    [
+      "a held argument shown under offsets that round to one number, in the translation",
+      "{m, plural, =2 {{n, plural, one {# result of {m, number}} other {# results of {m, number}}}} other {{n, number} / #}}",
+      "de",
+      ROUNDED_M,
+      [droppedEach("{n, plural}", "=1", 1, "=2", 2)],
+    ],
+    // The source tells 1 apart ("One result") but not 2 ("Results" for every count past 1): as where the translation
+    // shows no count, two counts the source tells apart are needed, and "1 treff" for 1 and 2 has one.
+    [
+      "{n, number} and a # under offset:1 where the source tells one of the counts apart",
+      "{n, plural, one {One result} other {Results}}",
+      "nb",
+      "{n, plural, offset:1 =1 {{n, number} treff} other {# treff}}",
+      [],
+    ],
+    // Two displays of n whose offsets differ by another amount in each: "1 treff av 1" for 1, "1 treff av 2" for 2.
+    [
+      "two displays of the count under offsets that differ per display, two texts",
+      "{n, plural, one {# result} other {# results}}",
+      "nb",
+      "{n, plural, offset:1 =1 {{n, number} treff av {n, number}} other {# treff av {n, number}}}",
+      [],
+    ],
     // ja selects `other` alone; the source tells only 1 apart ("You have a message"), so one text for every count passes.
     [
       "ja other for a source telling only 1 apart",
@@ -497,6 +675,69 @@ describe("PluralCountDropped", () => {
     ],
   ] as const)("%s", ([, source, locale, translation, expected]) => {
     expect(judge(source, translation, locale)).toEqual(expected);
+  });
+});
+
+// Unit under test: the same judge, with the app's formats. Oracle: the runtime's `integer` style merged with the app's
+// override, `minimumIntegerDigits: 2`: the source renders "01 file" for 1 and "1 file" for 2 (`#` under offset:1 takes the
+// default format), so it tells them apart, and the translation renders "1 Datei" for both.
+test("formats a display with the app's style", () => {
+  expect(
+    judge(
+      "{n, plural, offset:1 =1 {{n, number, integer} file} other {# file}}",
+      "{n, plural, offset:1 =1 {{n, number} Datei} other {# Datei}}",
+      "de",
+      resolveFormats({ number: { integer: { minimumIntegerDigits: 2 } } })
+    )
+  ).toEqual([shiftedEach("{n, plural}", "=1", 1, "other", 2)]);
+});
+
+// The premise the next table relies on, asserted against the running Node: `::compact-short` formats 1000 and 1001 alike
+// in nb.
+test("Node's nb compact-short formats 1000 and 1001 alike", () => {
+  const compact = new Intl.NumberFormat("nb", { notation: "compact", compactDisplay: "short" });
+
+  expect(compact.format(1001)).toBe(compact.format(1000));
+});
+
+// Unit under test: the same judge's message and fix where both counts show the count without an offset, yet render one
+// text. Oracle: the premise above and the hand-written source texts, which the source's `offset:1` makes the check
+// format: the source renders 999 and 1,000 for 1000 and 1001, the translation one compact number for both. Neither the
+// offset nor a missing count explains that text, so neither is named.
+describe("PluralCountDropped where both counts show the count", () => {
+  const full = "show each count in full";
+
+  test.for([
+    [
+      "an arm of a plural",
+      "{n, plural, offset:1 =0 {No replies} =1 {1 reply} other {1 and # more replies}}",
+      "{n, plural, =0 {Ingen svar} =1 {1 svar} other {{n, number, ::compact-short} svar}}",
+      "{n, plural} arm `other` renders one text for 1000 and 1001, though it shows the count, where the source tells them apart",
+      `${full} in that arm (an unrounded {n, number}), or give the counts it covers arms of their own (\`=N\` for one number) in the msgstr in messages/nb.po`,
+    ],
+    [
+      "the whole message",
+      "{n, plural, offset:1 one {You and # other} other {You and # others}}",
+      "{n, number, ::compact-short} personer",
+      "the translation renders one text for n = 1000 and n = 1001, with no plural on n, though it shows the count, where the source tells them apart",
+      `${full} (an unrounded {n, number}) in the msgstr in messages/nb.po`,
+    ],
+    [
+      "an arm of another argument's select",
+      "{view, select, compact {{n, plural, offset:1 one {1 and # more} other {# more}}} other {{n, plural, one {# file} other {# files}}}}",
+      "{view, select, compact {{n, number, ::compact-short}} other {{n, plural, one {# fil} other {# filer}}}}",
+      "{view, select} arm `compact` renders one text for n = 1000 and n = 1001, with no plural on n, though it shows the count, where the source tells them apart",
+      `in that arm, ${full} (an unrounded {n, number}) in the msgstr in messages/nb.po`,
+    ],
+  ] as const)("%s", ([, source, translation, message, fix]) => {
+    const problems = judgeTranslation(
+      { source, context: undefined, translation, references: [], comments: [], flags: [] },
+      source,
+      sourceSlots(source),
+      { file: "messages/nb.po", locale: "nb", formats: resolveFormats(undefined) }
+    ).problems.map((problem) => ({ code: problem.code, message: problem.message, fix: problem.fix }));
+
+    expect(problems).toEqual([{ code: "PluralCountDropped", message, fix }]);
   });
 });
 

@@ -5,7 +5,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { Buffer } from "node:buffer";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { CatalogFiles } from "../src/catalog-files";
 import type { OneShotCommand } from "../src/command-run";
@@ -47,13 +47,14 @@ const run = (
   );
 };
 
-// Node's catalog files, running `after` once, right after the first `operation` on nb.
+// Node's catalog files, running `after` once, right after the first `operation` on `file` (nb's).
 const afterFirst = (
   project: Project,
   operation: Operation,
-  after: () => void
+  after: () => void,
+  file = "messages/nb.po"
 ): Layer.Layer<CatalogFiles, never, FileSystem.FileSystem> => {
-  const nb = project.path("messages/nb.po");
+  const nb = project.path(file);
   let done = false;
   const hook = (path: string) =>
     Effect.sync(() => {
@@ -74,11 +75,12 @@ const afterFirst = (
 };
 
 // `check` reads each PO where its rules read it and again for each compile (its locale's, and the English pass from
-// the first locale's), as the loaders will read it: a PO removed or replaced in between is judged as it is at the
-// compile. Unit under test: `oneShot("check")`, the in-process run the hosts share, on the project's services on Node
-// with a hook after one read of nb. Oracle: the layer 4 check, by hand (62bfdb1): a PO removed after its first read, or after the
-// Norwegian compile's, crashes with the next read's ENOENT; a malformed one swapped in is a CatalogInvalid problem
-// (the English pass's, after the Norwegian compile).
+// the first locale's), as the loaders will read it: a PO removed in between fails that read, and one replaced in
+// between is not the PO the rules passed. Unit under test: `oneShot("check")`, the in-process run the hosts share, on
+// the project's services on Node with a hook after one read of nb. Oracle: the layer 4 check, by hand (62bfdb1): a PO
+// removed after its first read, or after the Norwegian compile's, crashes with the next read's ENOENT; and the contract
+// by hand: a malformed one swapped in is CatalogChanged at the next read (the English pass's, after the Norwegian
+// compile), reported once and compiled by no pass.
 describe("check reads each catalog again to compile it", () => {
   // Extracts the seeded project and translates its one message, so check passes as it stands.
   const synced = Effect.fnUntraced(function* (project: Project) {
@@ -112,29 +114,107 @@ describe("check reads each catalog again to compile it", () => {
     })
   );
 
-  it.effect.each(MOMENTS)("reports a malformed PO swapped in after $when", ({ operation }, { project }) =>
-    Effect.gen(function* () {
-      yield* synced(project);
-      const { exit, output } = yield* run(
-        project,
-        "check",
-        afterFirst(project, operation, () => {
-          project.write("messages/nb.po", `${project.read("messages/nb.po")}msgid "Broken\n`);
-        })
-      );
+  it.effect.each(MOMENTS)(
+    "reports a malformed PO swapped in after $when as changed",
+    ({ operation }, { project }) =>
+      Effect.gen(function* () {
+        yield* synced(project);
+        const { exit, output } = yield* run(
+          project,
+          "check",
+          afterFirst(project, operation, () => {
+            project.write("messages/nb.po", `${project.read("messages/nb.po")}msgid "Broken\n`);
+          })
+        );
 
-      expect(output).toContain("CatalogInvalid");
-      expect(exit).toEqual(Exit.succeed("problems"));
+        expect({ exit, output }).toEqual({
+          exit: Exit.succeed("problems"),
+          output:
+            "messages/nb.po: CatalogChanged: nb's catalog messages/nb.po changed between validation and compilation, so check did not compile it\n" +
+            "  fix: run `elmera-intl check` again after the catalogs stop changing\n" +
+            "1 messages; 1 problem(s)\n",
+        });
+      })
+  );
+});
+
+// Catalogs reached through a directory link that a deploy retargets from one revision to the next while `check` reads
+// them. Revision A translates only nb, B only sv, each catalog with its own locale's header: each fails `check` alone,
+// on the locale it leaves untranslated (asserted first). Retargeted right after the rules read A's nb, the rules read
+// B's sv, and both rules pass; the compile then reads B's nb, where an untranslated entry compiles as English. Unit
+// under test: `oneShot("check")` on the project's services on Node, with that retarget after nb's first read. Oracle:
+// the contract by hand: no run over two revisions that each fail passes, and nb's compile read, which differs from its
+// rules' read, is the change `check` reports (`CatalogChanged`, exit 1).
+describe("check reads catalogs whose directory a link retargets meanwhile", () => {
+  it.effect("reports the catalog that changed between its reads", ({ project }) =>
+    Effect.gen(function* () {
+      const config = (catalogs: string) =>
+        project.write(
+          "elmera-intl.json",
+          JSON.stringify({ include: ["src/**/*.{ts,tsx}"], catalogs, locales: ["nb", "sv"] })
+        );
+      const translate = (from: string, to: string, text: string) =>
+        project.write(
+          to,
+          project.read(from).replace(`msgid "Hello"\nmsgstr ""`, `msgid "Hello"\nmsgstr "${text}"`)
+        );
+      config("b/{locale}.po");
+      yield* run(project, "extract", CatalogFiles.layer());
+      config("a/{locale}.po");
+      yield* run(project, "extract", CatalogFiles.layer());
+      translate("a/nb.po", "a/nb.po", "Hei");
+      translate("b/sv.po", "b/sv.po", "Hej");
+      config("current/{locale}.po");
+      const alone = [];
+      for (const revision of ["a", "b"]) {
+        rmSync(project.path("current"), { force: true });
+        symlinkSync(revision, project.path("current"));
+        const { exit, output } = yield* run(project, "check", CatalogFiles.layer());
+        alone.push({ exit, problems: output.split("\n").filter((line) => line.startsWith("current/")) });
+      }
+      rmSync(project.path("current"));
+      symlinkSync("a", project.path("current"));
+      let retargeted = false;
+      const files = afterFirst(
+        project,
+        "read",
+        () => {
+          retargeted = true;
+          symlinkSync("b", project.path("next"));
+          renameSync(project.path("next"), project.path("current"));
+        },
+        "current/nb.po"
+      );
+      const { exit, output } = yield* run(project, "check", files);
+
+      expect({ alone, retargeted, exit, output }).toEqual({
+        alone: [
+          {
+            exit: Exit.succeed("problems"),
+            problems: [`current/sv.po: TranslationMissing: untranslated ["Hello"]`],
+          },
+          {
+            exit: Exit.succeed("problems"),
+            problems: [`current/nb.po: TranslationMissing: untranslated ["Hello"]`],
+          },
+        ],
+        retargeted: true,
+        exit: Exit.succeed("problems"),
+        output:
+          "current/nb.po: CatalogChanged: nb's catalog current/nb.po changed between validation and compilation, so check did not compile it\n" +
+          "  fix: run `elmera-intl check` again after the catalogs stop changing\n" +
+          "1 messages; 1 problem(s)\n",
+      });
     })
   );
 });
 
 // With `en` configured after `nb`, `check` compiles `en` from its own PO, `en.po`, never from the first locale's. Unit
 // under test: `oneShot("check")` on the project's services on Node, a malformed `en.po` swapped in right after the
-// rules read it. Oracle: the contract by hand: the compile reads `en.po` again, so the malformed text is a
-// CatalogInvalid naming `messages/en.po` (compiled from `nb.po`, `en` would pass).
+// rules read it. Oracle: the contract by hand: the compile reads `en.po` again, so the swap is a CatalogChanged naming
+// `messages/en.po` (compiled from `nb.po`, which no hook changes, `en` would pass).
 describe("check compiles a configured en from en.po", () => {
-  it.effect("reports a malformed en.po swapped in after its first read", ({ project }) =>
+  it.effect("reports an en.po swapped in after its first read as changed", ({ project }) =>
     Effect.gen(function* () {
       project.write(
         "elmera-intl.json",
@@ -164,7 +244,7 @@ describe("check compiles a configured en from en.po", () => {
       const { exit, output } = yield* run(project, "check", files);
 
       expect(swapped).toBe(true);
-      expect(output).toContain("messages/en.po: CatalogInvalid");
+      expect(output).toContain("messages/en.po: CatalogChanged");
       expect(exit).toEqual(Exit.succeed("problems"));
     })
   );

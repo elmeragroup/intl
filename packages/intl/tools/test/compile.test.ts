@@ -360,3 +360,21 @@ describe("loadCatalog", () => {
     }
   });
 });
+
+// Unit under test: compileCatalog on a catalog whose first entry after the header has a context holding U+0004 and an
+// empty msgid and msgstr. Oracle: the catalog key, `keyOf`, which joins a context and its source with U+0004, so that
+// context could name another message; a header has no context (GNU msgcat), so the entry is read, and refused.
+it("refuses U+0004 in the context of a first entry with an empty msgid", () => {
+  const text = `${po("nb", [])}\nmsgctxt "verb\u0004Open"\nmsgid ""\nmsgstr ""\n\nmsgctxt "verb"\nmsgid "Open"\nmsgstr "Åpne"\n`;
+  const compiled = compileCatalog(text, "nb");
+
+  expect(compiled._tag === "Compiled" ? compiled.catalog : compiled.problems).toEqual([
+    {
+      key: "",
+      pass: "po",
+      reason:
+        'msgctxt "verb\\u0004Open" holds U+0004, which separates a context from its source in the catalog key, so it could name another message; remove the character',
+      english: false,
+    },
+  ]);
+});

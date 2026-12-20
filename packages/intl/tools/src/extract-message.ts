@@ -9,6 +9,7 @@ import type {
   ObjectProperty,
 } from "oxc-parser";
 
+import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 import type { MessageNode } from "@elmeragroup/intl/internal/message";
 import {
   describeArgProblem,
@@ -21,18 +22,33 @@ import {
   serialize,
 } from "@elmeragroup/intl/internal/message";
 
+import { keySeparatorFailure } from "./key-separator.ts";
+import { messageSlots } from "./message-slots.ts";
+
 /** A property key resolved to its name, or a computed key the extractor cannot read. */
 export type StaticName = { readonly _tag: "Static"; readonly name: string } | { readonly _tag: "Unresolved" };
 
 /** Resolves an expression to the string it statically is (a literal, or a const bound to one), from one scope. */
 export type StaticValueOf = (node: Node) => string | undefined;
 
+/**
+ * The form that declares a message, as failures name it: `<T>` renders its elements as tags; `t()`, `.t()` and `msg()`,
+ * whose descriptor `t.from` renders, render text alone.
+ */
+export type MessageForm = "<T>" | "msg()" | "t()" | ".t()";
+
 /** What message reading needs from the walk at the node being read. */
 export type MessageReader = {
   /** Report a failure at a node. */
   readonly fail: (node: Node, message: string) => void;
-  /** Record a message. */
-  readonly push: (source: string, context: string | undefined, tags: ReadonlyArray<string>) => void;
+  /** Record the message `form` declares at `node`, or the failure `declarationFailure` finds in it there. */
+  readonly push: (
+    node: Node,
+    form: MessageForm,
+    source: string,
+    context: string | undefined,
+    tags: ReadonlyArray<string>
+  ) => void;
   /** Whether a node is a call of the JSX runtime (a compiled element other than a fragment call). */
   readonly isJsxCall: (node: Node | null | undefined) => node is CallExpression;
   /** Whether a node is this package's export `name`. */
@@ -70,7 +86,7 @@ export function extractT(reader: MessageReader, node: CallExpression, props: Nod
   const context = contextOf(reader, read.values);
   const message: MessageParts = { tags: [], args: new Map() };
   const nodes = messageNodes(reader, read.values.get("children"), message);
-  reader.push(serialize(nodes), context, message.tags);
+  reader.push(node, "<T>", serialize(nodes), context, message.tags);
 }
 
 /**
@@ -113,7 +129,39 @@ export function extractMsg(
     return;
   }
 
-  reader.push(source, contextOf(reader, read.values), []);
+  reader.push(node, "msg()", source, contextOf(reader, read.values), []);
+}
+
+/**
+ * Why `form` cannot declare a message as written, before the scan merges it with the other declarations of its key: a
+ * source or context holding the catalog key's separator (`keySeparatorFailure`), or a tag in a text-only form's source.
+ * A text-only form renders no tag: the runtime finds no renderer for one and throws, so its source may hold a tag only
+ * quoted as text (`'<kbd>'`). A source that does not parse as ICU is left to the source rule (`SourceInvalid`).
+ *
+ * @param form - The form that declares it.
+ * @param source - Its serialized source.
+ * @param context - Its context, if any.
+ * @returns The failure's message, or undefined when the form can declare it.
+ */
+export function declarationFailure(
+  form: MessageForm,
+  source: string,
+  context: string | undefined
+): string | undefined {
+  const separator =
+    keySeparatorFailure(`${form}'s message`, source) ?? keySeparatorFailure(`${form}'s context`, context);
+
+  if (separator !== undefined) {
+    return separator;
+  }
+
+  // Only a `<` opens a tag, so most sources need no parse.
+  const slots = form === "<T>" || !source.includes("<") ? undefined : messageSlots(source, SOURCE_LOCALE);
+  const [tag] = slots?._tag === "Slots" ? slots.slots.tags : [];
+
+  return tag === undefined
+    ? undefined
+    : `${form} renders text, so the tag <${tag}> in its message has no renderer and throws when it renders; write the markup in <T>, or quote it as text ('<${tag}>')`;
 }
 
 /**
