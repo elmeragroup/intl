@@ -93,8 +93,8 @@ describe("format", () => {
     expect(reports).toEqual([]);
   });
 
-  // Oracle: Intl.NumberFormat reads `maximumFractionDigits: null` as 0 and rejects `Infinity` (a RangeError), so a
-  // formatter one made must never serve the other, whichever the process built first.
+  // Oracle: Intl.NumberFormat reads `maximumFractionDigits: null` as 0 and `true` as 1, and rejects `Infinity` and the
+  // text "true" (a RangeError), so a formatter one made must never serve another, whichever the process built first.
   it("never serves a formatter built for options Intl tells apart", () => {
     const reports: Array<string> = [];
     const intl = createIntl({
@@ -115,6 +115,17 @@ describe("format", () => {
     );
     expect(intl.format.number(1.5, "unbounded")).toBe("1.5");
     expect(reports).toHaveLength(1);
+
+    // @ts-expect-error a boolean is no digit count; an untyped caller passes it anyway
+    expect(intl.format.number(1.25, { maximumFractionDigits: true })).toBe(
+      // @ts-expect-error as above, for the oracle
+      new Intl.NumberFormat("en", { maximumFractionDigits: true }).format(1.25)
+    );
+    // @ts-expect-error text is no digit count; an untyped caller passes it anyway
+    expect(() => new Intl.NumberFormat("en", { maximumFractionDigits: "true" })).toThrow(RangeError);
+    // @ts-expect-error as above
+    expect(intl.format.number(1.25, { maximumFractionDigits: "true" })).toBe("1.25");
+    expect(reports).toHaveLength(2);
   });
 
   // Oracle: Intl.NumberFormat on each options object as given. Intl converts a boxed string to its text and an array
@@ -286,7 +297,8 @@ describe("format", () => {
     expect([format.number(0.25, Percent), format.number(0.25, "share")]).toEqual([own, own]);
   });
 
-  it("falls back to String(values) for a list with a missing format", () => {
+  // `toString` is a name on every object's prototype, so it is missing too.
+  it("falls back to String(value) for a missing format", () => {
     const { format } = createIntl({
       locale: "en",
       catalog: english(),
@@ -294,10 +306,11 @@ describe("format", () => {
       onError: () => undefined,
     });
 
-    expect([format.list("ab", "missing"), format.list(new Set(["apple", "banana"]), "missing")]).toEqual([
-      "ab",
-      "[object Set]",
-    ]);
+    expect([
+      format.list("ab", "missing"),
+      format.list(new Set(["apple", "banana"]), "missing"),
+      format.number(1234.5, "toString"),
+    ]).toEqual(["ab", "[object Set]", "1234.5"]);
   });
 
   // Oracle: format.list reports any formatting error (including non-iterable values from untyped callers and throwing

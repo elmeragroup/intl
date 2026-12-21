@@ -468,9 +468,10 @@ describe("evaluator parity on untyped values and memoized plural operands", () =
 
 // Unit under test: the evaluator's rich output through `formatEntry`, the function the build's dry-format runs. Oracle:
 // `IntlMessageFormat.format` with the same tag renderers, which keeps a renderer's array as parts: a `[null]` or
-// `[[1, 2]]` reaches the parent tag as one opaque part, and one part alone is returned as itself.
+// `[[1, 2]]` reaches the parent tag as one opaque part, one part alone, `undefined` included, is returned as itself, and
+// a tag at either end of a message has no empty text beside it.
 describe("rich parts against IntlMessageFormat", () => {
-  type Rendered = string | number | null | { readonly wrapped: unknown } | ReadonlyArray<unknown>;
+  type Rendered = string | number | null | undefined | { readonly wrapped: unknown } | ReadonlyArray<unknown>;
   const cases: ReadonlyArray<{
     readonly message: string;
     readonly values: Readonly<Record<string, (chunks: Array<unknown>) => Rendered | Array<Rendered>>>;
@@ -481,6 +482,8 @@ describe("rich parts against IntlMessageFormat", () => {
     { message: "<b>x</b>", values: { b: () => [null] } },
     { message: "a<b>x</b>c", values: { b: () => [] } },
     { message: "<b>x</b>", values: { b: (chunks) => chunks } },
+    { message: "<b>x</b>", values: { b: () => undefined } },
+    { message: "<b>x</b> and <b>y</b>", values: { b: (chunks) => ({ wrapped: chunks }) } },
   ];
 
   // Oracle: IntlMessageFormat rejects a tag without a renderer before it formats the tag's body, so the inner `b`

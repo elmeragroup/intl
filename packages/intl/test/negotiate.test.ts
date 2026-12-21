@@ -434,12 +434,20 @@ describe("negotiateLocale", () => {
       },
     });
 
+    // One list, then the same texts in the same order with two of them an alias instead of locales.
+    const shrinking = ["nb", "no", "nb"];
+    const asLocale = negotiateLocale("no", shrinking);
+    shrinking.length = 1;
+    const asAlias = negotiateLocale("no", shrinking, { aliases: { no: "nb" } });
+
     expect([
       first,
       second,
+      asLocale,
+      asAlias,
       negotiateLocale("sv", SHIPPED, nullAliasesOptions),
       negotiateLocale("no", ["nb"], { aliases: deletingAliases }),
       negotiateLocale("sv, fi;q=0.5", customIterLocales),
-    ]).toEqual(["sv", "fi", "sv", "nb", "sv"]);
+    ]).toEqual(["sv", "fi", "no", "nb", "sv", "nb", "sv"]);
   });
 });
