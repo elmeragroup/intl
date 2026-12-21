@@ -44,45 +44,48 @@ function prepareSwitch(
   startTransition: TransitionStartFunction
 ): PrepareSwitch<Router> {
   return (router) => {
-    // startTransition turns a throw inside its callback into an error of this mount's next render, so a throw from
-    // router.refresh() is caught here and reported to the queue as a failed refresh.
-    const refreshServer = (): Promise<void> =>
-      new Promise<void>((resolve, reject) => {
-        startTransition(() => {
-          try {
-            router.refresh();
-            resolve();
-          } catch (cause) {
-            // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- router.refresh()'s own throw passes through unchanged, as calling it directly would
-            reject(cause);
-          }
-        });
-      });
+    const refreshServer = refreshInTransition.bind(null, startTransition, router);
 
     if (refresh === "router-refresh") {
-      return { port: { persist: (locale) => persist(locale), refreshServer }, rendersOnPersist: false };
+      return { persist, refreshServer, rendersOnPersist: false };
     }
 
     return {
-      port: {
-        persist: (locale) =>
-          new Promise<void>((resolve, reject) => {
-            startTransition(async () => {
-              try {
-                await persist(locale);
-                resolve();
-              } catch (cause) {
-                // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- persist's own rejection passes through unchanged, as awaiting it directly would
-                reject(cause);
-              }
-            });
-          }),
-        // Only a failed persist's recovery refreshes: a Server Action's response already renders.
-        refreshServer,
-      },
+      persist: (locale) =>
+        new Promise<void>((resolve, reject) => {
+          startTransition(async () => {
+            try {
+              await persist(locale);
+              resolve();
+            } catch (cause) {
+              // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- persist's own rejection passes through unchanged, as awaiting it directly would
+              reject(cause);
+            }
+          });
+        }),
+      // Only a failed persist's recovery refreshes: a Server Action's response already renders.
+      refreshServer,
       rendersOnPersist: true,
     };
   };
+}
+
+// A switch's refresh, bound to the mount's transition and the router only: the queue keeps it after a failed refresh,
+// and a closure made beside the persist's would keep that persist too. startTransition turns a throw inside its callback
+// into an error of this mount's next render, so a throw from router.refresh() is caught here and reported to the queue
+// as a failed refresh.
+function refreshInTransition(startTransition: TransitionStartFunction, router: Router): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    startTransition(() => {
+      try {
+        router.refresh();
+        resolve();
+      } catch (cause) {
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- router.refresh()'s own throw passes through unchanged, as calling it directly would
+        reject(cause);
+      }
+    });
+  });
 }
 
 /**

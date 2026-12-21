@@ -36,14 +36,16 @@ const VALID_LOCALES = /* @__PURE__ */ new Set<string>();
 const MAX_VALID_LOCALES = 256;
 
 /**
- * Whether `Intl.getCanonicalLocales` accepts `locale` as a non-empty BCP 47 tag. Cached in a bounded set so repeated
- * compiles for the same locale avoid re-entering ICU locale canonicalization.
+ * Whether `IntlMessageFormat.resolveLocale` accepts `locale` as a non-empty BCP 47 tag. Cached in a bounded set so
+ * repeated compiles for the same locale avoid re-entering ICU locale resolution while matching `IntlMessageFormat`'s
+ * exact rejection behavior (e.g. `en-x-true`).
  *
  * @param locale - The locale tag.
  * @returns `true` when `locale` is valid.
  */
 export function isValidIcuLocale(locale: string): boolean {
-  if (locale.length === 0) {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- untyped callers may pass non-string locale values
+  if (typeof locale !== "string" || locale.length === 0) {
     return false;
   }
 
@@ -52,7 +54,7 @@ export function isValidIcuLocale(locale: string): boolean {
   }
 
   try {
-    Intl.getCanonicalLocales(locale);
+    IntlMessageFormat.resolveLocale([locale]);
   } catch {
     return false;
   }
@@ -64,252 +66,96 @@ export function isValidIcuLocale(locale: string): boolean {
   return true;
 }
 
-const ASCII_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-const ASCII_STYLE = /^[A-Za-z][A-Za-z0-9_-]*$/u;
-const PLURAL_CATEGORY = new Set(["zero", "one", "two", "few", "many", "other"]);
-const EXACT_PLURAL = /^=(?:0|[1-9]\d*)$/u;
+// The subset `tryFastParseIcu` reads, with only ASCII whitespace between tokens: `{name}`, `{name, number|date|time}`
+// with an optional plain style, and `{name, plural, …}` whose arms are plain text and `#`.
+const ARGUMENT =
+  /\{[\t\n\r ]*([A-Za-z_]\w*)[\t\n\r ]*(?:,[\t\n\r ]*(?:(number|date|time)[\t\n\r ]*(?:,[\t\n\r ]*([A-Za-z][\w-]*)[\t\n\r ]*)?|plural[\t\n\r ]*,((?:[\t\n\r ]*(?:zero|one|two|few|many|other|=(?:0|[1-9]\d*))[\t\n\r ]*\{[^{}]*\})*)[\t\n\r ]*))?\}/uy;
+const PLURAL_ARM = /[\t\n\r ]*(zero|one|two|few|many|other|=(?:0|[1-9]\d*))[\t\n\r ]*\{([^{}]*)\}/gu;
+// Quoting and tags, which only the full parser reads.
+const FULL_GRAMMAR = /['<>]/u;
 
-function parseSimplePluralArm(body: string): Array<MessageFormatElement> {
-  if (body.length === 0) {
-    return [];
-  }
-
+function pluralArm(body: string): Array<MessageFormatElement> {
   const out: Array<MessageFormatElement> = [];
-  let start = 0;
-  let pound = body.indexOf("#");
 
-  while (pound !== -1) {
-    if (pound > start) {
-      out.push({ type: TYPE_LITERAL, value: body.slice(start, pound) });
+  for (const [index, text] of body.split("#").entries()) {
+    if (index > 0) {
+      out.push({ type: TYPE_POUND });
     }
-    out.push({ type: TYPE_POUND });
-    start = pound + 1;
-    pound = body.indexOf("#", start);
-  }
 
-  if (start < body.length) {
-    out.push({ type: TYPE_LITERAL, value: body.slice(start) });
+    if (text !== "") {
+      out.push({ type: TYPE_LITERAL, value: text });
+    }
   }
 
   return out;
 }
 
-function skipWs(text: string, index: number, end: number): number {
-  let i = index;
-  while (i < end) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- fast-path only skips ASCII whitespace
-    const c = text.charCodeAt(i);
-    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) {
-      break;
+// The element an `ARGUMENT` match is, or `undefined` for a plural with a repeated or unsafe key, or no `other`.
+function argumentElement(match: RegExpExecArray): MessageFormatElement | undefined {
+  const [, name = "", kind, style, arms] = match;
+
+  if (arms !== undefined) {
+    const options: Record<string, { value: Array<MessageFormatElement> }> = {};
+
+    for (const [, key = "", body = ""] of arms.matchAll(PLURAL_ARM)) {
+      if (
+        Object.hasOwn(options, key) ||
+        (key.startsWith("=") && !Number.isSafeInteger(Number(key.slice(1))))
+      ) {
+        return undefined;
+      }
+
+      options[key] = { value: pluralArm(body) };
     }
-    i += 1;
+
+    return Object.hasOwn(options, "other")
+      ? { type: TYPE_PLURAL, value: name, options, offset: 0, pluralType: "cardinal" }
+      : undefined;
   }
 
-  return i;
+  if (kind === undefined) {
+    return { type: TYPE_ARGUMENT, value: name };
+  }
+
+  const type = kind === "number" ? TYPE_NUMBER : kind === "date" ? TYPE_DATE : TYPE_TIME;
+
+  return { type, value: name, style: style ?? null };
 }
 
-function scanPluralKeyEnd(message: string, start: number, len: number): number {
-  let i = start;
-  while (i < len) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII delimiters around plural selector
-    const c = message.charCodeAt(i);
-    if (c === 123 || c === 32 || c === 9 || c === 10 || c === 13) {
-      break;
-    }
-    i += 1;
-  }
-
-  return i;
-}
-
-function parseSimplePlural(
-  message: string,
-  start: number,
-  len: number,
-  name: string
-): { readonly element: MessageFormatElement; readonly nextPos: number } | undefined {
-  let i = start;
-  const options: Record<string, { value: Array<MessageFormatElement> }> = {};
-  let hasOther = false;
-
-  // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `}`
-  while (i < len && message.charCodeAt(i) !== 125) {
-    const keyEnd = scanPluralKeyEnd(message, i, len);
-    const key = message.slice(i, keyEnd);
-    if ((!PLURAL_CATEGORY.has(key) && !EXACT_PLURAL.test(key)) || Object.hasOwn(options, key)) {
-      return undefined;
-    }
-    if (key === "other") {
-      hasOther = true;
-    }
-
-    i = skipWs(message, keyEnd, len);
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `{`
-    if (i >= len || message.charCodeAt(i) !== 123) {
-      return undefined;
-    }
-    const bodyStart = i + 1;
-    const bodyClose = message.indexOf("}", bodyStart);
-    if (bodyClose === -1) {
-      return undefined;
-    }
-    const nestedOpen = message.indexOf("{", bodyStart);
-    if (nestedOpen !== -1 && nestedOpen < bodyClose) {
-      return undefined;
-    }
-
-    options[key] = { value: parseSimplePluralArm(message.slice(bodyStart, bodyClose)) };
-    i = skipWs(message, bodyClose + 1, len);
-  }
-
-  // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `}`
-  if (!hasOther || i >= len || message.charCodeAt(i) !== 125) {
-    return undefined;
-  }
-
-  return {
-    element: { type: TYPE_PLURAL, value: name, options, offset: 0, pluralType: "cardinal" },
-    nextPos: i + 1,
-  };
-}
-
-// Fast-parse simple ICU messages without `'`, `<`, `>`, skeletons (`::`), offsets, or nested braces. Returns
-// `undefined` whenever any feature outside this subset appears, letting `IntlMessageFormat` handle the full grammar
-// and produce exact syntax errors.
+// Parse a message in the common subset `ARGUMENT` reads, as `IntlMessageFormat` does. `undefined` for any other, which
+// the full parser reads, with its exact syntax errors.
 function tryFastParseIcu(message: string): Array<MessageFormatElement> | undefined {
-  const len = message.length;
-  if (len === 0) {
-    return [];
-  }
-
-  for (let i = 0; i < len; i += 1) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII ICU metacharacters sit in single BMP code units
-    const c = message.charCodeAt(i);
-    if (c === 39 || c === 60 || c === 62) {
-      return undefined;
-    }
+  if (FULL_GRAMMAR.test(message)) {
+    return undefined;
   }
 
   const out: Array<MessageFormatElement> = [];
-  let pos = 0;
 
-  while (pos < len) {
+  for (let pos = 0; pos < message.length; pos = ARGUMENT.lastIndex) {
     const open = message.indexOf("{", pos);
-    const strayClose = message.indexOf("}", pos);
+    const literal = message.slice(pos, open === -1 ? undefined : open);
 
-    if (strayClose !== -1 && (open === -1 || strayClose < open)) {
+    if (literal.includes("}")) {
       return undefined;
+    }
+
+    if (literal !== "") {
+      out.push({ type: TYPE_LITERAL, value: literal });
     }
 
     if (open === -1) {
-      if (pos < len) {
-        out.push({ type: TYPE_LITERAL, value: message.slice(pos) });
-      }
       break;
     }
 
-    if (open > pos) {
-      out.push({ type: TYPE_LITERAL, value: message.slice(pos, open) });
-    }
+    ARGUMENT.lastIndex = open;
+    const match = ARGUMENT.exec(message);
+    const element = match === null ? undefined : argumentElement(match);
 
-    let i = skipWs(message, open + 1, len);
-    const nameStart = i;
-    while (i < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII delimiters inside ICU argument
-      const c = message.charCodeAt(i);
-      if (c === 125 || c === 44 || c === 32 || c === 9 || c === 10 || c === 13) {
-        break;
-      }
-      if (c === 123) {
-        return undefined;
-      }
-      i += 1;
-    }
-    const name = message.slice(nameStart, i);
-    if (!ASCII_IDENT.test(name)) {
+    if (element === undefined) {
       return undefined;
     }
 
-    i = skipWs(message, i, len);
-    if (i >= len) {
-      return undefined;
-    }
-
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `}`
-    if (message.charCodeAt(i) === 125) {
-      out.push({ type: TYPE_ARGUMENT, value: name });
-      pos = i + 1;
-      continue;
-    }
-
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `,`
-    if (message.charCodeAt(i) !== 44) {
-      return undefined;
-    }
-    i = skipWs(message, i + 1, len);
-    const kindStart = i;
-    while (i < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII delimiters inside ICU argument
-      const c = message.charCodeAt(i);
-      if (c === 125 || c === 44 || c === 32 || c === 9 || c === 10 || c === 13) {
-        break;
-      }
-      i += 1;
-    }
-    const kind = message.slice(kindStart, i);
-    i = skipWs(message, i, len);
-    if (i >= len) {
-      return undefined;
-    }
-
-    if (kind === "number" || kind === "date" || kind === "time") {
-      const type = kind === "number" ? TYPE_NUMBER : kind === "date" ? TYPE_DATE : TYPE_TIME;
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `}`
-      if (message.charCodeAt(i) === 125) {
-        out.push({ type, value: name, style: null });
-        pos = i + 1;
-        continue;
-      }
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `,`
-      if (message.charCodeAt(i) !== 44) {
-        return undefined;
-      }
-      i = skipWs(message, i + 1, len);
-      const styleStart = i;
-      while (i < len) {
-        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII delimiters inside ICU style
-        const c = message.charCodeAt(i);
-        if (c === 125 || c === 32 || c === 9 || c === 10 || c === 13) {
-          break;
-        }
-        i += 1;
-      }
-      const style = message.slice(styleStart, i);
-      i = skipWs(message, i, len);
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `}`
-      if (i >= len || message.charCodeAt(i) !== 125 || !ASCII_STYLE.test(style)) {
-        return undefined;
-      }
-      out.push({ type, value: name, style });
-      pos = i + 1;
-      continue;
-    }
-
-    if (kind === "plural") {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `,`
-      if (message.charCodeAt(i) !== 44) {
-        return undefined;
-      }
-      const plural = parseSimplePlural(message, skipWs(message, i + 1, len), len, name);
-      if (plural === undefined) {
-        return undefined;
-      }
-      out.push(plural.element);
-      pos = plural.nextPos;
-      continue;
-    }
-
-    return undefined;
+    out.push(element);
   }
 
   return out;

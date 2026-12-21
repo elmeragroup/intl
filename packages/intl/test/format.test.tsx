@@ -327,6 +327,44 @@ describe("format", () => {
     ]);
   });
 
+  // Oracle: the error boundary's contract, that format.list never throws past it: an array whose element getter
+  // throws fails its read once (reported as FormatFailed), and its `String(values)` fallback, whose `join` reads the
+  // element again, throws too, so the fallback is empty. A throwing onError still propagates, as for every input.
+  it("falls back to empty text when String(values) throws too, and lets a throwing onError through", () => {
+    const failing = (): Array<string> => {
+      const values = ["a", "b"];
+      Object.defineProperty(values, 1, {
+        get() {
+          throw new Error("element boom");
+        },
+      });
+
+      return values;
+    };
+    const reported: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, key) => {
+        reported.push({ tag: "_tag" in error ? String(error._tag) : undefined, key });
+      },
+    });
+    const throwingIntl = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error) => {
+        throw error;
+      },
+    });
+
+    expect([format.list(failing()), reported]).toEqual(["", [{ tag: "FormatFailed", key: "format.list" }]]);
+    expect(() => throwingIntl.format.list(failing())).toThrow(
+      expect.objectContaining({ _tag: "FormatFailed" })
+    );
+  });
+
   // Oracle: a throwing onError on a missing named format propagates once as FormatNotFound, never caught and
   // re-reported as FormatFailed.
   it.each([
@@ -396,5 +434,75 @@ describe("format", () => {
       client: ["5. mars 2026 kl. 00:30:00", "00:30", "1\u00A0234,567891", "a, b og c", "for 2 timer siden"],
       server: client,
     });
+  });
+
+  // Oracle: `@elmeragroup/intl`'s `FormatFailed` error-boundary contract (caught and reported via `onError` with
+  // `String(values)` fallback for non-iterables, `undefined`, null-prototype throws, and errors whose `message`
+  // getter throws), plus `next-intl` v4.14.9's evaluation order consuming the iterable before reading options.
+  it("reports FormatFailed for invalid/throwing list inputs and consumes valid iterables before reading options", () => {
+    const reported: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, key) => {
+        reported.push({ tag: "_tag" in error ? String(error._tag) : undefined, key });
+      },
+    });
+
+    const untyped = { values: ["a"] };
+    Reflect.set(untyped, "values", undefined);
+    const undefinedResult = format.list(untyped.values);
+    const nullProtoThrowing: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw Object.create(null);
+      },
+    };
+    const badMessageError = new Error("ignored");
+    Object.defineProperty(badMessageError, "message", {
+      get() {
+        throw new Error("message getter exploded");
+      },
+    });
+    const getterThrowing: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw badMessageError;
+      },
+    };
+    const symbolMessageError = new Error("ignored");
+    Reflect.set(symbolMessageError, "message", Symbol("boom"));
+    const symbolThrowing: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw symbolMessageError;
+      },
+    };
+
+    const options: Intl.ListFormatOptions = { type: "conjunction" };
+    function* mutating() {
+      options.type = "disjunction";
+      yield "a";
+      yield "b";
+    }
+
+    expect([
+      undefinedResult,
+      format.list(nullProtoThrowing),
+      format.list(getterThrowing),
+      format.list(symbolThrowing),
+      format.list(mutating(), options),
+      reported,
+    ]).toEqual([
+      "undefined",
+      "[object Object]",
+      "[object Object]",
+      "[object Object]",
+      "a or b",
+      [
+        { tag: "FormatFailed", key: "format.list" },
+        { tag: "FormatFailed", key: "format.list" },
+        { tag: "FormatFailed", key: "format.list" },
+        { tag: "FormatFailed", key: "format.list" },
+      ],
+    ]);
   });
 });

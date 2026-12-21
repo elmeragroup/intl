@@ -3,7 +3,6 @@
 // after another, would be read other than it is written. This scan sees each name once, in the text's order. It
 // reads text `JSON.parse` already accepted, so it checks no syntax. It walks with a stack of its own, not the call
 // stack, so a text nested as deep as `JSON.parse` takes is scanned too.
-import * as Predicate from "effect/Predicate";
 
 /** Where a member sits: the names (and array indexes) from the document's root to its object. */
 export type JsonPath = ReadonlyArray<string | number>;
@@ -77,9 +76,9 @@ export function scanJsonMembers(text: string, ordered: JsonPath): JsonMembers {
     }
 
     at += 1;
-    const decoded: unknown = JSON.parse(text.slice(start, at));
 
-    return Predicate.isString(decoded) ? decoded : "";
+    // The slice is one JSON string token, which `JSON.parse` reads as a string: `String` only types it.
+    return String(JSON.parse(text.slice(start, at)));
   };
 
   // A member's name at `at`, and the `:` after it, into the object `frame`; the duplicate, when the object holds it.

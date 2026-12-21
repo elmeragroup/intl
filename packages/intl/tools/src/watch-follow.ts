@@ -118,7 +118,7 @@ export const followConfig = /* @__PURE__ */ Effect.fn("elmera-intl.watch.follow"
   // Whether the host's stop stopped the start, recorded before the follow's end is: the start then leaves that end to
   // `done`.
   let stoppedByHost = false;
-  const finished = yield* Deferred.make<void>();
+  const finished = yield* Deferred.make<Exit.Exit<void>>();
   const outcome = handOff(Deferred.await(finished));
   // The first watch to write a first sync's result writes the ready line, every later one `Restarted`.
   let announced = false;
@@ -332,8 +332,11 @@ export const followConfig = /* @__PURE__ */ Effect.fn("elmera-intl.watch.follow"
           : Exit.failCause(left.cause)
         : Effect.failCause(fatal);
     },
-    Deferred.into(finished),
-    Effect.uninterruptible
+    (effect) =>
+      Effect.exit(effect).pipe(
+        Effect.flatMap((exit) => Deferred.succeed(finished, exit)),
+        Effect.uninterruptible
+      )
   );
   // Registered before the reader or any watch starts, so the caller's scope closing at any moment ends the follow.
   yield* Effect.acquireRelease(
@@ -346,11 +349,8 @@ export const followConfig = /* @__PURE__ */ Effect.fn("elmera-intl.watch.follow"
   // reports it unless `done` takes it.
   const start = yield* outcome.claiming(
     () => stoppedByHost,
-    (end) =>
-      Effect.raceFirst(
-        Deferred.await(ready).pipe(Effect.as("Ready" as const)),
-        end.pipe(Effect.as("Stopped" as const))
-      )
+    (end) => Effect.raceFirst(Deferred.await(ready).pipe(Effect.as("Ready" as const)), end),
+    () => "Stopped" as const
   );
 
   return { _tag: start, done: outcome.done } satisfies Following;

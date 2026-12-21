@@ -3,8 +3,8 @@
 import { keyOf, SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
 
 import { keySeparatorFailure } from "./key-separator.ts";
-import type { PoRawMessage } from "./po-codec.ts";
 import { readPoDocument, writePoDocument } from "./po-codec.ts";
+import type { PoMessage } from "./po-document.ts";
 
 /** One message in a locale's catalog. */
 export type PoEntry = {
@@ -43,6 +43,11 @@ export const SERIALIZER_HEADER = "X-Elmera-Serializer";
  *   holding the catalog key's separator (`keySeparatorFailure`), which no build route may key.
  */
 export function parsePo(text: string): { readonly _tag: "Parsed"; readonly file: PoFile } | PoParseError {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- untyped callers (e.g. Buffer passed to compileCatalog) must receive PoParseError
+  if (typeof text !== "string") {
+    return { _tag: "PoParseError", reason: "Expected string" };
+  }
+
   const decoded = readPoDocument(text);
 
   if (decoded._tag === "Err") {
@@ -95,8 +100,8 @@ export function canonicalFlags(flags: ReadonlyArray<string>): Array<string> {
  * @returns PO text ending in a newline.
  */
 export function formatPo(locale: string, entries: ReadonlyArray<PoEntry>): string {
-  const messages = entries.toSorted(compareEntries).map((entry): PoRawMessage => {
-    const message: PoRawMessage = {
+  const messages = entries.toSorted(compareEntries).map((entry): typeof PoMessage.Type => {
+    const message: typeof PoMessage.Type = {
       id: entry.source,
       translation: entry.translation,
       references: entry.references.map((path) => ({ path })),

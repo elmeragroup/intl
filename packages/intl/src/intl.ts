@@ -376,15 +376,16 @@ function translateMiss(
       return hit;
     }
 
-    if (isEnglishFallback(hit)) {
-      const fn = buildTextEvaluator(hit.expr, englishContextOf(bound));
-      rememberFast(bound, key, fn);
+    const english = isEnglishFallback(hit);
 
-      return fn(values ?? EMPTY_VALUES);
+    if (!english) {
+      assertBoundLocale(bound);
     }
 
-    assertBoundLocale(bound);
-    const fn = buildTextEvaluator(hit, bound);
+    // Compiled once, for every later `t` of this key on the binding (`runFastText`).
+    const fn = english
+      ? buildTextEvaluator(hit.expr, englishContextOf(bound))
+      : buildTextEvaluator(hit, bound);
     rememberFast(bound, key, fn);
 
     return fn(values ?? EMPTY_VALUES);
@@ -467,15 +468,8 @@ function makeTranslate(bound: LocaleBound, report: Report): Translate {
   };
   const translate = (message: string, values?: Readonly<Record<string, MessageValue>>): string =>
     run(message, message, values);
-  const from = (descriptor: Descriptor, values?: Readonly<Record<string, MessageValue>>): string => {
-    const { message, context } = descriptor;
-
-    return run(
-      context === undefined || context === "" ? message : `${context}\u0004${message}`,
-      message,
-      values
-    );
-  };
+  const from = (descriptor: Descriptor, values?: Readonly<Record<string, MessageValue>>): string =>
+    run(keyOf(descriptor.message, descriptor.context), descriptor.message, values);
 
   // SAFETY: Translate's call signature and `from` only narrow the message to literals and type `values` from them; at
   // runtime they are these functions, which accept any message and values. TypeScript cannot check a generic

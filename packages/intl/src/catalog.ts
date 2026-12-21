@@ -208,7 +208,8 @@ export function makeCatalog(
   }
 
   // SAFETY: Catalog's brand is a declared-only symbol, so no runtime value carries it. compileCatalog is this
-  // function's only caller, after JSON-round-tripping and dry-formatting every entry.
+  // function's only caller, after checking every entry and style ships through JSON unchanged, validating each plain
+  // literal statically (it parses to itself and cannot throw) and dry-formatting every other entry.
   return catalog as Catalog;
 }
 

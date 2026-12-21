@@ -776,11 +776,14 @@ describe("check", () => {
   // The host's NODE_OPTIONS belong to the host: the evaluating Node runs without them. Oracle: the contract by hand: a
   // preload in NODE_OPTIONS that records each process it runs in records the executable alone (no Node flags), never
   // the evaluating Node (run with --input-type=module), and the check passes. The executable, so the host's environment
-  // is its own.
+  // is its own. The module binds a name, outside the static subset, so a Node evaluates it.
   it("evaluates the formats module without the host's NODE_OPTIONS", BIN_TEST, async ({ project }) => {
     await cli(project, "extract");
     await translateAll(project);
-    project.write("intl-formats.ts", "export const formats = {};\n");
+    project.write(
+      "intl-formats.ts",
+      `const currency = "NOK";\nexport const formats = { number: { money: { style: "currency", currency } } };\n`
+    );
     project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, formats: "intl-formats.ts" }));
     const log = project.path("preloaded.log");
     project.write(

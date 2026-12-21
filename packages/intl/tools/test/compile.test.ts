@@ -378,3 +378,40 @@ it("refuses U+0004 in the context of a first entry with an empty msgid", () => {
     },
   ]);
 });
+
+// Unit under test: `compileCatalog` on locale validation, exact plural bounds, and large plural offsets. Oracle:
+// `IntlMessageFormat.resolveLocale` rejects `en-x-true` for literals as well as structured messages, rejects exact
+// plural keys beyond `Number.MAX_SAFE_INTEGER`, and for Arabic `offset: 2^53 - 1` with `=9007199254740989` shadowing
+// `-2`, `candidate = offset + 2` rounds to `2^53` so `candidate - offset === 1` (leaving Arabic `n:two` unreached
+// with reason `not-sampled` rather than failing `[probe]`), while English `one` is reached at `2^53`.
+it("matches IntlMessageFormat on locale resolution, unsafe exact plurals, and large plural offsets", () => {
+  const invalidLocale = compileCatalog(
+    po("en-x-true", [{ source: "Hello", translation: "Hei" }]),
+    "en-x-true"
+  );
+  expect(invalidLocale._tag).toBe("CatalogCompileError");
+
+  const unsafe = compileCatalog(
+    po("en", [{ source: "{n, plural, =9007199254740992 {big} other {#}}", translation: "" }]),
+    "en"
+  );
+  expect(unsafe._tag).toBe("CatalogCompileError");
+
+  const arabicMsg = "{n, plural, offset:9007199254740991 =9007199254740989 {exact} two {#} other {other #}}";
+  const unsteppableTwo = compileCatalog(po("ar", [{ source: arabicMsg, translation: arabicMsg }]), "ar");
+  expect(unsteppableTwo._tag).toBe("Compiled");
+  if (unsteppableTwo._tag === "Compiled") {
+    expect(unsteppableTwo.unreachable.map((item) => [item.arm, item.reason])).toEqual([
+      ["n:two", "not-sampled"],
+    ]);
+  }
+
+  const reachableSource = "{n, plural, offset:9007199254740991 one {#} other {other #}}";
+  const reachable = compileCatalog(po("en", [{ source: reachableSource, translation: "" }]), "en");
+  expect(reachable._tag).toBe("Compiled");
+  if (reachable._tag === "Compiled") {
+    expect(reachable.unreachable).toEqual([]);
+    const intl = createIntl({ locale: "en", catalog: reachable.catalog, timeZone: "UTC" });
+    expect(intl.t(reachableSource, { n: 9_007_199_254_740_992 })).toBe("1");
+  }
+});

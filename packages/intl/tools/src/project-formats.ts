@@ -4,12 +4,13 @@
 // Its evaluation, retry and memo (`loadSnapshot`) are shared with `ProjectFormats` (project-formats-service.ts), which
 // reads the module through `FileSystem` for the hosts' Effect runtimes; each owns only its read and how it runs.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, extname, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { Formats } from "@elmeragroup/intl/internal/icu";
 
+import { scanJsonMembers } from "./json-members";
 import type { Problem } from "./problem";
 import type { ProjectConfig } from "./project-config";
 
@@ -296,481 +297,357 @@ function readContent(
 type StaticJsonValue = string | number | boolean | null | ReadonlyArray<StaticJsonValue> | StaticJsonObject;
 type StaticJsonObject = { [key: string]: StaticJsonValue };
 
-function skipLineComment(content: string, start: number, len: number): number {
-  let index = start;
-  while (index < len) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- line terminator check
-    const ch = content.charCodeAt(index);
-    index += 1;
-    if (ch === 10 || ch === 13) {
-      break;
-    }
-  }
+// The longest text, in UTF-16 code units, read statically: JSON prints any one unit in at most six bytes (a control
+// character or lone surrogate as `\u0000`), so 6 × 131,072 bytes and the `{"formats":}` envelope stay under the
+// evaluating child's 1 MiB output cap. Longer text goes to Node, which reports that cap itself (ENOBUFS).
+const MAX_STATIC_FORMATS_LENGTH = 131_072;
+const MAX_STATIC_DEPTH = 32;
+// Reserved words, strict-mode restricted bindings, and unary TS type operators that must fall back to Node.
+const RESERVED_WORDS = /* @__PURE__ */ new Set(
+  /* @__PURE__ */ (
+    "arguments await break case catch class const continue debugger default delete do else enum eval export extends " +
+    "false finally for function if implements import in infer instanceof interface keyof let new null package private " +
+    "protected public readonly return static super switch this throw true try typeof unique var void while with yield"
+  ).split(" ")
+);
+// One token of the static subset (group 2), after its whitespace and comments (group 1): a punctuator, a string with
+// JSON's escapes and `\'`, a decimal number, an ASCII word, or the end (`""`). Each part matches a text one way only, so
+// no backtracking can reread a comment or a string as code: a line comment runs to its line's end, a block comment to
+// its first `*/`.
+const STATIC_TOKEN =
+  /((?:[\t\n\r \u2028\u2029]|\/\/[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029])|\/\*(?:[^*]|\*(?!\/))*\*\/)*)([{}[\]:,;=]|"(?:[^\n\r"\\]|\\["'\\bfnrt]|\\u[\dA-Fa-f]{4})*"|'(?:[^\n\r'\\]|\\["'\\bfnrt]|\\u[\dA-Fa-f]{4})*'|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?|[$A-Z_a-z][\w$]*|$)/uy;
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/u;
+const STRING_ESCAPE = /\\(?:u([\dA-Fa-f]{4})|(.))/gu;
+const ESCAPED: ReadonlyMap<string, string> = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ["\\", "\\"],
+  ["b", "\b"],
+  ["f", "\f"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+]);
 
-  return index;
+const isWord = (token: string | undefined): token is string =>
+  token !== undefined && /^[$A-Z_a-z]/u.test(token);
+const isBinding = (token: string | undefined): boolean => isWord(token) && !RESERVED_WORDS.has(token);
+const isString = (token: string | undefined): token is string =>
+  token?.startsWith('"') === true || token?.startsWith("'") === true;
+
+function decodeString(token: string): string {
+  return token
+    .slice(1, -1)
+    .replaceAll(STRING_ESCAPE, (_, hex: string | undefined, escaped: string) =>
+      hex === undefined ? (ESCAPED.get(escaped) ?? escaped) : String.fromCodePoint(Number.parseInt(hex, 16))
+    );
 }
 
-// Zero-dependency static evaluator for pure formats modules exporting a JSON-like object literal (with optional
-// type-only imports and `as const` / `satisfies` modifiers). Runs in microseconds without spawning a Node subprocess,
-// keeping `po-loader` and `./compile` free of oxc and Effect. Anything outside this pure static subset (value imports,
-// dynamic expressions, non-JSON literals, CJS, `.js` files whose module kind depends on `package.json`, or any syntax
-// ambiguity) returns `undefined` so `evaluateModule` falls back to the full Node child evaluation.
+// A module's `formats` read without running it: a pure module exporting a JSON-like object literal (with optional
+// type-only imports, a type annotation, and a same-line `as const` or `satisfies`), in microseconds and with no Node
+// child, which keeps `po-loader` and `./compile` free of oxc and Effect. `undefined` for anything outside that subset,
+// which `evaluateModule` evaluates in Node.
 function tryParseStaticFormats(content: string, allowTs: boolean): StaticJsonObject | undefined {
-  const len = content.length;
-  let pos = content.startsWith("\uFEFF") ? 1 : 0;
+  let pos = content.startsWith("﻿") ? 1 : 0;
+  let newline = false;
+  // Whether a line terminator precedes the last token read.
+  const onNewLine = (): boolean => newline;
 
-  const skipTrivia = (): boolean => {
-    while (pos < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- JS whitespace and comment delimiters are ASCII
-      const c = content.charCodeAt(pos);
-      if (c === 32 || c === 9 || c === 10 || c === 13) {
-        pos += 1;
-        continue;
+  // The next token, `""` at the end, `undefined` (for good: the position stays) at text outside the subset.
+  const next = (): string | undefined => {
+    STATIC_TOKEN.lastIndex = pos;
+    const match = STATIC_TOKEN.exec(content);
+
+    if (match === null) {
+      return undefined;
+    }
+
+    pos = STATIC_TOKEN.lastIndex;
+    newline = LINE_TERMINATOR.test(match[1] ?? "");
+
+    return match[2];
+  };
+
+  const readValue = (token: string | undefined, depth: number): StaticJsonValue | undefined => {
+    if (token === undefined || depth > MAX_STATIC_DEPTH) {
+      return undefined;
+    }
+
+    if (token === "{") {
+      return readObject(depth);
+    }
+
+    if (token === "[") {
+      return readArray(depth);
+    }
+
+    if (isString(token)) {
+      return decodeString(token);
+    }
+
+    if (/^-?\d/u.test(token)) {
+      const number = Number(token);
+
+      // JSON.stringify turns `-0` into `0`, matching PRINT_FORMATS.
+      return Number.isFinite(number) ? (Object.is(number, -0) ? 0 : number) : undefined;
+    }
+
+    return token === "true" ? true : token === "false" ? false : token === "null" ? null : undefined;
+  };
+
+  const readArray = (depth: number): Array<StaticJsonValue> | undefined => {
+    const array: Array<StaticJsonValue> = [];
+
+    for (let token = next(); token !== "]";) {
+      const item = readValue(token, depth + 1);
+
+      if (item === undefined) {
+        return undefined;
       }
-      if (c === 47 && pos + 1 < len) {
-        // oxlint-disable-next-line unicorn/prefer-code-point -- JS comment markers `//` and `/*` are ASCII
-        const next = content.charCodeAt(pos + 1);
-        if (next === 47) {
-          pos = skipLineComment(content, pos + 2, len);
-          continue;
-        }
-        if (next === 42) {
-          const end = content.indexOf("*/", pos + 2);
-          if (end === -1) {
-            return false;
-          }
-          pos = end + 2;
-          continue;
-        }
+
+      array.push(item);
+      token = next();
+
+      if (token === ",") {
+        token = next();
+      } else if (token !== "]") {
+        return undefined;
       }
-      break;
+    }
+
+    return array;
+  };
+
+  const readObject = (depth: number): StaticJsonObject | undefined => {
+    const object: StaticJsonObject = {};
+
+    for (let token = next(); token !== "}";) {
+      const key = isString(token) ? decodeString(token) : isWord(token) ? token : undefined;
+
+      if (key === undefined || key === "__proto__" || next() !== ":") {
+        return undefined;
+      }
+
+      const value = readValue(next(), depth + 1);
+
+      if (value === undefined) {
+        return undefined;
+      }
+
+      // Defined, not assigned, as the literal defines it.
+      Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
+      token = next();
+
+      if (token === ",") {
+        token = next();
+      } else if (token !== "}") {
+        return undefined;
+      }
+    }
+
+    return object;
+  };
+
+  // `{ a, b as c }`, after its `{`.
+  const readNamedImports = (): boolean => {
+    for (let token = next(); token !== "}";) {
+      if (!isBinding(token)) {
+        return false;
+      }
+
+      token = next();
+
+      if (token === "as") {
+        if (!isBinding(next())) {
+          return false;
+        }
+
+        token = next();
+      }
+
+      if (token === ",") {
+        token = next();
+      } else if (token !== "}") {
+        return false;
+      }
     }
 
     return true;
   };
 
-  const readIdent = (): string | undefined => {
-    const start = pos;
-    if (pos >= len) {
-      return undefined;
-    }
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII JS identifier fast subset
-    const first = content.charCodeAt(pos);
-    if (!(((first | 32) - 97) >>> 0 < 26 || first === 95 || first === 36)) {
-      return undefined;
-    }
-    pos += 1;
-    while (pos < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII JS identifier fast subset
-      const c = content.charCodeAt(pos);
-      if (!(((c | 32) - 97) >>> 0 < 26 || (c - 48) >>> 0 < 10 || c === 95 || c === 36)) {
-        break;
-      }
-      pos += 1;
-    }
+  let token = next();
 
-    return content.slice(start, pos);
-  };
-
-  const readString = (): string | undefined => {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII quote delimiters `"` and `'`
-    const quote = content.charCodeAt(pos);
-    if (quote !== 34 && quote !== 39) {
-      return undefined;
-    }
-    pos += 1;
-    let result = "";
-    let chunkStart = pos;
-    while (pos < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- scanning string for quote, escape, or newline
-      const c = content.charCodeAt(pos);
-      if (c === quote) {
-        if (pos > chunkStart) {
-          result += content.slice(chunkStart, pos);
-        }
-        pos += 1;
-
-        return result;
-      }
-      if (c === 10 || c === 13) {
-        return undefined;
-      }
-      if (c === 92) {
-        if (pos > chunkStart) {
-          result += content.slice(chunkStart, pos);
-        }
-        pos += 1;
-        if (pos >= len) {
-          return undefined;
-        }
-        // oxlint-disable-next-line unicorn/prefer-code-point -- standard JSON/JS escape character
-        const esc = content.charCodeAt(pos);
-        pos += 1;
-        if (esc === 34) {
-          result += '"';
-        } else if (esc === 39) {
-          result += "'";
-        } else if (esc === 92) {
-          result += "\\";
-        } else if (esc === 110) {
-          result += "\n";
-        } else if (esc === 114) {
-          result += "\r";
-        } else if (esc === 116) {
-          result += "\t";
-        } else if (esc === 98) {
-          result += "\b";
-        } else if (esc === 102) {
-          result += "\f";
-        } else if (esc === 117 && pos + 4 <= len) {
-          const hex = content.slice(pos, pos + 4);
-          if (!/^[0-9a-fA-F]{4}$/u.test(hex)) {
-            return undefined;
-          }
-          result += String.fromCodePoint(Number.parseInt(hex, 16));
-          pos += 4;
-        } else {
-          return undefined;
-        }
-        chunkStart = pos;
-        continue;
-      }
-      pos += 1;
-    }
-
-    return undefined;
-  };
-
-  const readNumber = (): number | undefined => {
-    const start = pos;
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `-`
-    if (pos < len && content.charCodeAt(pos) === 45) {
-      pos += 1;
-    }
-    const intStart = pos;
-    while (pos < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII digit
-      const c = content.charCodeAt(pos);
-      if ((c - 48) >>> 0 >= 10) {
-        break;
-      }
-      pos += 1;
-    }
-    if (pos === intStart) {
-      return undefined;
-    }
-    // Reject leading-zero octal-like literals (`01`, `-01`) so Node's strict-mode error runs.
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `0`
-    if (pos - intStart > 1 && content.charCodeAt(intStart) === 48) {
-      return undefined;
-    }
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `.`
-    if (pos < len && content.charCodeAt(pos) === 46) {
-      pos += 1;
-      const fracStart = pos;
-      while (pos < len) {
-        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII digit
-        const c = content.charCodeAt(pos);
-        if ((c - 48) >>> 0 >= 10) {
-          break;
-        }
-        pos += 1;
-      }
-      if (pos === fracStart) {
-        return undefined;
-      }
-    }
-    if (pos < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII exponent or suffix check
-      const c = content.charCodeAt(pos);
-      if (c === 101 || c === 69) {
-        pos += 1;
-        if (pos < len) {
-          // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `+` / `-`
-          const sign = content.charCodeAt(pos);
-          if (sign === 43 || sign === 45) {
-            pos += 1;
-          }
-        }
-        const expStart = pos;
-        while (pos < len) {
-          // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII digit
-          const d = content.charCodeAt(pos);
-          if ((d - 48) >>> 0 >= 10) {
-            break;
-          }
-          pos += 1;
-        }
-        if (pos === expStart) {
-          return undefined;
-        }
-      }
-    }
-    // Bail on bigint suffix `n`, hex `0x`, numeric separators `_`, or trailing identifier chars.
-    if (pos < len) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII boundary check
-      const next = content.charCodeAt(pos);
-      if (((next | 32) - 97) >>> 0 < 26 || next === 95 || next === 36 || next === 46) {
-        return undefined;
-      }
-    }
-
-    const num = Number(content.slice(start, pos));
-    if (!Number.isFinite(num)) {
+  // `import type … from "…"`, each ended by `;` or a line terminator, as Node's ASI requires.
+  while (token === "import") {
+    if (!allowTs || next() !== "type") {
       return undefined;
     }
 
-    // JSON.stringify turns `-0` into `0`, matching PRINT_FORMATS.
-    return Object.is(num, -0) ? 0 : num;
-  };
+    token = next();
 
-  const readValue = (depth: number): { readonly ok: true; readonly value: StaticJsonValue } | undefined => {
-    if (depth > 32 || !skipTrivia() || pos >= len) {
+    if (token === "{" ? !readNamedImports() : !isBinding(token)) {
       return undefined;
     }
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII JSON literal leading char
-    const c = content.charCodeAt(pos);
-    if (c === 123) {
-      const obj = readObject(depth + 1);
 
-      return obj === undefined ? undefined : { ok: true, value: obj };
-    }
-    if (c === 91) {
-      pos += 1;
-      const arr: Array<StaticJsonValue> = [];
-      for (;;) {
-        if (!skipTrivia() || pos >= len) {
-          return undefined;
-        }
-        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `]`
-        if (content.charCodeAt(pos) === 93) {
-          pos += 1;
-
-          return { ok: true, value: arr };
-        }
-        const item = readValue(depth + 1);
-        if (item === undefined || !skipTrivia() || pos >= len) {
-          return undefined;
-        }
-        arr.push(item.value);
-        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `,` or `]`
-        const sep = content.charCodeAt(pos);
-        if (sep === 44) {
-          pos += 1;
-        } else if (sep === 93) {
-          pos += 1;
-
-          return { ok: true, value: arr };
-        } else {
-          return undefined;
-        }
-      }
-    }
-    if (c === 34 || c === 39) {
-      const str = readString();
-
-      return str === undefined ? undefined : { ok: true, value: str };
-    }
-    if (c === 45 || (c - 48) >>> 0 < 10) {
-      const num = readNumber();
-
-      return num === undefined ? undefined : { ok: true, value: num };
-    }
-    const word = readIdent();
-    if (word === "true") {
-      return { ok: true, value: true };
-    }
-    if (word === "false") {
-      return { ok: true, value: false };
-    }
-    if (word === "null") {
-      return { ok: true, value: null };
-    }
-
-    return undefined;
-  };
-
-  const readObject = (depth: number): StaticJsonObject | undefined => {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `{`
-    if (pos >= len || content.charCodeAt(pos) !== 123) {
+    if (next() !== "from" || !isString(next())) {
       return undefined;
     }
-    pos += 1;
-    const obj: StaticJsonObject = {};
-    for (;;) {
-      if (!skipTrivia() || pos >= len) {
-        return undefined;
-      }
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `}`
-      if (content.charCodeAt(pos) === 125) {
-        pos += 1;
 
-        return obj;
-      }
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII quote check for property key
-      const c = content.charCodeAt(pos);
-      let key: string | undefined;
-      if (c === 34 || c === 39) {
-        key = readString();
-      } else {
-        key = readIdent();
-      }
-      if (key === undefined || key === "__proto__" || !skipTrivia() || pos >= len) {
-        return undefined;
-      }
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `:`
-      if (content.charCodeAt(pos) !== 58) {
-        return undefined;
-      }
-      pos += 1;
-      const val = readValue(depth + 1);
-      if (val === undefined || !skipTrivia() || pos >= len) {
-        return undefined;
-      }
-      obj[key] = val.value;
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `,` or `}`
-      const sep = content.charCodeAt(pos);
-      if (sep === 44) {
-        pos += 1;
-      } else if (sep === 125) {
-        pos += 1;
+    token = next();
 
-        return obj;
-      } else {
-        return undefined;
-      }
-    }
-  };
-
-  // Skip leading `import type ... from "...";` declarations when TypeScript syntax is permitted.
-  for (;;) {
-    if (!skipTrivia()) {
-      return undefined;
-    }
-    const save = pos;
-    const kw = readIdent();
-    if (allowTs && kw === "import") {
-      if (!skipTrivia() || readIdent() !== "type") {
-        return undefined;
-      }
-      // Accept `import type { ... } from "...";` or `import type Ident from "...";`.
-      if (!skipTrivia() || pos >= len) {
-        return undefined;
-      }
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `{`
-      if (content.charCodeAt(pos) === 123) {
-        const close = content.indexOf("}", pos + 1);
-        if (close === -1) {
-          return undefined;
-        }
-        pos = close + 1;
-      } else if (readIdent() === undefined) {
-        return undefined;
-      }
-      if (!skipTrivia() || readIdent() !== "from" || !skipTrivia() || readString() === undefined) {
-        return undefined;
-      }
-      if (!skipTrivia()) {
-        return undefined;
-      }
-      // oxlint-disable-next-line unicorn/prefer-code-point -- optional ASCII `;`
-      if (pos < len && content.charCodeAt(pos) === 59) {
-        pos += 1;
-      }
-      continue;
-    }
-
-    pos = save;
-    break;
-  }
-
-  if (
-    readIdent() !== "export" ||
-    !skipTrivia() ||
-    readIdent() !== "const" ||
-    !skipTrivia() ||
-    readIdent() !== "formats" ||
-    !skipTrivia()
-  ) {
-    return undefined;
-  }
-
-  // Optional `: Formats` type annotation in TypeScript modules.
-  // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `:`
-  if (allowTs && pos < len && content.charCodeAt(pos) === 58) {
-    pos += 1;
-    if (!skipTrivia() || readIdent() === undefined || !skipTrivia()) {
+    if (token === ";") {
+      token = next();
+    } else if (!onNewLine() && token !== "") {
       return undefined;
     }
   }
 
-  // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `=`
-  if (pos >= len || content.charCodeAt(pos) !== 61) {
+  if (token !== "export" || next() !== "const" || next() !== "formats") {
     return undefined;
   }
-  pos += 1;
-  if (!skipTrivia()) {
+
+  token = next();
+
+  // `: Formats`.
+  if (allowTs && token === ":") {
+    if (!isBinding(next())) {
+      return undefined;
+    }
+
+    token = next();
+  }
+
+  if (token !== "=" || next() !== "{") {
     return undefined;
   }
 
   const exported = readObject(0);
-  if (exported === undefined || !skipTrivia()) {
-    return undefined;
-  }
 
-  // Optional trailing `as const` or `satisfies Formats` in TypeScript modules.
-  if (allowTs && pos < len) {
-    const save = pos;
-    const modifier = readIdent();
-    if (modifier === "as") {
-      if (!skipTrivia() || readIdent() !== "const" || !skipTrivia()) {
-        return undefined;
-      }
-    } else if (modifier === "satisfies") {
-      if (!skipTrivia() || readIdent() === undefined || !skipTrivia()) {
-        return undefined;
-      }
-    } else {
-      pos = save;
-    }
-  }
-
-  // oxlint-disable-next-line unicorn/prefer-code-point -- optional ASCII `;`
-  if (pos < len && content.charCodeAt(pos) === 59) {
-    pos += 1;
-  }
-
-  if (!skipTrivia() || pos !== len) {
-    return undefined;
-  }
-
-  return exported;
-}
-
-function tryStaticFormats(path: string, content: string): Evaluated | undefined {
-  const allowTs = path.endsWith(".ts") || path.endsWith(".mts");
-  if (!allowTs && !path.endsWith(".mjs")) {
-    return undefined;
-  }
-
-  const exported = tryParseStaticFormats(content, allowTs);
   if (exported === undefined) {
     return undefined;
   }
 
-  // Match `COMPARE_ON_LOAD`: confirm the file on disk still holds the exact text read before trusting the parse.
-  let onDisk: string;
+  token = next();
+
+  // A same-line `as const` or `satisfies Formats` (`[no LineTerminator here]`).
+  const modifiable = allowTs && !onNewLine();
+
+  if (modifiable && token === "as") {
+    if (next() !== "const") {
+      return undefined;
+    }
+
+    token = next();
+  } else if (modifiable && token === "satisfies") {
+    if (!isBinding(next())) {
+      return undefined;
+    }
+
+    token = next();
+  }
+
+  if (token === ";") {
+    token = next();
+  }
+
+  return token === "" ? exported : undefined;
+}
+
+// Whether Node reads a `.ts` file in `dir` as an ES module: its nearest package.json is valid UTF-8 JSON with no
+// escaped keys, an optional string `name`, and `type` unset or `"module"`. Anything unusual falls back to Node, an
+// object holding a member name twice too (`scanJsonMembers`): `JSON.parse` keeps the last of a repeated `name` or
+// `type`, and Node validates one it discards.
+function isEsmTsDirectory(dir: string): boolean {
+  for (let current = dir; ; current = dirname(current)) {
+    const manifest = join(current, "package.json");
+
+    // A check Node's permission model denies (a manifest outside `--allow-fs-read`) throws `ERR_ACCESS_DENIED`, which
+    // leaves the module to Node too.
+    try {
+      if (existsSync(manifest)) {
+        const raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(manifest));
+
+        if (raw.includes("\\u")) {
+          return false;
+        }
+
+        const parsed: unknown = JSON.parse(raw);
+
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          return false;
+        }
+
+        if (scanJsonMembers(raw, [])._tag === "Duplicate") {
+          return false;
+        }
+
+        const name: unknown = Object.getOwnPropertyDescriptor(parsed, "name")?.value;
+        const type: unknown = Object.getOwnPropertyDescriptor(parsed, "type")?.value;
+
+        return (name === undefined || typeof name === "string") && (type === undefined || type === "module");
+      }
+    } catch {
+      return false;
+    }
+
+    if (dirname(current) === current) {
+      return true;
+    }
+  }
+}
+
+// A formats module read statically (`tryParseStaticFormats`), when its text is in the static subset and it is an ES
+// module, by its real path's extension as Node tells: `.mjs`, `.mts`, or `.ts` in an ES module package. As
+// `COMPARE_ON_LOAD` does, the file must still hold the text read, or it changed. `undefined` for Node to evaluate,
+// and so when Node may load other bytes than the text read: its import loads the file its JavaScript `realpathSync`
+// names (finalizeResolution), which on Node 24 and 25 resolves a symlink's target lexically (`current/../x.ts`) where
+// the file system, whose read gave the text, follows `current` first; the native `realpath` is the file system's
+// answer. Also when either fails to resolve the path, so Node gives the diagnostic its import would. On POSIX also for a backslash in a file name, which Node's import refuses (`ERR_INVALID_MODULE_SPECIFIER`:
+// the URL encodes it as `%5C`).
+function tryStaticFormats(path: string, content: string): Evaluated | undefined {
+  if (content.length > MAX_STATIC_FORMATS_LENGTH) {
+    return undefined;
+  }
+
+  let realPath: string;
+  let readPath: string;
+  try {
+    realPath = realpathSync(path);
+    readPath = realpathSync.native(path);
+  } catch {
+    // Node's import resolves the path itself and words its own failure.
+    return undefined;
+  }
+
+  if (readPath !== realPath || (sep === "/" && (path.includes("\\") || realPath.includes("\\")))) {
+    return undefined;
+  }
+
+  // Node's own reading of the extension: a dotfile named `.ts` or `.mts` has none and runs as JavaScript.
+  const extension = extname(realPath);
+  const isTs = extension === ".ts" || extension === ".mts";
+
+  // Node refuses type-stripping inside `node_modules` (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`).
+  if (isTs && /(?:^|[/\\])node_modules(?:[/\\]|$)/u.test(realPath)) {
+    return undefined;
+  }
+
+  const exported = isTs || extension === ".mjs" ? tryParseStaticFormats(content, isTs) : undefined;
+
+  if (exported === undefined || (extension === ".ts" && !isEsmTsDirectory(dirname(realPath)))) {
+    return undefined;
+  }
+
+  let onDisk: string | undefined;
   try {
     onDisk = readFileSync(path, "utf8");
   } catch {
-    return { _tag: "FormatsChanged", diagnostic: undefined };
+    onDisk = undefined;
   }
 
-  if (onDisk !== content) {
-    return { _tag: "FormatsChanged", diagnostic: undefined };
-  }
-
-  return { _tag: "Evaluated", exported, nonJson: undefined };
+  return onDisk === content
+    ? { _tag: "Evaluated", exported, nonJson: undefined }
+    : { _tag: "FormatsChanged", diagnostic: undefined };
 }
 
 /*

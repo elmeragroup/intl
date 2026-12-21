@@ -40,32 +40,40 @@ export type LocaleSwitchPort = {
  */
 export function createLocaleSwitcher(port: LocaleSwitchPort): (locale: string) => Promise<SwitchOutcome> {
   const queue = createSwitchQueue();
-  const queued: QueuedSwitch = { port, rendersOnPersist: false };
+  // Each method called on `port`; only these two are read, so the port's own other properties change nothing.
+  const queued: QueuedSwitch = {
+    persist: (locale) => port.persist(locale),
+    refreshServer: () => port.refreshServer(),
+    rendersOnPersist: false,
+  };
 
   return (locale) => queue.switch(locale, () => queued);
 }
 
 /** What one switch persists and refreshes through, and how its new render arrives: read together, once, when it starts. */
 export type QueuedSwitch = {
-  /** The persist and refresh, each called on `port`. */
-  readonly port: LocaleSwitchPort;
+  /** Store the locale, called with no receiver. */
+  readonly persist: (locale: string) => void | Promise<void>;
   /**
-   * The persist's own response carries the re-rendered page (a Next Server Action), so no refresh follows it. Kept
-   * apart from the port, so a public port's own properties change nothing.
+   * Re-render the server data, called with no receiver. The queue keeps it after a switch whose locale is stored but
+   * not rendered, for a later switch's recovery, so it must not hold `persist`: a mount's persist is garbage once the
+   * mount replaced it.
    */
+  readonly refreshServer: () => void | Promise<void>;
+  /** The persist's own response carries the re-rendered page (a Next Server Action), so no refresh follows it. */
   readonly rendersOnPersist: boolean;
 };
 
 /** One latest-switch-wins queue, shared by every switch made through it, and whether any of them is in flight. */
 export type SwitchQueue = {
   /**
-   * Switch to `locale` through the port and mode `start` returns, which may differ per call (each mount's own persist
-   * and refresh). `start` runs once, synchronously, when the switch's turn comes and no newer switch has started, so
+   * Switch to `locale` through the persist, refresh and mode `start` returns, which may differ per call (each mount's
+   * own persist and refresh). `start` runs once, synchronously, when the switch's turn comes and no newer switch has started, so
    * a switch queued behind another uses what its caller committed by then; a switch superseded before its turn never
    * calls it.
    *
    * @param locale - The locale to switch to.
-   * @param start - The port (each method called on it) and mode this switch runs with.
+   * @param start - The persist, refresh and mode this switch runs with.
    * @returns How the switch ended; it never rejects.
    */
   readonly switch: (locale: string, start: () => QueuedSwitch) => Promise<SwitchOutcome>;
@@ -97,10 +105,10 @@ export function createSwitchQueue(): SwitchQueue {
   let queue: Promise<void> = Promise.resolve();
   let inFlight = 0;
   const listeners = new Set<() => void>();
-  // The port of a persist that stored a locale the page has not rendered yet: set by a persist that renders nothing
-  // itself, cleared by a refresh that succeeds or a persist that renders. Keeping the port lets recovery refresh even
-  // if a later switch's `start()` throws before producing a port of its own.
-  let unrenderedPort: LocaleSwitchPort | undefined;
+  // The refresh of a persist that stored a locale the page has not rendered yet: set by a persist that renders nothing
+  // itself, cleared by a refresh that succeeds or a persist that renders. Keeping it lets recovery refresh even if a
+  // later switch's `start()` throws before producing a refresh of its own; keeping only it lets go of the persist.
+  let unrenderedRefresh: QueuedSwitch["refreshServer"] | undefined;
   const notify = (): void => {
     for (const listener of listeners) {
       listener();
@@ -112,11 +120,12 @@ export function createSwitchQueue(): SwitchQueue {
       notify();
     }
   };
-  // Every port under one router refreshes that router, so the latest switch's own refresh is a real one in every mode.
-  const refresh = async (port: LocaleSwitchPort): Promise<RefreshResult> => {
+  // Every refresh under one router refreshes that router, so the latest switch's own refresh is a real one in every
+  // mode.
+  const refresh = async (refreshServer: QueuedSwitch["refreshServer"]): Promise<RefreshResult> => {
     try {
-      await port.refreshServer();
-      unrenderedPort = undefined;
+      await refreshServer();
+      unrenderedRefresh = undefined;
 
       return { _tag: "Refreshed" };
     } catch (cause) {
@@ -133,26 +142,25 @@ export function createSwitchQueue(): SwitchQueue {
         return { _tag: "Superseded", locale };
       }
 
-      let queuedSwitch: QueuedSwitch;
+      let queued: QueuedSwitch;
       try {
-        queuedSwitch = start();
+        queued = start();
       } catch (cause) {
-        if (id === latest && unrenderedPort !== undefined) {
-          await refresh(unrenderedPort);
+        if (id === latest && unrenderedRefresh !== undefined) {
+          await refresh(unrenderedRefresh);
         }
 
         return { _tag: "PersistFailed", locale, cause };
       }
 
-      const { port, rendersOnPersist } = queuedSwitch;
-
+      const { persist, refreshServer, rendersOnPersist } = queued;
       try {
-        await port.persist(locale);
-        unrenderedPort = rendersOnPersist ? undefined : port;
+        await persist(locale);
+        unrenderedRefresh = rendersOnPersist ? undefined : refreshServer;
       } catch (cause) {
         // The latest switch failed to store its own locale, so the page shows the one the server now resolves.
-        if (id === latest && unrenderedPort !== undefined) {
-          await refresh(port);
+        if (id === latest && unrenderedRefresh !== undefined) {
+          await refresh(refreshServer);
         }
 
         return { _tag: "PersistFailed", locale, cause };
@@ -166,7 +174,7 @@ export function createSwitchQueue(): SwitchQueue {
         return { _tag: "Switched", locale };
       }
 
-      const refreshed = await refresh(port);
+      const refreshed = await refresh(refreshServer);
 
       return refreshed._tag === "Failed"
         ? { _tag: "RefreshFailed", locale, cause: refreshed.cause }

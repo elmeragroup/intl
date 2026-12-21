@@ -220,7 +220,11 @@ describe("locale switch", () => {
     const server = fakeServer(["fail", "render", "render"]);
     const boom = new Error("start exploded");
 
-    const first = queue.switch("nb", () => ({ port: server, rendersOnPersist: false }));
+    const first = queue.switch("nb", () => ({
+      persist: server.persist,
+      refreshServer: server.refreshServer,
+      rendersOnPersist: false,
+    }));
     (await server.request(0)).arrive();
     expect((await first)._tag).toBe("RefreshFailed");
     expect(server.rendered).toEqual([]);
@@ -229,11 +233,16 @@ describe("locale switch", () => {
       throw boom;
     });
     expect(second).toEqual({ _tag: "PersistFailed", locale: "sv", cause: boom });
-    // Recovery refreshed the earlier unrendered "nb" persist even though the failing switch threw before returning a port.
+    // Recovery refreshed the earlier unrendered "nb" persist even though the failing switch threw before returning a
+    // refresh of its own.
     expect(server.rendered).toEqual(["nb"]);
     expect(queue.isPending()).toBe(false);
 
-    const third = queue.switch("fi", () => ({ port: server, rendersOnPersist: false }));
+    const third = queue.switch("fi", () => ({
+      persist: server.persist,
+      refreshServer: server.refreshServer,
+      rendersOnPersist: false,
+    }));
     (await server.request(1)).arrive();
     expect(await third).toEqual({ _tag: "Switched", locale: "fi" });
     expect([server.cookie(), server.rendered, queue.isPending()]).toEqual(["fi", ["nb", "fi"], false]);

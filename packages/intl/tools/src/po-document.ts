@@ -1,5 +1,6 @@
 // A PO file as the PO text format holds it: the header's fields and each message with its comments, nothing derived.
-// po-text.ts reads and writes it; po.ts projects it onto the catalog entries the tools use.
+// po-codec.ts reads and writes it, and po.ts projects it onto the catalog entries the
+// tools use.
 import * as Schema from "effect/Schema";
 
 /** A `#:` reference: the file that uses a message, and the line when the reference names one. */

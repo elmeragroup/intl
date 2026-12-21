@@ -278,6 +278,16 @@ export type ClockedWatchOptions = {
   readonly beforeSample?: Effect.Effect<void>;
   /** Hold an already observed revision, as when realpath is still running after stat. */
   readonly afterSample?: Effect.Effect<void>;
+  /**
+   * The revision stamp each catalog sample reports in place of the real one while it returns a stamp, as on a file
+   * system whose timestamps are too coarse to tell two saves apart; the real one when it returns `undefined`.
+   */
+  readonly stamp?: () => string | undefined;
+  /**
+   * Whether each catalog sample reports it was taken again, as the Node sampler does when the path changed between its
+   * stat and its link lookup; never unless a test says so.
+   */
+  readonly retried?: () => boolean;
   /** The native file events; Node's unless a test delivers them itself. */
   readonly events?: Layer.Layer<FileEvents>;
   /** How the watch's caller scope runs its finalizers; sequential unless a test closes it in parallel. */
@@ -348,7 +358,14 @@ const launch = /* @__PURE__ */ Effect.fnUntraced(function* <A>(
         options.beforeSample ?? Effect.void,
         Effect.sync(() => {
           try {
-            return catalogSample(statSync(path, { bigint: true }), realpathSync.native(path) !== path);
+            const sampled = catalogSample(
+              statSync(path, { bigint: true }),
+              realpathSync.native(path) !== path
+            );
+            const stamp = options.stamp?.();
+            const stamped = stamp === undefined ? sampled : { ...sampled, stamp };
+
+            return options.retried?.() === true ? { ...stamped, retried: true as const } : stamped;
           } catch {
             return undefined;
           }

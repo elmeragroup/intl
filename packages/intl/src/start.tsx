@@ -42,22 +42,21 @@ type OutsideRouter = { readonly _tag: "OutsideRouter" };
 
 const outsideRouter = (): OutsideRouter => ({ _tag: "OutsideRouter" });
 
+// A switch's refresh, bound to its router only: the queue keeps it after a failed refresh, and a closure made beside the
+// persist's would keep that persist too. Without `sync`, a loader with data already shown reloads in the background and
+// invalidate() resolves at once, so a switch would report Switched (and clear pending) while the old locale is still
+// rendered.
+function invalidateSync(router: Router | null): Promise<void> {
+  return router === null
+    ? Promise.reject(
+        new Error("useLocaleSwitch has no router to invalidate: render it inside <RouterProvider>.")
+      )
+    : router.invalidate({ sync: true });
+}
+
 // What a switch runs with, from one render's persist.
 function prepareSwitch(persist: (locale: string) => void | Promise<void>): PrepareSwitch<Router | null> {
-  return (router) => ({
-    port: {
-      persist: (locale) => persist(locale),
-      // Without `sync`, a loader with data already shown reloads in the background and invalidate() resolves at once,
-      // so a switch would report Switched (and clear pending) while the old locale is still rendered.
-      refreshServer: () =>
-        router === null
-          ? Promise.reject(
-              new Error("useLocaleSwitch has no router to invalidate: render it inside <RouterProvider>.")
-            )
-          : router.invalidate({ sync: true }),
-    },
-    rendersOnPersist: false,
-  });
+  return (router) => ({ persist, refreshServer: invalidateSync.bind(null, router), rendersOnPersist: false });
 }
 
 /**

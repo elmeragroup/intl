@@ -159,6 +159,14 @@ export class FormatNotFound extends Error {
   }
 }
 
+function describeCause(cause: unknown): string {
+  try {
+    return String(cause instanceof Error ? cause.message : cause);
+  } catch {
+    return "unknown error";
+  }
+}
+
 /** `Intl` rejected a formatter call's value or options (next-intl's `FORMATTING_ERROR`). */
 export class FormatFailed extends Error {
   /** The error's tag. */
@@ -175,7 +183,7 @@ export class FormatFailed extends Error {
    * @param cause - What `Intl` threw.
    */
   constructor(method: keyof Format, cause: unknown) {
-    super(`format.${method} failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    super(`format.${method} failed: ${describeCause(cause)}`);
     this.method = method;
     this.cause = cause;
   }
@@ -294,7 +302,7 @@ function runDateTime(
       cache: () => (ctx.namedDate ??= new Map<string, Intl.DateTimeFormat>()),
       build: zonedDateTime(ctx),
       apply: (dtf) => dtf.format(value),
-      formatDefault: () => resolveBoundDateTime(ctx, undefined, false).format(value),
+      formatDefault: () => resolveBoundDateTime(ctx, undefined, false).dtf.format(value),
       fallback: () => String(value),
     },
     formatOrOptions,
@@ -320,7 +328,7 @@ function runDateTimeRange(
       cache: () => (ctx.namedDate ??= new Map<string, Intl.DateTimeFormat>()),
       build: zonedDateTime(ctx),
       apply: (dtf) => dtf.formatRange(start, end),
-      formatDefault: () => resolveBoundDateTime(ctx, undefined, false).formatRange(start, end),
+      formatDefault: () => resolveBoundDateTime(ctx, undefined, false).dtf.formatRange(start, end),
       fallback: () =>
         `${runDateTime(ctx, report, start, undefined, undefined)}\u2009–\u2009${runDateTime(ctx, report, end, undefined, undefined)}`,
     },
@@ -435,6 +443,17 @@ function isTextOrUnset(value: string | undefined): boolean {
   return value === undefined || typeof value === "string";
 }
 
+// next-intl's fallback, `String(values)` verbatim ("[object Set]" for a Set), or empty when that throws too: an array
+// whose element getter threw while it was read throws again from its `join`, past the error boundary.
+function listFallback(values: Iterable<string>): string {
+  try {
+    // oxlint-disable-next-line typescript/no-base-to-string -- next-intl's fallback is String(values) verbatim: "[object Set]" for a Set
+    return String(values);
+  } catch {
+    return "";
+  }
+}
+
 function runList(
   ctx: EvalContext,
   report: Report,
@@ -442,6 +461,17 @@ function runList(
   formatOrOptions: string | Intl.ListFormatOptions | undefined,
   overrides: Intl.ListFormatOptions | undefined
 ): string {
+  // Materialize `values` before resolving options (matching next-intl's evaluation order when an iterator mutates
+  // the options object), while catching non-iterables, `undefined`, and throwing iterators inside `FormatFailed`.
+  let items: ReadonlyArray<string>;
+  try {
+    items = [...values];
+  } catch (cause) {
+    report(new FormatFailed("list", cause), "format.list");
+
+    return listFallback(values);
+  }
+
   return formatted(
     {
       method: "list",
@@ -450,12 +480,8 @@ function runList(
       styles: ctx.formats.named.list,
       cache: () => (ctx.namedList ??= new Map<string, Intl.ListFormat>()),
       build: (opts) => cachedListFormat(ctx.locale, opts),
-      // Pass `values` straight to `Intl.ListFormat.format` inside the error boundary, avoiding an eager `[...values]`
-      // copy and ensuring a non-iterable or throwing iterator from an untyped caller reports `FormatFailed` and falls
-      // back to `String(values)` instead of throwing uncaught.
-      apply: (lf) => lf.format(values),
-      // oxlint-disable-next-line typescript/no-base-to-string -- next-intl's fallback is String(values) verbatim: "[object Set]" for a Set
-      fallback: () => String(values),
+      apply: (lf) => lf.format(items),
+      fallback: () => listFallback(values),
     },
     formatOrOptions,
     overrides,

@@ -1,9 +1,18 @@
 // Accept-Language negotiation: which of an app's locales a request's header asks for. Pure and platform-neutral, so
 // any host (a Next adapter, a Start server function, an Effect middleware) calls it with the header it read.
 
-// Sticky concrete language range (RFC 4647 §2.1): a primary subtag of 1 to 8 letters and subtags of 1 to 8 letters or
-// digits, matched in-place on header slices without substring allocations.
-const CONCRETE_RANGE_STICKY = /[A-Za-z]{1,8}(?:-[A-Za-z\d]{1,8})*/uy;
+// A concrete language range (RFC 4647 §2.1): a primary subtag of 1 to 8 letters and subtags of 1 to 8 letters or
+// digits. The range `*` is well formed but not concrete: it names no locale, so it is neither an entry nor an alias.
+const CONCRETE_RANGE = /^[A-Za-z]{1,8}(?:-[A-Za-z\d]{1,8})*$/u;
+
+// One well-formed header entry: a concrete range, then optionally `;`, `q` in either case and a weight (RFC 9110
+// §12.4.2) from 0 to 1 with at most three decimals, each padded only by HTTP's optional whitespace (RFC 9110 §5.6.3:
+// spaces and horizontal tabs, nothing else). An entry without a weight weighs 1; one with a malformed range or weight,
+// or anything after the weight, is dropped rather than given the default. Anchored at both ends, with no two ways to
+// match the same text, so it runs in time linear in the entry, an entry of whitespace included.
+const ENTRY =
+  /^[\t ]*[A-Za-z]{1,8}(?:-[A-Za-z\d]{1,8})*[\t ]*(?:;[\t ]*[Qq]=(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)[\t ]*)?$/u;
+const CODE_ZERO = 48;
 
 /**
  * Options of `negotiateLocale`.
@@ -18,158 +27,37 @@ export type NegotiateLocaleOptions<L extends string> = {
   readonly aliases?: Readonly<Record<string, L>>;
 };
 
+// What a lowercased name resolves to, and how: the locale it names, or else its alias's target.
 type Resolution = { readonly locale: string; readonly via: "name" | "alias" };
 
-type ResolvedTable = {
+type NameTable = {
+  // The names a range or prefix can resolve through: the locales and the aliases by their lowercased text, the locales
+  // winning over an alias of the same text, so every name resolves exact-first. Header text is only ever a key of this
+  // map, never an object property.
   readonly names: ReadonlyMap<string, Resolution>;
-  readonly lengthsDesc: ReadonlyArray<number>;
-  readonly maxLen: number;
+  // The names' distinct lengths, longest first: a prefix matches only a name of its own length.
+  readonly lengths: ReadonlyArray<number>;
 };
 
-type CachedAliases = ResolvedTable & {
-  readonly keys: ReadonlyArray<string>;
-  readonly vals: ReadonlyArray<string>;
-};
+// The last table built for a locales array, with what it was built from: its first `count` values are the locales,
+// the rest each alias's range and target. Every call reads those values once, as it would to build the table, and
+// reuses the table only when it read the same ones: a getter runs once per call, and no table outlives its values.
+const TABLES = /* @__PURE__ */ new WeakMap<
+  ReadonlyArray<string>,
+  { readonly count: number; readonly values: ReadonlyArray<string | undefined>; readonly table: NameTable }
+>();
 
-type CachedBase = ResolvedTable & {
-  readonly localesCopy: ReadonlyArray<string>;
-  readonly frozen: boolean;
-  readonly shipped: ReadonlySet<string>;
-  lastAliases: CachedAliases | undefined;
-};
-
-const BASE_CACHE = /* @__PURE__ */ new WeakMap<ReadonlyArray<string>, CachedBase>();
-// Synchronous scratch buffers for parsed entries in multi-range headers; `negotiateLocale` invokes no user callbacks
-// once `resolveTable` finishes, so sharing these eliminates per-call array allocations.
-const SCRATCH_STARTS: Array<number> = [];
-const SCRATCH_ENDS: Array<number> = [];
-const SCRATCH_QUALITIES: Array<number> = [];
-
-const CODE_TAB = 9;
-const CODE_SPACE = 32;
-const CODE_HYPHEN = 45;
-const CODE_DOT = 46;
-const CODE_ZERO = 48;
-const CODE_ONE = 49;
-const CODE_EQ = 61;
-const CODE_UPPER_Q = 81;
-const CODE_LOWER_Q = 113;
-
-function isConcreteRangeSlice(text: string, start: number, end: number): boolean {
-  if (start >= end) {
-    return false;
-  }
-  CONCRETE_RANGE_STICKY.lastIndex = start;
-
-  return CONCRETE_RANGE_STICKY.test(text) && CONCRETE_RANGE_STICKY.lastIndex === end;
-}
-
-function trimLeftOws(text: string, start: number, end: number): number {
-  let i = start;
-  while (i < end) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 9110 §5.6.3 OWS is ASCII space or horizontal tab
-    const c = text.charCodeAt(i);
-    if (c !== CODE_SPACE && c !== CODE_TAB) {
-      break;
-    }
-    i += 1;
-  }
-
-  return i;
-}
-
-function trimRightOws(text: string, start: number, end: number): number {
-  let i = end;
-  while (i > start) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 9110 §5.6.3 OWS is ASCII space or horizontal tab
-    const c = text.charCodeAt(i - 1);
-    if (c !== CODE_SPACE && c !== CODE_TAB) {
-      break;
-    }
-    i -= 1;
-  }
-
-  return i;
-}
-
-// Parse an Accept-Language weight (RFC 9110 §12.4.2) on `text[start..end)` into integer thousandths `0..1000`, or `-1`.
-function parseWeightSlice(text: string, start: number, end: number): number {
-  const len = end - start;
-  if (len < 3 || len > 7) {
-    return -1;
-  }
-  // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 9110 §12.4.2 qvalues are strictly ASCII
-  const q = text.charCodeAt(start);
-  // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 9110 §12.4.2 qvalues are strictly ASCII
-  if ((q !== CODE_LOWER_Q && q !== CODE_UPPER_Q) || text.charCodeAt(start + 1) !== CODE_EQ) {
-    return -1;
-  }
-  // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 9110 §12.4.2 qvalues are strictly ASCII
-  const first = text.charCodeAt(start + 2);
-  if (first !== CODE_ZERO && first !== CODE_ONE) {
-    return -1;
-  }
-  if (len === 3) {
-    return first === CODE_ONE ? 1000 : 0;
-  }
-  // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 9110 §12.4.2 qvalues are strictly ASCII
-  if (text.charCodeAt(start + 3) !== CODE_DOT) {
-    return -1;
-  }
-  let value = first === CODE_ONE ? 1000 : 0;
-  let scale = 100;
-  for (let i = start + 4; i < end; i += 1) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 9110 §12.4.2 qvalues are strictly ASCII
-    const digit = text.charCodeAt(i) - CODE_ZERO;
-    if (digit >>> 0 >= 10 || (first === CODE_ONE && digit !== 0)) {
-      return -1;
-    }
-    value += digit * scale;
-    scale /= 10;
-  }
-
-  return value;
-}
-
-function uniqueLengthsDesc(names: ReadonlyMap<string, Resolution>) {
-  const seen = new Set<number>();
-  for (const key of names.keys()) {
-    seen.add(key.length);
-  }
-  const lengthsDesc = Array.from(seen).sort((a, b) => b - a);
-
-  return { lengthsDesc, maxLen: lengthsDesc[0] ?? 0 };
-}
-
-function getBaseTable(locales: ReadonlyArray<string>): CachedBase {
-  const cached = BASE_CACHE.get(locales);
-  if (cached !== undefined) {
-    if (cached.frozen) {
-      return cached;
-    }
-    const { localesCopy } = cached;
-    if (locales.length === localesCopy.length) {
-      let same = true;
-      for (let i = 0; i < localesCopy.length; i += 1) {
-        if (locales[i] !== localesCopy[i]) {
-          same = false;
-          break;
-        }
-      }
-      if (same) {
-        return cached;
-      }
-    }
-  }
-
+// Two locales one name apart in case would make the answer depend on the list's order, and an alias must be a concrete
+// language range naming one of `locales` as written there, so the answer is always written exactly as in `locales`;
+// anything else throws.
+function nameTable(values: ReadonlyArray<string | undefined>, count: number): NameTable {
   const names = new Map<string, Resolution>();
-  const localesCopy: Array<string> = [];
-  for (let i = 0; i < locales.length; i += 1) {
-    const locale = locales[i];
+  const shipped = new Set<string>();
+  for (const locale of values.slice(0, count)) {
+    // A hole in an untyped caller's list names nothing.
     if (locale === undefined) {
       continue;
     }
-    localesCopy.push(locale);
     const key = locale.toLowerCase();
     const existing = names.get(key);
     if (existing !== undefined && existing.locale !== locale) {
@@ -178,130 +66,77 @@ function getBaseTable(locales: ReadonlyArray<string>): CachedBase {
       );
     }
     names.set(key, { locale, via: "name" });
+    shipped.add(locale);
   }
-
-  const { lengthsDesc, maxLen } = uniqueLengthsDesc(names);
-  const built: CachedBase = {
-    localesCopy,
-    frozen: Object.isFrozen(locales),
-    names,
-    shipped: new Set(localesCopy),
-    lengthsDesc,
-    maxLen,
-    lastAliases: undefined,
-  };
-  BASE_CACHE.set(locales, built);
-
-  return built;
-}
-
-function matchesAliases(aliases: Readonly<Record<string, string>>, cached: CachedAliases): boolean {
-  const { keys, vals } = cached;
-  if (Object.keys(aliases).length !== keys.length) {
-    return false;
-  }
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
-    if (key === undefined || !Object.hasOwn(aliases, key) || aliases[key] !== vals[i]) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function resolveTable(
-  locales: ReadonlyArray<string>,
-  aliases: Readonly<Record<string, string>> | undefined
-): ResolvedTable {
-  const base = getBaseTable(locales);
-  if (aliases === undefined) {
-    return base;
-  }
-
-  const last = base.lastAliases;
-  if (last !== undefined && matchesAliases(aliases, last)) {
-    return last;
-  }
-
-  const aliasKeysList = Object.keys(aliases);
-  if (aliasKeysList.length === 0) {
-    return base;
-  }
-
-  const names = new Map<string, Resolution>(base.names);
-  const seen = new Set<string>();
-  const vals: Array<string> = [];
-  for (let i = 0; i < aliasKeysList.length; i += 1) {
-    const range = aliasKeysList[i];
-    if (range === undefined) {
-      continue;
-    }
-    const locale = aliases[range];
-    if (!isConcreteRangeSlice(range, 0, range.length)) {
+  const aliasKeys = new Set<string>();
+  for (let i = count; i < values.length; i += 2) {
+    const range = values[i] ?? "";
+    const locale = values[i + 1];
+    if (!CONCRETE_RANGE.test(range)) {
       throw new RangeError(`negotiateLocale: the alias "${range}" is not a concrete language range`);
     }
-    if (locale === undefined || !base.shipped.has(locale)) {
+    if (locale === undefined || !shipped.has(locale)) {
       throw new RangeError(
         `negotiateLocale: the alias "${range}" names "${locale}", which is not in locales`
       );
     }
     const key = range.toLowerCase();
-    if (seen.has(key)) {
+    if (aliasKeys.has(key)) {
       throw new RangeError(`negotiateLocale: the alias "${range}" is given twice, in different case`);
     }
-    seen.add(key);
-    vals.push(locale);
+    aliasKeys.add(key);
     if (!names.has(key)) {
       names.set(key, { locale, via: "alias" });
     }
   }
+  const lengths = [...new Set(Array.from(names.keys(), (name) => name.length))].sort((a, b) => b - a);
 
-  const { lengthsDesc, maxLen } = uniqueLengthsDesc(names);
-  const built: CachedAliases = { keys: aliasKeysList, vals, names, lengthsDesc, maxLen };
-  base.lastAliases = built;
-
-  return built;
+  return { names, lengths };
 }
 
-function lookupRange(
-  header: string,
-  start: number,
-  end: number,
-  table: ResolvedTable,
-  exactlyRejected: ReadonlySet<string> | undefined,
-  aliasRejected: ReadonlySet<string> | undefined
-): string | undefined {
-  const rLen = end - start;
-  const { names, lengthsDesc } = table;
-  for (let i = 0; i < lengthsDesc.length; i += 1) {
-    const len = lengthsDesc[i];
-    if (len === undefined || len > rLen) {
-      continue;
+// The weight of a well-formed entry, in thousandths, from its `;` on: after `q=` come only digits, a `.` and whitespace,
+// so the digits, in order, are the weight's.
+function weightAfter(entry: string, semi: number): number {
+  let quality = 0;
+  for (let i = entry.indexOf("=", semi) + 1, scale = 1000; i < entry.length; i += 1) {
+    const code = entry.codePointAt(i) ?? 0;
+    if (code >= CODE_ZERO) {
+      quality += (code - CODE_ZERO) * scale;
+      scale /= 10;
     }
-    if (len < rLen) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 4647 subtag delimiter is ASCII `-`
-      if (header.charCodeAt(start + len) !== CODE_HYPHEN) {
-        continue;
-      }
-      // oxlint-disable-next-line unicorn/prefer-code-point -- RFC 4647 subtag delimiter is ASCII `-`
-      if (len === 1 || header.charCodeAt(start + len - 2) === CODE_HYPHEN) {
-        continue;
-      }
-    }
-
-    const resolution = names.get(header.slice(start, start + len).toLowerCase());
-    if (resolution === undefined || exactlyRejected?.has(resolution.locale) === true) {
-      continue;
-    }
-    if (resolution.via === "alias" && aliasRejected?.has(resolution.locale) === true) {
-      continue;
-    }
-
-    return resolution.locale;
   }
 
-  return undefined;
+  return quality;
+}
+
+function resolveTable(
+  locales: ReadonlyArray<string>,
+  aliases: Readonly<Record<string, string>> | null | undefined
+): NameTable {
+  const values: Array<string | undefined> = [];
+  for (const locale of locales) {
+    values.push(locale);
+  }
+  const count = values.length;
+  if (aliases !== undefined && aliases !== null) {
+    for (const [range, locale] of Object.entries(aliases)) {
+      values.push(range, locale);
+    }
+  }
+
+  const cached = TABLES.get(locales);
+  let same = cached?.count === count && cached.values.length === values.length;
+  for (let i = 0; same && i < values.length; i += 1) {
+    same = cached?.values[i] === values[i];
+  }
+  if (same && cached !== undefined) {
+    return cached.table;
+  }
+
+  const table = nameTable(values, count);
+  TABLES.set(locales, { count, values, table });
+
+  return table;
 }
 
 /**
@@ -330,177 +165,68 @@ export function negotiateLocale<const L extends string, AliasTarget extends L = 
   locales: ReadonlyArray<L>,
   options?: NegotiateLocaleOptions<AliasTarget>
 ): L | undefined {
-  const table = resolveTable(locales, options?.aliases);
+  const { names, lengths } = resolveTable(locales, options?.aliases);
+  const accepted: Array<{ readonly range: string; readonly quality: number }> = [];
+  // The ranges the header rejects, lowercased, and the locales they exclude: the one a rejected range names, on every
+  // path (`true`), and the target of a rejected alias, only through an alias (`false`). A rejected range resolves as an
+  // accepted prefix does, exact-first and without lookup.
+  let rejected: Set<string> | undefined;
+  let excluded: Map<string, boolean> | undefined;
+  let sorted = true;
 
-  if (acceptLanguage === null || acceptLanguage === undefined || acceptLanguage.length === 0) {
-    return undefined;
-  }
-
-  const headerLen = acceptLanguage.length;
-  let count = 0;
-  let hasRejected = false;
-  let needsSort = false;
-  let prevPositiveQ = 1000;
-  let pos = 0;
-
-  while (pos <= headerLen) {
-    const nextComma = acceptLanguage.indexOf(",", pos);
-    const segEnd = nextComma === -1 ? headerLen : nextComma;
-    const semi = acceptLanguage.indexOf(";", pos);
-    let rangeLimit: number;
-    let quality: number;
-
-    if (semi === -1 || semi >= segEnd) {
-      rangeLimit = segEnd;
-      quality = 1000;
-    } else {
-      const secondSemi = acceptLanguage.indexOf(";", semi + 1);
-      if (secondSemi !== -1 && secondSemi < segEnd) {
-        if (nextComma === -1) {
-          break;
-        }
-        pos = nextComma + 1;
-        continue;
-      }
-      rangeLimit = semi;
-      quality = parseWeightSlice(
-        acceptLanguage,
-        trimLeftOws(acceptLanguage, semi + 1, segEnd),
-        trimRightOws(acceptLanguage, semi + 1, segEnd)
-      );
-      if (quality < 0) {
-        if (nextComma === -1) {
-          break;
-        }
-        pos = nextComma + 1;
-        continue;
-      }
-    }
-
-    const rStart = trimLeftOws(acceptLanguage, pos, rangeLimit);
-    const rEnd = trimRightOws(acceptLanguage, rStart, rangeLimit);
-
-    if (isConcreteRangeSlice(acceptLanguage, rStart, rEnd)) {
-      if (quality === 0) {
-        hasRejected = true;
+  // Each entry is split out and matched on its own, so the header is read in time linear in its length.
+  for (const entry of (acceptLanguage ?? "").split(",")) {
+    if (ENTRY.test(entry)) {
+      // Well formed, so the range is the text before any `;`, padded only by whitespace `trim` removes.
+      const semi = entry.indexOf(";");
+      const range = (semi === -1 ? entry : entry.slice(0, semi)).trim();
+      const quality = semi === -1 ? 1000 : weightAfter(entry, semi);
+      if (quality > 0) {
+        sorted &&= quality <= (accepted.at(-1)?.quality ?? 1000);
+        accepted.push({ range, quality });
       } else {
-        if (quality > prevPositiveQ) {
-          needsSort = true;
+        const key = range.toLowerCase();
+        const resolution = names.get(key);
+        (rejected ??= new Set()).add(key);
+        if (resolution !== undefined) {
+          excluded ??= new Map();
+          excluded.set(
+            resolution.locale,
+            resolution.via === "name" || excluded.get(resolution.locale) === true
+          );
         }
-        prevPositiveQ = quality;
-      }
-      SCRATCH_STARTS[count] = rStart;
-      SCRATCH_ENDS[count] = rEnd;
-      SCRATCH_QUALITIES[count] = quality;
-      count += 1;
-    }
-
-    if (nextComma === -1) {
-      break;
-    }
-    pos = nextComma + 1;
-  }
-
-  if (count === 0) {
-    return undefined;
-  }
-
-  if (!hasRejected && !needsSort) {
-    for (let i = 0; i < count; i += 1) {
-      const start = SCRATCH_STARTS[i];
-      const end = SCRATCH_ENDS[i];
-      if (start === undefined || end === undefined) {
-        continue;
-      }
-      const locale = lookupRange(acceptLanguage, start, end, table, undefined, undefined);
-      if (locale !== undefined) {
-        // SAFETY: `table.names` only contains locales from `locales` (`L`).
-        return locale as L;
-      }
-    }
-
-    return undefined;
-  }
-
-  let rejectedRanges: Set<string> | undefined;
-  let rejectedLens: Set<number> | undefined;
-  let exactlyRejected: Set<string> | undefined;
-  let aliasRejected: Set<string> | undefined;
-
-  if (hasRejected) {
-    rejectedRanges = new Set<string>();
-    rejectedLens = new Set<number>();
-    for (let i = 0; i < count; i += 1) {
-      if (SCRATCH_QUALITIES[i] !== 0) {
-        continue;
-      }
-      const start = SCRATCH_STARTS[i];
-      const end = SCRATCH_ENDS[i];
-      if (start === undefined || end === undefined) {
-        continue;
-      }
-      const rLen = end - start;
-      const lower = acceptLanguage.slice(start, end).toLowerCase();
-      rejectedRanges.add(lower);
-      rejectedLens.add(rLen);
-      if (rLen > table.maxLen) {
-        continue;
-      }
-      const resolution = table.names.get(lower);
-      if (resolution === undefined) {
-        continue;
-      }
-      if (resolution.via === "name") {
-        exactlyRejected ??= new Set<string>();
-        exactlyRejected.add(resolution.locale);
-      } else {
-        aliasRejected ??= new Set<string>();
-        aliasRejected.add(resolution.locale);
       }
     }
   }
 
-  const accepted: Array<number> = [];
-  for (let i = 0; i < count; i += 1) {
-    const q = SCRATCH_QUALITIES[i];
-    if (q === undefined || q === 0) {
-      continue;
-    }
-    const start = SCRATCH_STARTS[i];
-    const end = SCRATCH_ENDS[i];
-    if (start === undefined || end === undefined) {
-      continue;
-    }
-    if (
-      rejectedRanges !== undefined &&
-      rejectedLens !== undefined &&
-      rejectedLens.has(end - start) &&
-      rejectedRanges.has(acceptLanguage.slice(start, end).toLowerCase())
-    ) {
-      continue;
-    }
-    accepted.push(i);
-  }
-
-  if (needsSort) {
+  if (!sorted) {
     // `sort` is stable (ES2019), so equal weights keep the header's order.
-    accepted.sort((left, right) => (SCRATCH_QUALITIES[right] ?? 0) - (SCRATCH_QUALITIES[left] ?? 0));
+    accepted.sort((left, right) => right.quality - left.quality);
   }
 
-  for (let i = 0; i < accepted.length; i += 1) {
-    const idx = accepted[i];
-    if (idx === undefined) {
+  for (const { range } of accepted) {
+    if (rejected?.has(range.toLowerCase()) === true) {
       continue;
     }
-    const start = SCRATCH_STARTS[idx];
-    const end = SCRATCH_ENDS[idx];
-    if (start === undefined || end === undefined) {
-      continue;
-    }
-    const locale = lookupRange(acceptLanguage, start, end, table, exactlyRejected, aliasRejected);
-    if (locale !== undefined) {
-      // SAFETY: `table.names` only contains locales from `locales` (`L`).
-      return locale as L;
+    // A lookup (RFC 4647 §3.4): the range itself, then each shorter prefix whose last subtag is not a single
+    // character, longest first, so `en-GB-x-a-b` → `en-GB-x-a` and `en-GB-x` are skipped for `en-GB`, and `x-team` has
+    // no prefix at all. Only a prefix as long as some name can match, so lookup tries those lengths alone, however
+    // many subtags the range has, and copies out no other prefix.
+    for (const length of lengths) {
+      if (
+        length === range.length ||
+        (length > 1 &&
+          length < range.length &&
+          range.charAt(length) === "-" &&
+          range.charAt(length - 2) !== "-")
+      ) {
+        const resolution = names.get(range.slice(0, length).toLowerCase());
+        const byName = resolution === undefined ? undefined : excluded?.get(resolution.locale);
+        if (resolution !== undefined && (byName === undefined || (!byName && resolution.via === "name"))) {
+          // SAFETY: the table resolves only to `locales`, each an `L`.
+          return resolution.locale as L;
+        }
+      }
     }
   }
 

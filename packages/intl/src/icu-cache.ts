@@ -98,13 +98,10 @@ const MAX_LOCALE_CACHES = 128;
 const MAX_CATALOG_BINDINGS = 16;
 const MAX_INTL_FORMATS = 256;
 const SMALL_NUM_LIMIT = 1000;
-const NUM_MEMO_LIMIT = 256;
-const DATE_MEMO_LIMIT = 256;
+const OUTPUT_MEMO_LIMIT = 256;
 const SMALL_PLURAL_LIMIT = 100;
 const PLURAL_MEMO_LIMIT = 256;
 const MAX_LOOKUP_ENTRIES = 16_384;
-// ECMA-262 TimeClip range: exact integer epoch milliseconds Intl.DateTimeFormat accepts without throwing RangeError.
-const MAX_TIME_MS = 8_640_000_000_000_000;
 
 /**
  * Insert `key`, first dropping the oldest eighth of the map (at least one entry) when it is full and `key` is new;
@@ -136,164 +133,44 @@ export function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: numb
 const resolvedByKey = new Map<string, ResolvedFormats>();
 let nextFormatsId = 1;
 
-type StyleSnapshot = {
-  readonly ref: Readonly<Record<string, OptionValue>>;
-  readonly keys: ReadonlyArray<string>;
-  readonly vals: ReadonlyArray<OptionValue>;
-};
+// A kind's styles as `resolveFormats` read them: each style's name and own options, in order.
+type ReadStyles = ReadonlyArray<readonly [string, OwnOptions]>;
 
-type KindSnapshot = {
-  readonly ref: Readonly<Record<string, Readonly<Record<string, OptionValue>>>> | undefined;
-  readonly names: ReadonlyArray<string>;
-  readonly styles: ReadonlyArray<StyleSnapshot>;
-};
-
-type FastFormatsSnapshot = {
-  readonly frozen: boolean;
-  readonly dt: KindSnapshot;
-  readonly num: KindSnapshot;
-  readonly list: KindSnapshot;
+// What one `formats` object last resolved to, with each kind's styles as read then.
+type FormatsSnapshot = {
+  readonly dateTime: ReadStyles;
+  readonly number: ReadStyles;
+  readonly list: ReadStyles;
   readonly resolved: ResolvedFormats;
 };
 
-const resolvedByRef = new WeakMap<Formats, FastFormatsSnapshot>();
+const resolvedByRef = new WeakMap<Formats, FormatsSnapshot>();
 
-type InspectableFormatObject =
-  | Formats
-  | Readonly<Record<string, Readonly<IntlOptions>>>
-  | Readonly<IntlOptions>;
-
-function isDataProperty(target: InspectableFormatObject, key: string): boolean {
-  const desc = Object.getOwnPropertyDescriptor(target, key);
-
-  return desc !== undefined && desc.get === undefined && desc.set === undefined;
-}
-
-function buildKindSnapshot(
-  kindObj: Readonly<Record<string, Readonly<IntlOptions>>> | undefined,
-  styles: ReadonlyArray<readonly [string, OwnOptions]>
-): { readonly snap: KindSnapshot; readonly frozen: boolean } | undefined {
-  if (kindObj === undefined) {
-    return { snap: { ref: undefined, names: [], styles: [] }, frozen: true };
-  }
-
-  let frozen = Object.isFrozen(kindObj);
-  const names: Array<string> = [];
-  const styleSnaps: Array<StyleSnapshot> = [];
-
-  for (let i = 0; i < styles.length; i += 1) {
-    const pair = styles[i];
-
-    if (pair === undefined) {
-      continue;
-    }
-
-    const [name, opts] = pair;
-
-    if (!isDataProperty(kindObj, name)) {
-      return undefined;
-    }
-
-    const styleObj = kindObj[name];
-
-    if (styleObj === undefined) {
-      return undefined;
-    }
-
-    if (frozen && !Object.isFrozen(styleObj)) {
-      frozen = false;
-    }
-
-    const keys: Array<string> = [];
-    const vals: Array<OptionValue> = [];
-
-    for (let j = 0; j < opts.length; j += 1) {
-      const entry = opts[j];
-
-      if (entry === undefined) {
-        continue;
-      }
-
-      if (!isDataProperty(styleObj, entry[0])) {
-        return undefined;
-      }
-
-      keys.push(entry[0]);
-      vals.push(entry[1]);
-    }
-
-    names.push(name);
-    styleSnaps.push({ ref: styleObj, keys, vals });
-  }
-
-  return {
-    snap: {
-      ref: kindObj,
-      names,
-      styles: styleSnaps,
-    },
-    frozen,
-  };
-}
-
-function matchesKindSnapshot(
-  kindObj: Readonly<Record<string, Readonly<IntlOptions>>> | undefined,
-  snap: KindSnapshot
+// Whether two reads have the same keys, in order, with values `isSame` finds alike.
+function isSameEntries<V>(
+  last: ReadonlyArray<readonly [string, V]>,
+  read: ReadonlyArray<readonly [string, V]>,
+  isSame: (last: V, read: V) => boolean
 ): boolean {
-  if (kindObj !== snap.ref) {
+  if (last.length !== read.length) {
     return false;
   }
 
-  if (kindObj === undefined) {
-    return true;
-  }
+  for (let i = 0; i < read.length; i += 1) {
+    const entry = read[i];
+    const lastEntry = last[i];
 
-  const { names, styles } = snap;
-
-  if (Object.keys(kindObj).length !== names.length) {
-    return false;
-  }
-
-  for (let i = 0; i < names.length; i += 1) {
-    const name = names[i];
-    const styleSnap = styles[i];
-
-    if (name === undefined || styleSnap === undefined) {
+    if (entry === undefined || lastEntry?.[0] !== entry[0] || !isSame(lastEntry[1], entry[1])) {
       return false;
-    }
-
-    const styleObj = kindObj[name];
-
-    if (styleObj !== styleSnap.ref) {
-      return false;
-    }
-
-    const { keys, vals } = styleSnap;
-
-    if (Object.keys(styleObj).length !== keys.length) {
-      return false;
-    }
-
-    for (let j = 0; j < keys.length; j += 1) {
-      const optKey = keys[j];
-
-      if (optKey === undefined || !Object.is(styleSnap.ref[optKey], vals[j])) {
-        return false;
-      }
     }
   }
 
   return true;
 }
 
-function matchesFormatsSnapshot(formats: Formats, snap: FastFormatsSnapshot): boolean {
-  return (
-    snap.frozen ||
-    (matchesKindSnapshot(formats.dateTime, snap.dt) &&
-      matchesKindSnapshot(formats.number, snap.num) &&
-      matchesKindSnapshot(formats.list, snap.list))
-  );
-}
+const isSameOptions = (last: OwnOptions, read: OwnOptions): boolean => isSameEntries(last, read, Object.is);
+const isSameStyles = (last: ReadStyles, read: ReadStyles): boolean =>
+  isSameEntries(last, read, isSameOptions);
 
 /**
  * Prepare formats for evaluation and formatting: next-intl's `dateTime` merges over built-in `date` and `time` styles
@@ -310,22 +187,29 @@ export function resolveFormats(formats: Formats | null | undefined): ResolvedFor
     return EMPTY_FORMATS;
   }
 
-  const fast = resolvedByRef.get(formats);
-
-  if (fast !== undefined && matchesFormatsSnapshot(formats, fast)) {
-    return fast.resolved;
-  }
-
   const { dateTime: dateTimeIn, number: numberIn, list: listIn } = formats;
 
   if (dateTimeIn === undefined && numberIn === undefined && listIn === undefined) {
     return EMPTY_FORMATS;
   }
 
-  // Each style's own options are read once: the key and the frozen copies come from the same values.
+  // Each style's own options are read once per call, a getter's included: the comparison with the last read, the key
+  // and the frozen copies come from the same values, so the last resolution is reused only for the values it was made
+  // from.
   const dateTimeStyles = ownStyles(dateTimeIn);
   const numberStyles = ownStyles(numberIn);
   const listStyles = ownStyles(listIn);
+  const last = resolvedByRef.get(formats);
+
+  if (
+    last !== undefined &&
+    isSameStyles(last.dateTime, dateTimeStyles) &&
+    isSameStyles(last.number, numberStyles) &&
+    isSameStyles(last.list, listStyles)
+  ) {
+    return last.resolved;
+  }
+
   const dateTimeKeys = styleKeys(dateTimeStyles);
   const numberKeys = styleKeys(numberStyles);
   const listKeys = styleKeys(listStyles);
@@ -358,25 +242,14 @@ export function resolveFormats(formats: Formats | null | undefined): ResolvedFor
     }
   }
 
-  if (
-    unkeyed === undefined &&
-    (dateTimeIn === undefined || isDataProperty(formats, "dateTime")) &&
-    (numberIn === undefined || isDataProperty(formats, "number")) &&
-    (listIn === undefined || isDataProperty(formats, "list"))
-  ) {
-    const dtSnap = buildKindSnapshot(dateTimeIn, dateTimeStyles);
-    const numSnap = dtSnap === undefined ? undefined : buildKindSnapshot(numberIn, numberStyles);
-    const listSnap = numSnap === undefined ? undefined : buildKindSnapshot(listIn, listStyles);
-
-    if (dtSnap !== undefined && numSnap !== undefined && listSnap !== undefined) {
-      resolvedByRef.set(formats, {
-        frozen: Object.isFrozen(formats) && dtSnap.frozen && numSnap.frozen && listSnap.frozen,
-        dt: dtSnap.snap,
-        num: numSnap.snap,
-        list: listSnap.snap,
-        resolved,
-      });
-    }
+  // An option value no key stands for may change inside itself, between reads alike, so its styles are never reused.
+  if (unkeyed === undefined) {
+    resolvedByRef.set(formats, {
+      dateTime: dateTimeStyles,
+      number: numberStyles,
+      list: listStyles,
+      resolved,
+    });
   }
 
   return resolved;
@@ -417,9 +290,9 @@ export function isStyleKeyed(formats: ResolvedFormats, kind: StyleKind, name: st
 // A style's own enumerable options, each read once.
 type OwnOptions = ReadonlyArray<readonly [string, OptionValue]>;
 
-function ownStyles(
-  styles: Readonly<Record<string, Readonly<IntlOptions>>> | undefined
-): ReadonlyArray<readonly [string, OwnOptions]> {
+function ownStyles(styles: Readonly<Record<string, Readonly<IntlOptions>>> | undefined): ReadStyles {
+  // Collect style values first via `Object.entries` before reading each style's own options, preserving ES262
+  // `EnumerableOwnProperties` deletion semantics and evaluation order across getters.
   return styles === undefined
     ? []
     : Object.entries(styles).map(([name, options]): readonly [string, OwnOptions] => [
@@ -434,7 +307,7 @@ type StyleKeys = {
   readonly unkeyed: Set<string>;
 };
 
-function styleKeys(styles: ReadonlyArray<readonly [string, OwnOptions]>): StyleKeys {
+function styleKeys(styles: ReadStyles): StyleKeys {
   const entries: Array<[string, Array<[string, string]>]> = [];
   const unkeyed = new Set<string>();
 
@@ -452,7 +325,7 @@ function styleKeys(styles: ReadonlyArray<readonly [string, OwnOptions]>): StyleK
 }
 
 function frozenCopies<O extends Intl.DateTimeFormatOptions | NumberStyle | Intl.ListFormatOptions>(
-  styles: ReadonlyArray<readonly [string, OwnOptions]>
+  styles: ReadStyles
 ): Readonly<Record<string, Readonly<O>>> {
   return styles.length === 0
     ? EMPTY_RECORD
@@ -499,8 +372,8 @@ type IntlOptions =
   | Intl.ListFormatOptions
   | Intl.RelativeTimeFormatOptions;
 
-// One options object's own enumerable options, each value read once. Throws on an untyped caller's `null` options, as
-// `Intl` does.
+// One options object's own enumerable options, each value read once. Throws on an untyped caller's `null`, as `Intl`
+// does for options.
 function ownOptions(options: Readonly<IntlOptions>): OwnOptions {
   return Object.entries(options);
 }
@@ -571,11 +444,8 @@ export type LocaleCache = {
   numDef?: Intl.NumberFormat;
   /** Lazy memo table of `numDef.format(n)` for integers `0..1000` (excluding `-0`). */
   numSmall?: Array<string | undefined>;
-  /** 1-slot inline cache for the most recent integer outside `0..1000`. */
-  lastNumKey?: number;
-  lastNumVal?: string;
-  /** Bounded memo map of `numDef.format(n)` for other finite integers (excluding `-0`). */
-  numMemo?: Map<number, string>;
+  /** `numDef`'s outputs for other numbers. */
+  numOut?: OutputMemo;
   /** Lazily constructed cardinal (`plural`) rules and memos. */
   cardinal?: PluralCache;
   /** Lazily constructed ordinal (`selectordinal`) rules and memos. */
@@ -615,45 +485,67 @@ function defaultNumberFormat(loc: LocaleCache): Intl.NumberFormat {
   return (loc.numDef ??= new Intl.NumberFormat(loc.locale));
 }
 
+/** A formatter's outputs by the number it formatted: the last one, in front of a bounded memo of the rest. */
+export type OutputMemo = {
+  lastKey?: number;
+  lastVal?: string;
+  memo?: Map<number, string>;
+};
+
+// `formatter.format(value)`, remembered in `out`. `-0` is formatted afresh, never remembered: it equals `0`, which a
+// number format writes without its sign, and a map keys it as `0`. A value `Intl` rejects throws before anything is
+// remembered.
+function memoFormat(
+  out: OutputMemo,
+  formatter: Intl.NumberFormat | Intl.DateTimeFormat,
+  value: number
+): string {
+  if (out.lastKey === value && out.lastVal !== undefined && !Object.is(value, -0)) {
+    return out.lastVal;
+  }
+
+  if (Object.is(value, -0)) {
+    return formatter.format(value);
+  }
+
+  const memo = (out.memo ??= new Map<number, string>());
+  let formatted = memo.get(value);
+
+  if (formatted === undefined) {
+    formatted = formatter.format(value);
+    setBounded(memo, value, formatted, OUTPUT_MEMO_LIMIT);
+  }
+
+  out.lastKey = value;
+  out.lastVal = formatted;
+
+  return formatted;
+}
+
 /**
- * Format a number with the locale's default `Intl.NumberFormat`, using a bounded memo of actual `Intl.NumberFormat`
- * outputs for finite integers (excluding `-0`). Any other value (a fraction, `-0`, a bigint, a decimal string, or what
- * an untyped `format.number` caller passes) goes to `Intl.NumberFormat.format` as given, which converts it itself.
+ * Format a number with the locale's default `Intl.NumberFormat`, remembering its outputs for primitive numbers: a dense
+ * table for integers `0..1000`, a bounded memo for the rest. Any other value (a bigint, a decimal string, or what an
+ * untyped `format.number` caller passes) goes to `Intl.NumberFormat.format` as given, which converts it itself.
  *
  * @param loc - The locale's cache.
  * @param value - The value to format.
  * @returns The formatted string.
  */
 export function formatDefaultNumber(loc: LocaleCache, value: string | number | bigint): string {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only a primitive number takes the integer memo; the discriminant for integer memoization
-  if (typeof value === "number" && Number.isInteger(value) && (value !== 0 || 1 / value > 0)) {
-    if (value >= 0 && value <= SMALL_NUM_LIMIT) {
-      const small = (loc.numSmall ??= Array.from<string | undefined>({ length: SMALL_NUM_LIMIT + 1 }));
-
-      return (small[value] ??= defaultNumberFormat(loc).format(value));
-    }
-
-    if (loc.lastNumKey === value && loc.lastNumVal !== undefined) {
-      return loc.lastNumVal;
-    }
-
-    const memo = (loc.numMemo ??= new Map<number, string>());
-    let formatted = memo.get(value);
-
-    if (formatted === undefined) {
-      formatted = defaultNumberFormat(loc).format(value);
-      setBounded(memo, value, formatted, NUM_MEMO_LIMIT);
-    }
-
-    loc.lastNumKey = value;
-    loc.lastNumVal = formatted;
-
-    return formatted;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only a primitive number takes the memo; the discriminant for memoization
+  if (typeof value !== "number") {
+    // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
+    // converts any value itself, a decimal string without float64 precision loss.
+    return defaultNumberFormat(loc).format(value as number | bigint);
   }
 
-  // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
-  // converts any value itself, a decimal string without float64 precision loss.
-  return defaultNumberFormat(loc).format(value as number | bigint);
+  if (Number.isInteger(value) && value >= 0 && value <= SMALL_NUM_LIMIT && !Object.is(value, -0)) {
+    const small = (loc.numSmall ??= Array.from<string | undefined>({ length: SMALL_NUM_LIMIT + 1 }));
+
+    return (small[value] ??= defaultNumberFormat(loc).format(value));
+  }
+
+  return memoFormat((loc.numOut ??= {}), defaultNumberFormat(loc), value);
 }
 
 /**
@@ -801,21 +693,15 @@ function newListFormat(
   return new Intl.ListFormat(locales, options);
 }
 
-/** Resolved `OP_NUM` slot: its `Intl.NumberFormat`, optional `::scale/N` multiplier, and bounded output memo. */
-export type CachedNumberFormat = {
+/** Resolved `OP_NUM` slot: its `Intl.NumberFormat`, optional `::scale/N` multiplier, and its outputs. */
+export type CachedNumberFormat = OutputMemo & {
   readonly nf: Intl.NumberFormat;
   readonly scale: number | undefined;
-  lastKey?: number;
-  lastVal?: string;
-  memo?: Map<number, string>;
 };
 
-/** Resolved `OP_DATE`/`OP_TIME` slot: its `Intl.DateTimeFormat` and bounded timestamp output memo. */
-export type CachedDateTimeFormat = {
+/** Resolved `OP_DATE`/`OP_TIME` slot: its `Intl.DateTimeFormat` and its outputs. */
+export type CachedDateTimeFormat = OutputMemo & {
   readonly dtf: Intl.DateTimeFormat;
-  lastKey?: number;
-  lastVal?: string;
-  memo?: Map<number, string>;
 };
 
 /** Pre-compiled plain-text evaluator closure for a structured catalog entry. */
@@ -1111,15 +997,8 @@ export function resolveBoundNumber(ctx: EvalContext, styleIdx: number): CachedNu
   return entry;
 }
 
-/**
- * Whether a style slot's formatter may be cached once per bound context (inline styles and keyed named styles).
- *
- * @param ctx - The formatting context.
- * @param kind - The style kind (`number` or `dateTime`).
- * @param style - The style entry from `ctx.ns`, `ctx.ds`, or `ctx.ts`.
- * @returns `true` when the resolved formatter slot is stable across calls.
- */
-export function isSlotKeyed(
+// Whether a slot's formatter may be remembered: an inline style always, a named one when it has a key.
+function isSlotKeyed(
   ctx: EvalContext,
   kind: StyleKind,
   style: IrNumberStyle | IrDateTimeStyle | undefined
@@ -1146,32 +1025,8 @@ function withIcuTimeZone(
   return opts === undefined ? { timeZone } : { ...opts, timeZone: opts.timeZone ?? timeZone };
 }
 
-function formatMemoizedNumber(entry: CachedNumberFormat, num: number): string {
-  if (!Number.isFinite(num) || (num === 0 && 1 / num < 0)) {
-    return entry.nf.format(num);
-  }
-
-  if (entry.lastKey === num && entry.lastVal !== undefined) {
-    return entry.lastVal;
-  }
-
-  const memo = (entry.memo ??= new Map<number, string>());
-  let formatted = memo.get(num);
-
-  if (formatted === undefined) {
-    formatted = entry.nf.format(num);
-    setBounded(memo, num, formatted, NUM_MEMO_LIMIT);
-  }
-
-  entry.lastKey = num;
-  entry.lastVal = formatted;
-
-  return formatted;
-}
-
 /**
- * Format a numeric value through a resolved `CachedNumberFormat`, with a bounded per-slot memo for finite primitive
- * numbers (excluding `-0`).
+ * Format a numeric value through a resolved `CachedNumberFormat`, remembering its outputs for primitive numbers.
  *
  * @param entry - The resolved number formatter slot.
  * @param raw - The numeric argument value.
@@ -1192,12 +1047,12 @@ export function formatCachedNumber(entry: CachedNumberFormat, raw: string | numb
       return nf.format(raw * BigInt(scale));
     }
 
-    return formatMemoizedNumber(entry, Number(raw) * scale);
+    return memoFormat(entry, nf, Number(raw) * scale);
   }
 
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only finite primitive numbers (excluding -0) take the memo
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only primitive numbers take the memo
   if (typeof raw === "number") {
-    return formatMemoizedNumber(entry, raw);
+    return memoFormat(entry, nf, raw);
   }
 
   // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
@@ -1206,14 +1061,15 @@ export function formatCachedNumber(entry: CachedNumberFormat, raw: string | numb
 }
 
 /**
- * Resolve and cache the `CachedDateTimeFormat` slot for an optional `OP_DATE` or `OP_TIME` index.
+ * Resolve and cache the `Intl.DateTimeFormat`, with its outputs, for an optional `OP_DATE` (`ctx.ds`) or `OP_TIME`
+ * (`ctx.ts`) index.
  *
  * @param ctx - The formatting context.
- * @param styleIdx - Optional index into `ctx.ds` or `ctx.ts`.
+ * @param styleIdx - Optional index into `ctx.ds` (when `!isTime`) or `ctx.ts` (when `isTime`).
  * @param isTime - `true` for `{x, time}`, `false` for `{x, date}`.
- * @returns The cached formatter slot.
+ * @returns The cached date/time formatter slot.
  */
-export function resolveBoundDateTimeSlot(
+export function resolveBoundDateTime(
   ctx: EvalContext,
   styleIdx: number | undefined,
   isTime: boolean
@@ -1260,51 +1116,13 @@ export function resolveBoundDateTimeSlot(
 }
 
 /**
- * Format an epoch millisecond timestamp through a `CachedDateTimeFormat`, with a bounded per-slot memo keyed by
- * ECMA-262 `TimeClip` integer ms (out-of-range and `NaN` values go directly to `Intl.DateTimeFormat.format`).
+ * Format an epoch millisecond timestamp through a `CachedDateTimeFormat`, remembering its outputs.
  *
  * @param slot - The resolved formatter slot.
  * @param timestamp - The timestamp in milliseconds.
  * @returns The formatted date or time string.
+ * @throws A `RangeError` for a timestamp `Intl.DateTimeFormat` rejects (`NaN`, or outside its range).
  */
 export function formatCachedDateTime(slot: CachedDateTimeFormat, timestamp: number): string {
-  if (timestamp >= -MAX_TIME_MS && timestamp <= MAX_TIME_MS) {
-    const clipped = Number.isInteger(timestamp) ? timestamp : Math.trunc(timestamp);
-    const key = clipped === 0 ? 0 : clipped;
-
-    if (slot.lastKey === key && slot.lastVal !== undefined) {
-      return slot.lastVal;
-    }
-
-    const memo = (slot.memo ??= new Map<number, string>());
-    let formatted = memo.get(key);
-
-    if (formatted === undefined) {
-      formatted = slot.dtf.format(key);
-      setBounded(memo, key, formatted, DATE_MEMO_LIMIT);
-    }
-
-    slot.lastKey = key;
-    slot.lastVal = formatted;
-
-    return formatted;
-  }
-
-  return slot.dtf.format(timestamp);
-}
-
-/**
- * Resolve and cache the `Intl.DateTimeFormat` for an optional `OP_DATE` (`ctx.ds`) or `OP_TIME` (`ctx.ts`) index.
- *
- * @param ctx - The formatting context.
- * @param styleIdx - Optional index into `ctx.ds` (when `!isTime`) or `ctx.ts` (when `isTime`).
- * @param isTime - `true` for `{x, time}`, `false` for `{x, date}`.
- * @returns The cached date/time formatter.
- */
-export function resolveBoundDateTime(
-  ctx: EvalContext,
-  styleIdx: number | undefined,
-  isTime: boolean
-): Intl.DateTimeFormat {
-  return resolveBoundDateTimeSlot(ctx, styleIdx, isTime).dtf;
+  return memoFormat(slot, slot.dtf, timestamp);
 }

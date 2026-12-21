@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import { readConfigSnapshot } from "../src/project-config-read";
 import type { ProjectServices } from "../src/project-services";
 import type { SyncResult, WatchServices } from "../src/watch";
-import { watchCatalogs } from "../src/watch";
+import { handOff, watchCatalogs } from "../src/watch";
 import { followConfig } from "../src/watch-follow";
 import type { FileEvents } from "../src/watch-trees";
 import type { Project } from "./project-fixture";
@@ -642,6 +642,77 @@ describe("a watch's end, the caller's scope closing before `done` is taken", () 
         open: [],
       });
     })
+  );
+
+  // Unit under test: `handOff` (watch.ts) when the watch's end itself is an interruption, when a `done` waiter is
+  // interrupted just as `finished` settles with a defect, and when `claiming` races `end` against another branch under
+  // `MaxOpsBeforeYield = 1`. Oracle: the contract by hand ("The outcome has one recipient"): every failure/interruption
+  // is delivered to exactly one recipient (never zero, never two).
+  it.effect(
+    "delivers an interrupted or failed end to exactly one recipient across waiter interruptions and claiming races",
+    () =>
+      Effect.gen(function* () {
+        const interruptedEnd = handOff(Effect.succeed(Exit.interrupt(0)));
+        const firstInt = yield* Effect.exit(interruptedEnd.done);
+        const secondInt = yield* Effect.exit(interruptedEnd.done);
+        const unclaimedInt = yield* Effect.exit(interruptedEnd.unclaimed);
+
+        expect([
+          Exit.isFailure(firstInt) && Cause.hasInterruptsOnly(firstInt.cause),
+          Exit.isSuccess(secondInt),
+          Exit.isSuccess(unclaimedInt),
+        ]).toEqual([true, true, true]);
+
+        // Interrupt a `done` waiter 0..5 ops after `finished` publishes `Exit.die`: never delivered to both waiter and unclaimed.
+        const interruptCounts: Array<number> = [];
+        for (let delayInterrupt = 0; delayInterrupt < 6; delayInterrupt += 1) {
+          const finished = yield* Deferred.make<Exit.Exit<void>>();
+          const handoff = handOff(Deferred.await(finished));
+          const waiter = yield* Effect.forkChild(handoff.done);
+          yield* Deferred.succeed(finished, Exit.die(new Error("boom")));
+          for (let i = 0; i < delayInterrupt; i += 1) {
+            yield* Effect.yieldNow;
+          }
+          yield* Fiber.interrupt(waiter);
+          const waiterExit = yield* Fiber.await(waiter);
+          const unclaimedExit = yield* Effect.exit(handoff.unclaimed);
+          const waiterTookDefect = Exit.isFailure(waiterExit) && !Cause.hasInterruptsOnly(waiterExit.cause);
+          interruptCounts.push((waiterTookDefect ? 1 : 0) + (Exit.isFailure(unclaimedExit) ? 1 : 0));
+        }
+
+        // Hold both race branches in `claiming` and release them at every offset: never 0 or 2 recipients.
+        const raceCounts: Array<number> = [];
+        for (let delaySignal = 0; delaySignal < 6; delaySignal += 1) {
+          const signal = yield* Deferred.make<string>();
+          const finished = yield* Deferred.make<Exit.Exit<void>>();
+          const raced = handOff(Deferred.await(finished));
+          const racing = yield* Effect.forkChild(
+            raced.claiming(
+              () => false,
+              (end) => Effect.raceFirst(Deferred.await(signal), end),
+              () => "ended"
+            )
+          );
+          yield* Deferred.succeed(finished, Exit.die(new Error("boom")));
+          for (let i = 0; i < delaySignal; i += 1) {
+            yield* Effect.yieldNow;
+          }
+          yield* Deferred.succeed(signal, "won");
+          const raceExit = yield* Fiber.await(racing);
+          const doneExit = yield* Effect.exit(raced.done);
+          const unclaimedExit = yield* Effect.exit(raced.unclaimed);
+          raceCounts.push(
+            (Exit.isFailure(raceExit) ? 1 : 0) +
+              (Exit.isFailure(doneExit) ? 1 : 0) +
+              (Exit.isFailure(unclaimedExit) ? 1 : 0)
+          );
+        }
+
+        expect([interruptCounts, raceCounts]).toEqual([
+          [1, 1, 1, 1, 1, 1],
+          [1, 1, 1, 1, 1, 1],
+        ]);
+      }).pipe(claimSensitive)
   );
 });
 

@@ -79,13 +79,17 @@ export type Intake = { readonly problems: ReadonlyArray<Problem>; readonly chang
 
 // Tree notifications have lexical names. Never rename one to a real path: that would change which source
 // globs and exclusions it matches. Instead sample the configured catalog itself, letting the kernel traverse
-// links and climbs afresh. A stalled lookup must hold neither startup nor shutdown.
-type Sample = { readonly stamp: string; readonly alias: boolean };
+// links and climbs afresh. A stalled lookup must hold neither startup nor shutdown. `retried` marks a sample whose path
+// changed while it was taken: the revision it settled on is newer than the one its first stat saw.
+type Sample = { readonly stamp: string; readonly alias: boolean; readonly retried?: true };
 
 /** A catalog revision at nanosecond precision, also used with synchronous metadata on the test clock. */
 export function catalogSample(info: BigIntStats, alias: boolean): Sample {
   return { stamp: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}:${info.size}`, alias };
 }
+
+// How many times a sample takes its link lookup again after the path changed around it.
+const SAMPLE_RETRIES = 2;
 
 // A watch can stop awaiting stat or realpath but Node still occupies a worker until it settles.
 // Keep the two slots with the real I/O across config restarts. Only live samplers wait for a slot.
@@ -94,13 +98,52 @@ function nodeSampler() {
   const waiting = new Set<() => void>();
   return (path: string) =>
     Effect.callback<Sample | undefined>((resume, signal) => {
-      const read = async () => {
+      // The link lookup between two stats of the path: when both stats name the same revision, the lookup saw that
+      // revision's link state, so the sample is one revision. A replacement between them changes the second stat's
+      // stamp, and the lookup is taken again. Each sample pairs a stat with the lookup that follows it, never the one
+      // before: that would pair the new stamp with the old link state, a revision of its own that the settled sample
+      // would then admit again. Past the retries, the old stamp with the new link state is left to
+      // `followCatalogPath`, which samples again when the link state changed. A retried sample says so, since the
+      // revision it settles on may be the very replacement a startup baseline must not adopt unseen. Once a stat and
+      // its lookup have paired, a later stat or lookup that fails (the path removed while it was taken again) keeps the
+      // last paired revision, marked retried: that the path changed is the evidence a startup baseline needs, and the
+      // next sample admits the removal once. Only a failure of the first pair, which saw no revision, samples nothing.
+      // Read afresh at each check: a stop can land during any await, which narrowing the property would hide.
+      const aborted = () => signal.aborted;
+      const paired = async (): Promise<Sample | undefined> => {
         try {
           const info = await stat(path, { bigint: true });
-          return signal.aborted ? undefined : catalogSample(info, (await realpath(path)) !== path);
+          return aborted() ? undefined : catalogSample(info, (await realpath(path)) !== path);
         } catch {
           return undefined;
         }
+      };
+      // Confirms `last`, the revision the latest stat and lookup paired, with another stat, taking the lookup again
+      // while `retries` last; `taken` says `last` is itself such a retake.
+      const confirm = async (last: Sample, retries: number, taken: boolean): Promise<Sample | undefined> => {
+        const retried = { ...last, retried: true as const };
+        let next: Sample;
+        try {
+          const after = await stat(path, { bigint: true });
+          // A watch that stopped during the confirming stat starts no further lookup.
+          if (aborted()) {
+            return undefined;
+          }
+          if (catalogSample(after, last.alias).stamp === last.stamp) {
+            return taken ? retried : last;
+          }
+          if (retries === 0) {
+            return retried;
+          }
+          next = catalogSample(after, (await realpath(path)) !== path);
+        } catch {
+          return aborted() ? undefined : retried;
+        }
+        return aborted() ? undefined : confirm(next, retries - 1, true);
+      };
+      const read = async () => {
+        const first = await paired();
+        return first === undefined || aborted() ? undefined : confirm(first, SAMPLE_RETRIES, false);
       };
       const start = () => {
         active += 1;
@@ -132,27 +175,47 @@ export const SampleCatalog = /* @__PURE__ */ Context.Reference<
   (path: string) => Effect.Effect<Sample | undefined>
 >("elmera-intl/SampleCatalog", { defaultValue: nodeSampler });
 
-/** Tree events and supplementary samples share one previous revision, even when the sync fails (#89). */
+/**
+ * Tree events and supplementary samples share one previous revision, even when the sync fails (#89). `delivery` names
+ * where the tree events come from: a poll walk reports only a stamp it saw change, so once a revision has been
+ * delivered any walk event for it is a duplicate; a native `change` may be a save the stamp cannot tell apart. A sample
+ * whose link state changed, the startup refresh's included, is taken again before it counts, so one torn by a
+ * replacement is not a revision.
+ */
 export const followCatalogPath = /* @__PURE__ */ Effect.fnUntraced(function* (
   path: string,
   intervalMs: number,
+  delivery: "native" | "poll",
   events: Queue.Queue<Change>,
   admit: (change: Change) => void,
   establish: (
-    alias: boolean,
+    first: { readonly alias: boolean; readonly retried: boolean },
     refresh: Effect.Effect<void>
   ) => Effect.Effect<"missing" | "compare" | "sampled" | "refreshed">
 ) {
   const sample = (yield* SampleCatalog)(path);
+  // A sample taken across a replacement can pair the old revision's stamp with the new path's link state, whether or
+  // not that stamp had changed since `reference`. Take it again when its link state differs, an appearance or a
+  // disappearance included: a genuine transition reads the same, while a torn sample settles on the replacement's
+  // stamp, admitted once instead of again on the next sample.
+  const settled = (reference: Sample | undefined) =>
+    sample.pipe(
+      Effect.filterOrElse(
+        (taken) => reference?.alias === taken?.alias,
+        () => sample
+      )
+    );
+  // The first sample has nothing to settle against, and a torn one reads with the link state its re-read would, so only
+  // the sampler's own reads keep it whole. Taking a later sample in its place would lose a save made just after it.
   const first = yield* sample;
   let previous = first;
-  // A delayed tree notification for a transition back to a plain file (or a deletion) can
-  // arrive after neither path resolves through a link. Keep that revision until the next edit.
+  // A delayed tree notification for a transition back to a plain file (or a deletion) can arrive after neither path
+  // resolves through a link, and so can a repeat of the one that delivered it. Keep that revision until the next edit.
   let delivered = false;
   const baseline = yield* establish(
-    first?.alias === true,
+    { alias: first?.alias === true, retried: first?.retried === true },
     Effect.gen(function* () {
-      previous = yield* sample;
+      previous = yield* settled(first);
     })
   );
   if (baseline === "sampled") {
@@ -169,24 +232,27 @@ export const followCatalogPath = /* @__PURE__ */ Effect.fnUntraced(function* (
   );
   for (;;) {
     const event = yield* next;
-    const current = yield* sample;
+    const current = yield* settled(previous);
     const changed = previous?.stamp !== current?.stamp || previous?.alias !== current?.alias;
+    const aliased = previous?.alias === true || current?.alias === true;
     if (changed) {
       delivered = false;
     }
-    if (previous?.alias === true || current?.alias === true) {
-      if (changed) {
-        delivered = event === undefined;
-        admit(event ?? { event: "change", path });
-      } else if (event !== undefined) {
-        delivered = false;
-      }
-    } else if (event !== undefined) {
-      if (delivered) {
-        delivered = false;
-      } else {
-        admit(event);
-      }
+    if (aliased && changed) {
+      // Whichever found it, this sample or a tree event, a later tree event for the same revision duplicates it: a
+      // delayed or repeated native `rename`, or a walk that woke the sampler before the link was replaced and then
+      // reports the replacement.
+      delivered = true;
+      admit(event ?? { event: "change", path });
+    } else if (
+      event !== undefined &&
+      !aliased &&
+      (!delivered || (delivery === "native" && event.event !== "rename"))
+    ) {
+      // A link's unchanged revision admits no tree event. Once a plain path's transition is delivered, a walk's event
+      // for the same revision is its duplicate, and so is a delayed native `rename`, until the revision changes; a
+      // native `change` still passes, as a genuine edit whose stamp matches.
+      admit(event);
     }
     previous = current;
   }

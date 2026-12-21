@@ -2,9 +2,9 @@
 // `compileCatalog` (compile.ts), and of `check`'s judge of one translation (catalog-check.ts). A leaf: no Effect runtime
 // and nothing of `check`, since every catalog import on every host loads it.
 //
-// The artifact is validated, not the parse: the emitted entry and its styles go through JSON as they ship and are
-// dry-formatted through `formatEntry` (node pass, then branch pass), so a message that would throw at runtime fails
-// here instead.
+// The artifact is validated, not the parse: the emitted entry and its styles are checked to ship through JSON unchanged
+// (compile-ir.ts) and dry-formatted through `formatEntry` (node pass, then branch pass), so a message that would throw
+// at runtime fails here instead.
 import type { CatalogStyles, IrEntry } from "@elmeragroup/intl/internal/catalog";
 import type { ResolvedFormats, RichValues } from "@elmeragroup/intl/internal/icu";
 import { formatEntry } from "@elmeragroup/intl/internal/icu";
@@ -139,51 +139,34 @@ type AstSummary = {
   readonly arms: Array<ReadonlyArray<Step>>;
 };
 
-// Collect format nodes, argument kinds, tag names and selector arms in a single recursive walk over the AST.
+// Collect format nodes, argument kinds, tag names and every arm of every plural and select (each with the arms
+// enclosing it) in one pre-order walk. A number use wins over a plain one: check rejects a message that mixes them, so
+// only the number use is real.
 function inspectAst(ast: ReadonlyArray<Element>, path: ReadonlyArray<Step>, summary: AstSummary): void {
-  for (let i = 0; i < ast.length; i += 1) {
-    const element = ast[i];
-    if (element === undefined) {
-      continue;
-    }
+  const { formatNodes, kinds, tags, arms } = summary;
 
+  for (const element of ast) {
     switch (element.type) {
       case 1:
-        if (!summary.kinds.has(element.value)) {
-          summary.kinds.set(element.value, "text");
-        }
+        kinds.set(element.value, kinds.get(element.value) ?? "text");
         break;
       case 2:
-        summary.formatNodes.push(element);
-        summary.kinds.set(element.value, "number");
-        break;
       case 3:
       case 4:
-        summary.formatNodes.push(element);
-        summary.kinds.set(element.value, "date");
+        formatNodes.push(element);
+        kinds.set(element.value, element.type === 2 ? "number" : "date");
         break;
-      case 5: {
-        if (!summary.kinds.has(element.value)) {
-          summary.kinds.set(element.value, "select");
-        }
+      case 5:
+      case 6:
+        kinds.set(element.value, element.type === 6 ? "number" : (kinds.get(element.value) ?? "select"));
         for (const [key, option] of Object.entries(element.options)) {
           const here = [...path, { select: element, key }];
-          summary.arms.push(here);
+          arms.push(here);
           inspectAst(option.value, here, summary);
         }
         break;
-      }
-      case 6: {
-        summary.kinds.set(element.value, "number");
-        for (const [key, option] of Object.entries(element.options)) {
-          const here = [...path, { select: element, key }];
-          summary.arms.push(here);
-          inspectAst(option.value, here, summary);
-        }
-        break;
-      }
       case 8:
-        summary.tags.add(element.value);
+        tags.add(element.value);
         inspectAst(element.children, path, summary);
         break;
       default:
@@ -199,8 +182,8 @@ function inspectAst(ast: ReadonlyArray<Element>, path: ReadonlyArray<Step>, summ
  * formats the shipped IR with them; an arm it cannot reach is listed with why.
  *
  * @param ast - The parsed AST (used to enumerate nodes and arms for sampling).
- * @param shippedIr - The JSON-round-tripped compiled IR entry.
- * @param shippedStyles - The JSON-round-tripped style table referenced by `shippedIr`.
+ * @param shippedIr - The compiled IR entry as it ships, checked to pass through JSON unchanged.
+ * @param shippedStyles - The style table referenced by `shippedIr`, as it ships.
  * @param locale - The locale it formats in (`en` for an English-marker entry).
  * @param formats - Resolved named styles.
  * @returns The failures, the arms not reached and the number of format calls.
@@ -258,36 +241,19 @@ function dryFormat(
     return { ir, styles: localStyles };
   };
 
-  const summary: AstSummary = {
-    formatNodes: [],
-    kinds: new Map(),
-    tags: new Set(),
-    arms: [],
-  };
+  const summary: AstSummary = { formatNodes: [], kinds: new Map(), tags: new Set(), arms: [] };
   inspectAst(ast, [], summary);
 
-  for (let i = 0; i < summary.formatNodes.length; i += 1) {
-    const element = summary.formatNodes[i];
-    if (element === undefined) {
-      continue;
-    }
-
+  for (const element of summary.formatNodes) {
     const probe = compileProbe("node", [element]);
+
     if (probe === undefined) {
       continue;
     }
 
     const nodeValues = emptyRecord();
-    if (element.type === 2) {
-      for (let s = 0; s < NUMBER_SAMPLES.length; s += 1) {
-        const sample = NUMBER_SAMPLES[s];
-        if (sample !== undefined) {
-          nodeValues[element.value] = sample;
-          runIr("node", probe.ir, probe.styles, nodeValues);
-        }
-      }
-    } else {
-      nodeValues[element.value] = SAMPLE_DATE;
+    for (const sample of element.type === 2 ? NUMBER_SAMPLES : [SAMPLE_DATE]) {
+      nodeValues[element.value] = sample;
       runIr("node", probe.ir, probe.styles, nodeValues);
     }
   }
@@ -302,18 +268,12 @@ function dryFormat(
 
   runIr("branch", shippedIr, shippedStyles, base);
 
-  for (let i = 0; i < summary.arms.length; i += 1) {
-    const arm = summary.arms[i];
-    if (arm === undefined) {
-      continue;
-    }
-
+  for (const arm of summary.arms) {
     const last = arm.at(-1);
     const reach = reachArm(arm, locale);
 
     if (reach._tag === "Unreachable") {
-      const label = arm.map((step) => `${step.select.value}:${step.key}`).join(">");
-      unreachable.push({ arm: label, reason: reach.reason });
+      unreachable.push({ arm: armLabel(arm), reason: reach.reason });
       continue;
     }
 
@@ -321,10 +281,7 @@ function dryFormat(
       continue;
     }
 
-    const values = Object.assign(emptyRecord(), base);
-    for (const [name, value] of reach.values) {
-      values[name] = value;
-    }
+    const values: SampleRecord = Object.assign(emptyRecord(), base, Object.fromEntries(reach.values));
 
     const markedProbe = compileProbe("probe", withMarker(ast, last.select, last.key));
 
@@ -340,10 +297,9 @@ function dryFormat(
 
     // The search mirrors the runtime's selection, so another arm rendering is a sampler defect, not a dead arm.
     if (!probe.includes(MARKER)) {
-      const label = arm.map((step) => `${step.select.value}:${step.key}`).join(">");
       failures.push({
         pass: "probe",
-        reason: `the sample for ${label} rendered another arm (${describe(values)})`,
+        reason: `the sample for ${armLabel(arm)} rendered another arm (${describe(values)})`,
       });
       continue;
     }
@@ -359,6 +315,10 @@ function dryFormat(
   }
 
   return { failures, unreachable, formatted };
+}
+
+function armLabel(arm: ReadonlyArray<Step>): string {
+  return arm.map((step) => `${step.select.value}:${step.key}`).join(">");
 }
 
 function sampleOf(kind: ArgKind): Value {
@@ -382,20 +342,6 @@ type Reach =
 // against all of them: an outer `a` fixes the value an inner select on the same argument then sees.
 function reachArm(arm: ReadonlyArray<Step>, locale: string): Reach {
   const values = new Map<string, string | number>();
-
-  if (arm.length === 1) {
-    const step = arm[0];
-    if (step !== undefined) {
-      const value = findSingleStepCandidate(step, locale);
-      if (value === undefined) {
-        return { _tag: "Unreachable", reason: unreachedReason(arm, locale) };
-      }
-      values.set(step.select.value, value);
-    }
-
-    return { _tag: "Reached", values };
-  }
-
   for (const [name, steps] of Map.groupBy(arm, (step) => step.select.value)) {
     const value = findCandidate(steps, locale);
 
@@ -409,122 +355,49 @@ function reachArm(arm: ReadonlyArray<Step>, locale: string): Reach {
   return { _tag: "Reached", values };
 }
 
-// Fast lazy candidate search for a single unnested plural or select step: tries exact keys, then `DIFFERENCES` in
-// order without allocating a 2,028-element candidate array or Set.
-function findSingleStepCandidate(step: Step, locale: string): string | number | undefined {
-  const { select, key } = step;
+// The first value, of each step's candidates in turn, that selects every step's arm.
+function findCandidate(steps: ReadonlyArray<Step>, locale: string): string | number | undefined {
+  const selectors = steps.map((step) => selector(step, locale));
+  const triedOffsets = new Set<number>();
 
-  if (select.type === 5) {
-    for (const optionKey of Object.keys(select.options)) {
-      if (optionKey !== "other" && selects(step, optionKey, locale)) {
-        return optionKey;
-      }
-    }
-
-    return selects(step, NO_MATCH, locale) ? NO_MATCH : undefined;
-  }
-
-  const { options, offset } = select;
-  for (const optionKey of Object.keys(options)) {
-    if (optionKey.startsWith("=")) {
-      const exact = Number(optionKey.slice(1));
-      if (selects(step, exact, locale)) {
-        return exact;
-      }
-    }
-  }
-
-  const rules = pluralRules(locale, select.pluralType);
-  for (let i = 0; i < DIFFERENCES.length; i += 1) {
-    const diff = DIFFERENCES[i];
-    if (diff === undefined) {
-      continue;
-    }
-    const candidate = diff + offset;
-    if (Object.hasOwn(options, `=${candidate}`)) {
-      if (key === `=${candidate}`) {
+  for (const { select } of steps) {
+    for (const candidate of candidates(select, triedOffsets)) {
+      if (selectors.every((selects) => selects(candidate))) {
         return candidate;
       }
-      continue;
-    }
-    const category = rules.select(diff);
-    if ((Object.hasOwn(options, category) ? category : "other") === key) {
-      return candidate;
     }
   }
 
   return undefined;
 }
 
-function findStepCandidate(
-  step: Step,
-  matchesAll: (candidate: string | number) => boolean
-): string | number | undefined {
-  const { select } = step;
+// Values to try for one argument, as they are needed: every select key but `other` and one matching none, or every
+// `=N` and each category candidate, relative to the plural's offset (swept once per distinct offset per search).
+function* candidates(select: Step["select"], triedOffsets: Set<number>): Generator<string | number> {
   const keys = Object.keys(select.options);
 
   if (select.type === 5) {
-    for (let k = 0; k < keys.length; k += 1) {
-      const optionKey = keys[k];
-      if (optionKey !== undefined && optionKey !== "other" && matchesAll(optionKey)) {
-        return optionKey;
-      }
-    }
+    yield* keys.filter((key) => key !== "other");
+    yield NO_MATCH;
 
-    return matchesAll(NO_MATCH) ? NO_MATCH : undefined;
+    return;
   }
 
-  for (let k = 0; k < keys.length; k += 1) {
-    const optionKey = keys[k];
-    if (optionKey?.startsWith("=") === true) {
-      const exact = Number(optionKey.slice(1));
-      if (matchesAll(exact)) {
-        return exact;
-      }
+  for (const key of keys) {
+    if (key.startsWith("=")) {
+      yield Number(key.slice(1));
     }
   }
 
-  const { offset } = select;
-  for (let i = 0; i < DIFFERENCES.length; i += 1) {
-    const diff = DIFFERENCES[i];
-    if (diff === undefined) {
-      continue;
-    }
-    const candidate = diff + offset;
-    if (matchesAll(candidate)) {
-      return candidate;
-    }
+  if (triedOffsets.has(select.offset)) {
+    return;
   }
 
-  return undefined;
-}
+  triedOffsets.add(select.offset);
 
-// Lazy candidate search for multiple steps constraining one argument: visits candidates in the exact same first-seen
-// order as the eager candidate list, stopping at the first value that satisfies every step.
-function findCandidate(steps: ReadonlyArray<Step>, locale: string): string | number | undefined {
-  const matchesAll = (candidate: string | number): boolean => {
-    for (let i = 0; i < steps.length; i += 1) {
-      const step = steps[i];
-      if (step !== undefined && !selects(step, candidate, locale)) {
-        return false;
-      }
-    }
-
-    return true;
-  };
-
-  for (let s = 0; s < steps.length; s += 1) {
-    const step = steps[s];
-    if (step === undefined) {
-      continue;
-    }
-    const found = findStepCandidate(step, matchesAll);
-    if (found !== undefined) {
-      return found;
-    }
+  for (const difference of DIFFERENCES) {
+    yield difference + select.offset;
   }
-
-  return undefined;
 }
 
 // Why no candidate selects every step on one argument.
@@ -577,23 +450,23 @@ function isCategoryDisjoint(steps: ReadonlyArray<Step>, locale: string): boolean
     );
 }
 
-// Whether the runtime selects the step's arm for `value`: a select takes its key or else `other`; a plural takes
+// Whether the runtime selects the step's arm for a value: a select takes its key or else `other`; a plural takes
 // `=value`, else the category of value minus offset (`Number(value)`, as the runtime reads numeric text; other text,
 // which only an `ArgumentKindConflict` message samples, the runtime rejects), else `other`.
-function selects({ select, key }: Step, value: string | number, locale: string): boolean {
+function selector({ select, key }: Step, locale: string): (value: string | number) => boolean {
+  const picks = (chosen: string): boolean =>
+    (Object.hasOwn(select.options, chosen) ? chosen : "other") === key;
+
   if (select.type === 5) {
-    const chosen = Object.hasOwn(select.options, String(value)) ? String(value) : "other";
-
-    return chosen === key;
+    return (value) => picks(String(value));
   }
 
-  if (Object.hasOwn(select.options, `=${value}`)) {
-    return key === `=${value}`;
-  }
+  const rules = pluralRules(locale, select.pluralType);
 
-  const category = pluralRules(locale, select.pluralType).select(Number(value) - select.offset);
-
-  return (Object.hasOwn(select.options, category) ? category : "other") === key;
+  return (value) =>
+    Object.hasOwn(select.options, `=${value}`)
+      ? key === `=${value}`
+      : picks(rules.select(Number(value) - select.offset));
 }
 
 // The search asks thousands of times per message; one Intl.PluralRules per locale and type serves them all.

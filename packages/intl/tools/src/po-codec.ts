@@ -1,59 +1,47 @@
-// Pure PO text reader and writer, with no Effect runtime dependency: `po.ts` (and therefore `./compile` and
-// `po-loader`) uses it directly, while `po-text.ts` wraps it in the `PoText` Effect Schema codec. It reads what GNU
-// msgcat reads where the tools rely on it (where an entry ends, which entry a comment belongs to, `#,` lines, obsolete
-// entries and the whitespace after a keyword), and otherwise what the PO reader and writer it was ported from (NOTICE)
-// do, call for call: their quirks are part of the format our catalogs were written in, and test/po-conformance holds
-// both.
+// The PO text format's reader and writer, with no runtime import: po.ts reads and writes catalogs with them, so
+// `./compile` and the loaders load no `effect`. It reads what GNU msgcat
+// reads where the tools rely on it (where an entry ends, which entry a comment belongs to, `#,` lines, obsolete entries
+// and the whitespace after a keyword), and otherwise what the PO reader and writer it was ported from (NOTICE) do, call
+// for call: their quirks are part of the format our catalogs were written in, and test/po-conformance holds both.
+import type { PoDocument, PoMessage, PoReference } from "./po-document.ts";
 
-/** A `#:` reference: the file that uses a message, and the line when the reference names one. */
-export type PoRawReference = {
-  readonly path: string;
-  readonly line?: number;
-};
+type Document = typeof PoDocument.Type;
+type Message = typeof PoMessage.Type;
+type Reference = typeof PoReference.Type;
 
-/** One message: its keywords' strings, unescaped, and the comments that precede it. */
-export type PoRawMessage = {
-  readonly context?: string;
-  readonly id: string;
-  readonly translation: string;
-  readonly references: ReadonlyArray<PoRawReference>;
-  readonly extractedComments: ReadonlyArray<string>;
-  readonly flags: ReadonlyArray<string>;
-};
-
-/** A PO file: the header's fields, when it has a header with any, and its messages in file order. */
-export type PoRawDocument = {
-  readonly header?: Readonly<Record<string, string>>;
-  readonly messages: ReadonlyArray<PoRawMessage>;
-};
-
-/** Outcome of `readPoDocument`: the parsed document, or the failure message naming the 1-based line. */
-export type PoReadResult =
-  | { readonly _tag: "Ok"; readonly document: PoRawDocument }
+/** The document a PO text holds, or the reason and line where reading stopped. */
+export type PoRead =
+  | { readonly _tag: "Ok"; readonly document: Document }
   | { readonly _tag: "Err"; readonly reason: string };
+
+type StringResult =
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly reason: string };
 
 type Keyword = "msgctxt" | "msgid" | "msgstr";
 
+// A message while its lines are read, its strings under the keywords that set them (`endEntry` names them):
+// each is set once its keyword's line is read.
 type Draft = {
   -readonly [K in Keyword]?: string;
 } & {
-  references: Array<PoRawReference>;
+  references: Array<Reference>;
   extractedComments: Array<string>;
   flags: Array<string>;
 };
 
 const QUOTE = '"';
+const KEYWORD = /^msg\w*/u;
+// The UTF-16 units the reader tells lines apart by, a test of one per line in place of a string's or pattern's.
+const CODE_SPACE = 32;
 const CODE_QUOTE = 34;
 const CODE_HASH = 35;
 const CODE_TILDE = 126;
-const CODE_SPACE = 32;
-const CODE_CR = 13;
-const CODE_BACKSLASH = 92;
 const CODE_M = 109;
-const CODE_S = 115;
-const CODE_G = 103;
-const KEYWORD = /^msg\w*/u;
 
+// The unit at `index` of an ASCII-led line, `NaN` past its end.
+// oxlint-disable-next-line unicorn/prefer-code-point -- PO's markers are ASCII, one unit each; a code point reads further for none of them
+const unitAt = (text: string, index: number): number => text.charCodeAt(index);
 // Each character PO escapes, and the letter it escapes to.
 const ESCAPES: ReadonlyMap<string, string> = new Map([
   ["\\", "\\"],
@@ -84,36 +72,24 @@ function escape(value: string): string {
   return result;
 }
 
-// A backslash before a letter PO does not escape stays as written.
+// A backslash before a letter PO does not escape stays as written. The text between escapes is copied whole.
 function unescape(value: string): string {
-  const firstSlash = value.indexOf("\\");
-  if (firstSlash === -1) {
-    return value;
-  }
+  let result = "";
+  let done = 0;
 
-  let result = firstSlash > 0 ? value.slice(0, firstSlash) : "";
-  let chunkStart = firstSlash;
+  for (let slash = value.indexOf("\\"); slash !== -1;) {
+    const unescaped = UNESCAPES.get(value.charAt(slash + 1));
 
-  for (let index = firstSlash; index < value.length; index += 1) {
-    // oxlint-disable-next-line unicorn/prefer-code-point -- PO escape lead byte is ASCII backslash
-    if (value.charCodeAt(index) === CODE_BACKSLASH && index + 1 < value.length) {
-      const unescaped = UNESCAPES.get(value.charAt(index + 1));
-      if (unescaped !== undefined) {
-        if (index > chunkStart) {
-          result += value.slice(chunkStart, index);
-        }
-        result += unescaped;
-        index += 1;
-        chunkStart = index + 1;
-      }
+    if (unescaped === undefined) {
+      slash = value.indexOf("\\", slash + 1);
+    } else {
+      result += value.slice(done, slash) + unescaped;
+      done = slash + 2;
+      slash = value.indexOf("\\", done);
     }
   }
 
-  if (chunkStart < value.length) {
-    result += value.slice(chunkStart);
-  }
-
-  return result;
+  return done === 0 ? value : result + value.slice(done);
 }
 
 // The text after a string's opening quote, without its closing quote when it has one. A lone `"` reads as itself: the
@@ -125,10 +101,6 @@ function unquote(trimmed: string): string {
 
   return trimmed.endsWith(QUOTE) ? trimmed.slice(QUOTE.length, -QUOTE.length) : trimmed.slice(QUOTE.length);
 }
-
-type StringResult =
-  | { readonly ok: true; readonly value: string }
-  | { readonly ok: false; readonly reason: string };
 
 // The text between a string's quotes. The failure names the text as given.
 function quoted(text: string): StringResult {
@@ -147,21 +119,17 @@ const KEYWORD_SEPARATOR = /^[ \t\f\v\r]/u;
 // One or more complete quoted strings, each closed by an unescaped quote, apart by that whitespace or none.
 const STRINGS = /^(?:[ \t\f\v\r]*"(?:[^"\\]|\\.)*")+[ \t\f\v\r]*$/u;
 const STRING = /"((?:[^"\\]|\\.)*)"/gu;
-const ADJACENT_QUOTES = /"[ \t\f\v\r]*"/u;
 
 // A key must mean the same thing with any separator. GNU msgcat joins adjacent quoted strings, so
 // `msgctxt "status" "verb"` names the context "statusverb". Keep the ported reader's treatment of space-prefixed
 // translation values and its permissive inner quotes on old inputs (po-conformance, "edge: inner quotes").
 function keywordValue(keyword: Keyword, rest: string): StringResult {
-  // Fast path for the canonical `keyword "..."` line with a single quoted string and no inner quotes.
+  // The canonical line, `keyword "…"`, read without a pattern: one string, with no quote inside a key's.
   if (
-    rest.length >= 3 &&
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII space and double quote
-    rest.charCodeAt(0) === CODE_SPACE &&
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII space and double quote
-    rest.charCodeAt(1) === CODE_QUOTE &&
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII space and double quote
-    rest.charCodeAt(rest.length - 1) === CODE_QUOTE &&
+    unitAt(rest, 0) === CODE_SPACE &&
+    unitAt(rest, 1) === CODE_QUOTE &&
+    rest.length > 2 &&
+    rest.endsWith(QUOTE) &&
     (keyword === "msgstr" || rest.indexOf(QUOTE, 2) === rest.length - 1)
   ) {
     return { ok: true, value: rest.slice(2, -1) };
@@ -175,7 +143,7 @@ function keywordValue(keyword: Keyword, rest: string): StringResult {
 // The strings after a space, or on a line that continues a keyword's value: the ported reader's one string, except a
 // key's adjacent strings, which join, so a continuation `"ve"\t"rb"` of `msgctxt "status"` adds "verb", as in GNU msgcat.
 function portedValue(keyword: Keyword, text: string): StringResult {
-  return keyword === "msgstr" || !ADJACENT_QUOTES.test(text) ? quoted(text) : joinedStrings(text);
+  return keyword === "msgstr" || !/"[ \t\f\v\r]*"/u.test(text) ? quoted(text) : joinedStrings(text);
 }
 
 function joinedStrings(text: string): StringResult {
@@ -186,6 +154,7 @@ function joinedStrings(text: string): StringResult {
 
 type PendingComment = { readonly text: string; readonly line: number };
 
+// Why reading stopped, and the 1-based line where it did.
 const failureAt = (line: number, reason: string): string => `line ${line}: ${reason}`;
 
 // The reader, one trimmed line at a time, over GNU msgcat's entries: an entry starts at `msgctxt`, or at `msgid` not
@@ -195,25 +164,23 @@ const failureAt = (line: number, reason: string): string => `line ${line}: ${rea
 // quoted lines that follow it, up to the next entry, are its fields, one per line. Each method returns the failure that
 // stops reading, if any.
 class PoReader {
-  readonly messages: Array<PoRawMessage> = [];
+  readonly messages: Array<Message> = [];
   readonly header: Record<string, string> = {};
   private inHeader = false;
+  // The entry being read: undefined before the first and while the header's fields are read.
   private draft: Draft | undefined;
+  // The keyword whose string a quoted line continues.
   private lastKeyword: Keyword | undefined;
+  // The last `msg…` word that opened a line, which decides whether a `msgid` starts an entry.
   private lastWord: string | undefined;
+  // The comments since the last entry started, held for the next one.
   private pending: Array<PendingComment> = [];
 
   read(text: string, line: number): string | undefined {
-    const len = text.length;
-    if (len === 0) {
-      return undefined;
-    }
+    const first = unitAt(text, 0);
 
-    // oxlint-disable-next-line unicorn/prefer-code-point -- PO line markers (`#`, `m`) are ASCII
-    const first = text.charCodeAt(0);
     if (first === CODE_HASH) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- PO obsolete marker `#~` is ASCII
-      if (len >= 2 && text.charCodeAt(1) === CODE_TILDE) {
+      if (unitAt(text, 1) === CODE_TILDE) {
         this.pending = [];
       } else {
         this.pending.push({ text, line });
@@ -222,31 +189,13 @@ class PoReader {
       return undefined;
     }
 
-    let word: string | undefined;
-    if (
-      first === CODE_M &&
-      len >= 3 &&
-      // oxlint-disable-next-line unicorn/prefer-code-point -- PO keywords start with ASCII `msg`
-      text.charCodeAt(1) === CODE_S &&
-      // oxlint-disable-next-line unicorn/prefer-code-point -- PO keywords start with ASCII `msg`
-      text.charCodeAt(2) === CODE_G
-    ) {
-      // Fast-match the three common keywords when followed by a space, falling back to KEYWORD regex otherwise.
-      if (text.startsWith("msgid ")) {
-        word = "msgid";
-      } else if (text.startsWith("msgstr ")) {
-        word = "msgstr";
-      } else if (text.startsWith("msgctxt ")) {
-        word = "msgctxt";
-      } else {
-        word = KEYWORD.exec(text)?.[0];
-      }
+    if (text === "") {
+      return undefined;
     }
 
+    const word = first === CODE_M ? keywordOf(text) : undefined;
     const startsEntry = word === "msgctxt" || (word === "msgid" && this.lastWord !== "msgctxt");
-    if (word !== undefined) {
-      this.lastWord = word;
-    }
+    this.lastWord = word ?? this.lastWord;
     const started = startsEntry ? this.startEntry(line) : undefined;
 
     if (started !== undefined) {
@@ -268,32 +217,23 @@ class PoReader {
       return undefined;
     }
 
-    if (draft.msgid === undefined || draft.msgstr === undefined) {
+    const { msgctxt: context, msgid: id, msgstr: translation, references, extractedComments, flags } = draft;
+
+    if (id === undefined || translation === undefined) {
       return failureAt(line, "Incomplete message entry: both msgid and msgstr are required");
     }
 
-    const message: PoRawMessage =
-      draft.msgctxt === undefined
-        ? {
-            id: draft.msgid,
-            translation: draft.msgstr,
-            references: draft.references,
-            extractedComments: draft.extractedComments,
-            flags: draft.flags,
-          }
-        : {
-            id: draft.msgid,
-            translation: draft.msgstr,
-            references: draft.references,
-            extractedComments: draft.extractedComments,
-            flags: draft.flags,
-            context: draft.msgctxt,
-          };
-    this.messages.push(message);
+    // One literal for each of a message's two shapes, not a spread of one into the other.
+    this.messages.push(
+      context === undefined
+        ? { id, translation, references, extractedComments, flags }
+        : { id, translation, references, extractedComments, flags, context }
+    );
 
     return undefined;
   }
 
+  // Ends the entry before, then gives the new one the comments held for it, stopping at the first that fails.
   private startEntry(line: number): string | undefined {
     const ended = this.endEntry(line);
 
@@ -303,11 +243,7 @@ class PoReader {
 
     this.inHeader = false;
 
-    for (let i = 0; i < this.pending.length; i += 1) {
-      const comment = this.pending[i];
-      if (comment === undefined) {
-        continue;
-      }
+    for (const comment of this.pending) {
       const reason = this.applyComment(comment.text);
 
       if (reason !== undefined) {
@@ -322,6 +258,8 @@ class PoReader {
     return undefined;
   }
 
+  // A comment of the entry: `#,` flags, `#:` references and `#.` extracted comments are read, translator (`# `) and
+  // previous-string (`#| `) comments fail, and any other comment is dropped.
   private applyComment(text: string): string | undefined {
     if (hasPrefix(text, "#")) {
       return `Translator comments (#) are not supported, use inline descriptions instead:\n> ${text}`;
@@ -331,11 +269,13 @@ class PoReader {
       return `Previous string key comments (#|) are not supported:\n> ${text}`;
     }
 
+    // Every `#,` line of an entry adds its flags, in order.
     if (hasPrefix(text, "#,")) {
       const { flags } = this.draftOf();
 
       for (const flag of text.slice(2).split(",")) {
         const trimmed = flag.trim();
+
         if (trimmed !== "") {
           flags.push(trimmed);
         }
@@ -344,7 +284,8 @@ class PoReader {
       const [path = "", lineText] = text.slice(2).trim().split(":");
       // oxlint-disable-next-line radix -- conformance: the ported reader parses a line with parseInt's own radix, so a catalog it wrote reads back the same ("0x1A" is line 26).
       const parsedLine = lineText === undefined ? Number.NaN : Number.parseInt(lineText);
-      const reference: PoRawReference =
+      // A line of 0 is no line, as the ported reader reads it.
+      const reference: Reference =
         Number.isNaN(parsedLine) || parsedLine === 0 ? { path } : { path, line: parsedLine };
       this.draftOf().references.push(reference);
     } else if (hasPrefix(text, "#.")) {
@@ -354,6 +295,7 @@ class PoReader {
     return undefined;
   }
 
+  // A header field: `"Key: value\n"`. It may lack its closing quote; the value is trimmed, its newline with it.
   private readField(text: string): string | undefined {
     if (!text.startsWith(QUOTE)) {
       return `Encountered unexpected non-quoted metadata line:\n> ${text}`;
@@ -369,11 +311,12 @@ class PoReader {
     return undefined;
   }
 
+  // Read every msgctxt, even when it meets its opening quote. Dropping one can give its translation to a different
+  // entry. The other keywords require a separator: the ported reader ignores `msgid"a"` and `msgstr[0]`.
   private readEntryLine(text: string, word: string | undefined): string | undefined {
     if (word !== undefined) {
       const rest = text.slice(word.length);
-      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII space is the common keyword separator
-      const separated = rest.charCodeAt(0) === CODE_SPACE || KEYWORD_SEPARATOR.test(rest);
+      const separated = unitAt(rest, 0) === CODE_SPACE || KEYWORD_SEPARATOR.test(rest);
 
       if (word === "msgctxt" || (separated && (word === "msgid" || word === "msgstr"))) {
         return this.readKeyword(word, keywordValue(word, rest));
@@ -402,6 +345,8 @@ class PoReader {
     draft[keyword] = unescape(value.value);
     this.lastKeyword = keyword;
 
+    // The header: the first message with an empty msgid and msgstr, and no context. Its comments are dropped. An entry with
+    // a context is a message, as GNU msgcat reads it, so parsePo judges its context as every other.
     if (
       this.messages.length === 0 &&
       draft.msgctxt === undefined &&
@@ -436,52 +381,54 @@ class PoReader {
   }
 }
 
-// Trim a line slice identically to `String.prototype.trim()`, avoiding allocations on already-trimmed ASCII lines.
-function trimmedLine(text: string, start: number, end: number): string {
-  if (start >= end) {
-    return "";
-  }
-  // oxlint-disable-next-line unicorn/prefer-code-point -- fast-check ASCII boundaries before calling `.trim()`
-  const first = text.charCodeAt(start);
-  // oxlint-disable-next-line unicorn/prefer-code-point -- fast-check ASCII boundaries before calling `.trim()`
-  const last = text.charCodeAt(end - 1);
-  if (first > CODE_SPACE && first < 127 && last > CODE_SPACE && last < 127) {
-    return text.slice(start, end);
+// The `msg…` word that opens a line: the three keywords, followed by their usual space, without the pattern.
+function keywordOf(text: string): string | undefined {
+  if (text.startsWith("msgid ")) {
+    return "msgid";
   }
 
-  return text.slice(start, end).trim();
+  if (text.startsWith("msgstr ")) {
+    return "msgstr";
+  }
+
+  return text.startsWith("msgctxt ") ? "msgctxt" : KEYWORD.exec(text)?.[0];
+}
+
+// A line, trimmed as `String.prototype.trim` does, `\r` before its `\n` with it. One that starts and ends with
+// printable ASCII, as most do, has nothing to trim.
+function trimmedLine(text: string): string {
+  const first = unitAt(text, 0);
+  const last = unitAt(text, text.length - 1);
+
+  return first > CODE_SPACE && first <= CODE_TILDE && last > CODE_SPACE && last <= CODE_TILDE
+    ? text
+    : text.trim();
 }
 
 /**
- * Decode PO text into its document shape, or the 1-based line and reason where reading stopped.
+ * Read PO text.
  *
- * @param text - The PO file text.
- * @returns The parsed document or error.
+ * @param text - The PO text.
+ * @returns The document it holds, or the reason and line where reading stopped.
  */
-export function readPoDocument(text: string): PoReadResult {
+export function readPoDocument(text: string): PoRead {
   const reader = new PoReader();
-  const len = text.length;
-  let line = 0;
-  let start = 0;
+  let line = 1;
 
-  for (;;) {
-    line += 1;
-    const nl = text.indexOf("\n", start);
-    const rawEnd = nl === -1 ? len : nl;
-    // Strip a single CR immediately before LF, matching `split(/\r?\n/u)`.
-    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII carriage return
-    const end = nl !== -1 && rawEnd > start && text.charCodeAt(rawEnd - 1) === CODE_CR ? rawEnd - 1 : rawEnd;
-    const failure = reader.read(trimmedLine(text, start, end), line);
+  // Each line up to its `\n`, without the array of them all.
+  for (let start = 0; ; line += 1) {
+    const end = text.indexOf("\n", start);
+    const failure = reader.read(trimmedLine(text.slice(start, end === -1 ? undefined : end)), line);
 
     if (failure !== undefined) {
       return { _tag: "Err", reason: failure };
     }
 
-    if (nl === -1) {
+    if (end === -1) {
       break;
     }
 
-    start = nl + 1;
+    start = end + 1;
   }
 
   const failure = reader.endEntry(line);
@@ -490,22 +437,22 @@ export function readPoDocument(text: string): PoReadResult {
     return { _tag: "Err", reason: failure };
   }
 
-  const hasHeader = Object.keys(reader.header).length > 0;
-  const document: PoRawDocument = hasHeader
-    ? { messages: reader.messages, header: reader.header }
-    : { messages: reader.messages };
+  const document: Document = { messages: reader.messages };
 
-  return { _tag: "Ok", document };
+  return {
+    _tag: "Ok",
+    document: Object.keys(reader.header).length === 0 ? document : { ...document, header: reader.header },
+  };
 }
 
 /**
- * Encode a PO document shape back to PO text: a header (when present) then each message, every block ending in a blank
- * line.
+ * Write a PO document, as the ported writer does: a header (when the document has one) then each message, every block
+ * ending in a blank line. Every value is written on one line, so a read of a write returns the document.
  *
- * @param document - The PO document.
- * @returns The formatted PO text.
+ * @param document - The document.
+ * @returns PO text.
  */
-export function writePoDocument(document: PoRawDocument): string {
+export function writePoDocument(document: Document): string {
   const lines: Array<string> = [];
 
   if (document.header !== undefined) {
