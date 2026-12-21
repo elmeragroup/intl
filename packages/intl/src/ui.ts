@@ -19,8 +19,8 @@ import type {
   TranslateFrom,
 } from "@elmeragroup/intl/core";
 
+import { setBounded } from "./bounded";
 import { makeCatalog } from "./catalog";
-import { setBounded } from "./icu-cache";
 import { createIntl } from "./intl";
 
 // A catalog frozen with its message table, the one object it holds: shared by every decoded config, so a write to it

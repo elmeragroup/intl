@@ -1,6 +1,6 @@
-// The runtime's parser-free ICU evaluator.
-// Executes compiled Catalog IR tuples directly with zero decode step and zero dependency on intl-messageformat.
-import type { CatalogStyles, IrBranchMap, IrEntry, IrExpr } from "./catalog";
+// The runtime's parser-free ICU evaluator: compiles a catalog's IR tuples to closures, with no decode step and no
+// dependency on intl-messageformat.
+import type { CatalogStyles, IrBranchMap, IrEntry, IrPart } from "./catalog";
 import {
   OP_ARG,
   OP_DATE,
@@ -15,17 +15,15 @@ import {
   OP_VAR1,
   OP_VAR2,
 } from "./catalog";
-import type { EvalContext, ResolvedFormats, TextEvaluator } from "./icu-cache";
-import {
-  formatCachedDateTime,
-  formatCachedNumber,
-  formatDefaultNumber,
-  localeOf,
-  makeEvalContext,
-  resolveBoundDateTime,
-  resolveBoundNumber,
-  selectPluralCategory,
+import type {
+  EvalContext,
+  Formatter,
+  FormatterKind,
+  FormatterOptions,
+  ResolvedFormats,
+  StylePool,
 } from "./icu-cache";
+import { contextFormatter, messageOptions } from "./icu-cache";
 
 // What `/internal/icu` serves the tools beside the evaluator; the runtime's own modules import `./icu-cache` directly.
 export type { Formats, ResolvedFormats } from "./icu-cache";
@@ -147,19 +145,19 @@ function kindOf(value: MessageValue | null | undefined): string {
   }
 }
 
-// Which of the caller's values a message sees, as the previous release passed them to intl-messageformat: an own
-// enumerable property, except that rich mode (`<T>`) reads a plain `{x}` from any own property. A non-enumerable one
-// (an `Error`'s `message`) is missing otherwise. The bag is never copied.
-function isEnumerable<R>(values: RichValues<R>, name: string): boolean {
-  return Object.prototype.propertyIsEnumerable.call(values, name);
-}
-
-function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): string {
-  if (rich ? !Object.hasOwn(values, name) : !isEnumerable(values, name)) {
+// One of the caller's values, read once. A message sees what the previous release passed intl-messageformat: an own
+// enumerable property, except that rich mode (`<T>`) reads a plain `{x}` from any own property. A non-enumerable one (an
+// `Error`'s `message`) is missing otherwise. The bag is never copied.
+function readValue<R>(values: RichValues<R>, name: string, own = false): RichValues<R>[string] {
+  if (own ? !Object.hasOwn(values, name) : !Object.prototype.propertyIsEnumerable.call(values, name)) {
     throw new MissingValueError(name);
   }
 
-  const value = values[name];
+  return values[name];
+}
+
+function readPlainArg<R>(values: RichValues<R>, name: string, rich: boolean): string {
+  const value = readValue(values, name, rich);
 
   if (typeof value === "string") {
     return value;
@@ -203,11 +201,7 @@ function readValueArg<R>(
   name: string,
   expected: "number" | "Date"
 ): string | number | bigint {
-  if (!isEnumerable(values, name)) {
-    throw new MissingValueError(name);
-  }
-
-  const raw = values[name];
+  const raw = readValue(values, name);
 
   if (typeof raw === "number" || (typeof raw === "bigint" && expected === "number")) {
     return raw;
@@ -235,521 +229,337 @@ function readValueArg<R>(
     : new InvalidValueTypeError(name, expected, raw);
 }
 
-function formatNumberValue(
-  ctx: EvalContext,
-  styleIdx: number | undefined,
-  raw: string | number | bigint
-): string {
-  // Unscaled, the value read reaches Intl unconverted (ToIntlMathematicalValue keeps a decimal string exact); only a
-  // number takes the integer memo.
-  if (styleIdx === undefined) {
-    return formatDefaultNumber(localeOf(ctx), raw);
-  }
-
-  return formatCachedNumber(resolveBoundNumber(ctx, styleIdx), raw);
-}
-
-type SelectExpr = Extract<IrExpr, readonly [typeof OP_SELECT, ...ReadonlyArray<unknown>]>;
-type PluralExpr = Extract<IrExpr, readonly [typeof OP_PLURAL | typeof OP_ORDINAL, ...ReadonlyArray<unknown>]>;
-
-function selectBranch<R>(expr: SelectExpr, values: RichValues<R>, rejectFn: boolean): IrEntry | undefined {
-  const name = expr[1];
-
-  if (!isEnumerable(values, name)) {
-    throw new MissingValueError(name);
-  }
-
-  const raw = values[name];
-
-  if (rejectFn && typeof raw === "function") {
-    throw new MissingValueError(name);
-  }
-
-  const key = String(raw);
-  const cases = expr[2];
-
-  return Object.hasOwn(cases, key) ? cases[key] : expr[3];
-}
-
-function selectPluralBranch(
-  expr: PluralExpr,
-  ctx: EvalContext,
-  raw: string | number | bigint,
-  adjusted: number
-): IrEntry {
-  const exact = expr[2];
-
-  if (exact !== 0) {
-    // SAFETY: a bigint keys as String would write it (ToPropertyKey); a number or string keys as given.
-    const exactKey = raw as string | number;
-
-    if (Object.hasOwn(exact, exactKey)) {
-      const hit = exact[exactKey];
-
-      if (hit !== undefined) {
-        return hit;
-      }
-    }
-  }
-
-  const cats = expr[3];
-
-  if (cats === 0) {
-    return expr[4];
-  }
-
-  const cat = selectPluralCategory(localeOf(ctx), adjusted, expr[0] === OP_ORDINAL);
-
-  return (Object.hasOwn(cats, cat) ? cats[cat] : undefined) ?? expr[4];
-}
-
-// Distinguishes zero parts (empty literal `""`, e.g. `<x0></x0>` or `{s, select, a {} ...}`) from an expression that
-// evaluated to `""` (e.g. `<x0>{name}</x0>` with `{ name: "" }`), without colliding with `R` (e.g. `undefined`).
-const EMPTY_PARTS: unique symbol = Symbol("elmera.intl.empty");
-
-type RichTagContext<E, R> = {
+/** Positional tags as `<T>` renders them: each tag's element, and what renders it around the tag's chunks. */
+type Rich<E, R> = {
   readonly elements: ReadonlyArray<E> | undefined;
   readonly renderTag: PositionalTagRenderer<E, R> | undefined;
 };
 
-const NAMED_RICH = { elements: undefined, renderTag: undefined } as const;
+type Parts<R> = Array<string | R>;
+type Output<R> = string | Parts<R> | undefined;
 
-// A tag's output is always a list of parts until the outermost boundary (`evalRich`), as intl-messageformat keeps parts:
-// a renderer's `[null]` or `[[a, b]]` is one opaque part, never unwrapped on its way into a parent tag.
-type EvalResult<R> = string | Array<string | R> | typeof EMPTY_PARTS;
+/**
+ * A compiled entry: text, or the parts tags rendered it to, a list until the outermost boundary (`evalRich`), as
+ * intl-messageformat keeps parts: a renderer's `[null]` or `[[a, b]]` is one opaque part, never unwrapped on its way into
+ * a parent tag. `undefined` is no part at all (an empty branch or tag body, `<x0></x0>`), which a tag's renderer tells
+ * from an argument that is `""`. Without `rich` it is text only, and any tag throws.
+ */
+export type Evaluator = <R, E>(values: RichValues<R>, pluralValue?: number, rich?: Rich<E, R>) => Output<R>;
 
-function appendPart<R>(out: Array<string | R>, part: string | R): void {
-  if (typeof part === "string") {
-    const lastIndex = out.length - 1;
+// `part` after `out`, text joining the text it follows. The list is always one made here, never a renderer's own.
+function join<R>(out: Output<R>, part: Output<R>): Output<R> {
+  if (part === undefined) {
+    return out;
+  }
 
-    if (lastIndex >= 0) {
-      const last = out[lastIndex];
+  if (typeof part !== "string") {
+    return joinParts(out, part);
+  }
 
-      if (typeof last === "string") {
-        out[lastIndex] = last + part;
+  return Array.isArray(out) ? joinParts(out, [part]) : (out ?? "") + part;
+}
 
-        return;
-      }
+function joinParts<R>(out: Output<R>, added: ReadonlyArray<string | R>): Parts<R> {
+  const parts: Parts<R> = out === undefined ? [] : typeof out === "string" ? [out] : out;
+
+  for (const part of added) {
+    const last = parts.at(-1);
+
+    if (typeof part === "string" && typeof last === "string") {
+      parts[parts.length - 1] = last + part;
+    } else {
+      parts.push(part);
     }
   }
 
-  out.push(part);
+  return parts;
 }
 
-function appendParts<R>(chunks: Array<string | R>, parts: ReadonlyArray<string | R>): void {
-  for (const part of parts) {
-    appendPart(chunks, part);
-  }
-}
+// A sequence as its text up to the first argument or tag, that one, and the rest compiled likewise; text alone as itself.
+function sequenceOf(parts: ReadonlyArray<IrPart>, ctx: EvalContext): string | Evaluator {
+  let before = "";
 
-function evalSeq<R, E>(
-  parts: ReadonlyArray<string | 0 | IrExpr>,
-  ctx: EvalContext,
-  values: RichValues<R>,
-  pluralValue: number | undefined,
-  rich: RichTagContext<E, R> | undefined
-): EvalResult<R> {
-  let text = "";
-  let chunks: Array<string | R> | undefined;
-  let hasPart = false;
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i];
-
-    if (typeof part === "string") {
-      if (chunks === undefined) {
-        text += part;
-      } else {
-        appendPart(chunks, part);
-      }
-
-      hasPart = true;
-    } else if (part === 0) {
-      if (pluralValue === undefined) {
-        continue;
-      }
-
-      const formatted = formatDefaultNumber(localeOf(ctx), pluralValue);
-
-      if (chunks === undefined) {
-        text += formatted;
-      } else {
-        appendPart(chunks, formatted);
-      }
-
-      hasPart = true;
-    } else if (part !== undefined) {
-      const res: EvalResult<R> =
-        part[0] === OP_ARG
-          ? readPlainArg(values, part[1], rich !== undefined)
-          : evalNode(part, ctx, values, pluralValue, rich);
-
-      if (res === EMPTY_PARTS) {
-        continue;
-      }
-
-      if (typeof res === "string") {
-        if (chunks === undefined) {
-          text += res;
-        } else {
-          appendPart(chunks, res);
-        }
-      } else {
-        chunks ??= hasPart ? [text] : [];
-        appendParts(chunks, res);
-      }
-
-      hasPart = true;
-    }
-  }
-
-  if (!hasPart) {
-    return EMPTY_PARTS;
-  }
-
-  return chunks ?? text;
-}
-
-// A tag body's parts, as the tag's renderer receives them: none for an empty body, one for text, else the list.
-function tagChunks<R, E>(
-  body: IrEntry,
-  ctx: EvalContext,
-  values: RichValues<R>,
-  pluralValue: number | undefined,
-  rich: RichTagContext<E, R>
-): Array<string | R> {
-  const res = evalEntry(body, ctx, values, pluralValue, rich);
-
-  return res === EMPTY_PARTS ? [] : typeof res === "string" ? [res] : res;
-}
-
-function evalEntry<R, E>(
-  entry: IrEntry,
-  ctx: EvalContext,
-  values: RichValues<R>,
-  pluralValue: number | undefined,
-  rich: RichTagContext<E, R> | undefined
-): EvalResult<R> {
-  if (typeof entry === "string") {
-    return entry.length === 0 ? EMPTY_PARTS : entry;
-  }
-
-  return evalNode(entry, ctx, values, pluralValue, rich);
-}
-
-function evalNode<R, E>(
-  expr: IrExpr,
-  ctx: EvalContext,
-  values: RichValues<R>,
-  pluralValue: number | undefined,
-  rich: RichTagContext<E, R> | undefined
-): EvalResult<R> {
-  switch (expr[0]) {
-    case OP_VAR1:
-      return expr[1] + readPlainArg(values, expr[2], rich !== undefined) + expr[3];
-
-    case OP_VAR2:
-      return (
-        expr[1] +
-        readPlainArg(values, expr[2], rich !== undefined) +
-        expr[3] +
-        readPlainArg(values, expr[4], rich !== undefined) +
-        expr[5]
-      );
-
-    case OP_POUND1:
-      return pluralValue === undefined
-        ? expr[1] + expr[2]
-        : expr[1] + formatDefaultNumber(localeOf(ctx), pluralValue) + expr[2];
-
-    case OP_ARG:
-      return readPlainArg(values, expr[1], rich !== undefined);
-
-    case OP_NUM:
-      return formatNumberValue(ctx, expr[2], readValueArg(values, expr[1], "number"));
-
-    case OP_DATE:
-    case OP_TIME: {
-      const raw = readValueArg(values, expr[1], "Date");
-
-      return formatCachedDateTime(resolveBoundDateTime(ctx, expr[2], expr[0] === OP_TIME), raw);
+  for (const [at, part] of parts.entries()) {
+    if (typeof part !== "string") {
+      return joined(before, evaluatorOf(part, ctx), sequenceOf(parts.slice(at + 1), ctx));
     }
 
-    case OP_SELECT: {
-      const branch = selectBranch(expr, values, rich === undefined);
-
-      // Select resets enclosing `#` plural context, matching ICU / intl-messageformat.
-      return branch === undefined ? EMPTY_PARTS : evalEntry(branch, ctx, values, undefined, rich);
-    }
-
-    case OP_PLURAL:
-    case OP_ORDINAL: {
-      const raw = readValueArg(values, expr[1], "number");
-      // Exact matching uses the raw value before offset; category selection and `#` use `Number(value) - offset`.
-      const adjusted = Number(raw) - (expr[5] ?? 0);
-      const branch = selectPluralBranch(expr, ctx, raw, adjusted);
-
-      return evalEntry(branch, ctx, values, adjusted, rich);
-    }
-
-    case OP_TAG: {
-      const tag = expr[1];
-
-      let rendered: string | R | Array<string | R>;
-
-      // The tag's renderer is checked before its body runs, so an invalid outer tag calls none of its children's
-      // renderers, as intl-messageformat rejects it first.
-      if (typeof tag === "number" && rich?.elements !== undefined && rich.renderTag !== undefined) {
-        const element = rich.elements[tag];
-
-        if (element === undefined) {
-          throw new MissingValueError(`x${tag}`);
-        }
-
-        rendered = rich.renderTag(element, tag, tagChunks(expr[2], ctx, values, pluralValue, rich));
-      } else {
-        const tagName = typeof tag === "number" ? `x${tag}` : tag;
-
-        if (!isEnumerable(values, tagName)) {
-          throw new MissingValueError(tagName);
-        }
-
-        const fn = values[tagName];
-
-        if (typeof fn !== "function") {
-          throw new InvalidValueTypeError(tagName, "function", fn);
-        }
-
-        // Text mode calls no renderer: a function it is given is missing, as an absent one.
-        if (rich === undefined) {
-          throw new MissingValueError(tagName);
-        }
-
-        rendered = fn(tagChunks(expr[2], ctx, values, pluralValue, rich));
-      }
-
-      const parts: Array<string | R> = [];
-
-      if (Array.isArray(rendered)) {
-        appendParts(parts, rendered);
-      } else {
-        appendPart(parts, rendered);
-      }
-
-      return parts.length === 0 ? EMPTY_PARTS : parts;
-    }
-
-    case OP_SEQ:
-      return evalSeq(expr[1], ctx, values, pluralValue, rich);
+    before += part;
   }
+
+  return before;
 }
 
-type TextBranchFn = (
-  values: Readonly<Record<string, MessageValue>>,
-  pluralValue: number | undefined
-) => string;
+function joined(before: string, evaluate: Evaluator, rest: string | Evaluator): Evaluator {
+  return (values, pluralValue, rich) => {
+    const part = evaluate(values, pluralValue, rich);
+    const after = typeof rest === "string" ? rest : rest(values, pluralValue, rich);
 
-function buildTextEntry(entry: IrEntry, ctx: EvalContext): TextBranchFn {
-  return typeof entry === "string" ? () => entry : buildTextNode(entry, ctx);
+    // Text on both sides joins as it is. Empty literal text is no part, unlike an argument that is `""`.
+    return typeof part === "string" && typeof after === "string"
+      ? before + part + after
+      : join(join(before === "" ? undefined : before, part), rest === "" ? undefined : after);
+  };
 }
 
-// A plural's exact or category branches, compiled, in a map with no prototype, so a key read from the caller's value
-// finds only a branch.
-function buildBranches(
-  branches: IrBranchMap | 0,
-  ctx: EvalContext
-): Record<string, TextBranchFn> | undefined {
+// Branches by key, in a map with no prototype, so a key read from the caller's value finds only a branch.
+function branchesOf(branches: IrBranchMap | 0, ctx: EvalContext): Record<string, Evaluator> | undefined {
   if (branches === 0) {
     return undefined;
   }
 
   // SAFETY: an object with a null prototype holds only the properties set below, each a compiled branch.
-  const compiled = Object.create(null) as Record<string, TextBranchFn>;
+  const compiled = Object.create(null) as Record<string, Evaluator>;
 
   for (const [key, branch] of Object.entries(branches)) {
-    compiled[key] = buildTextEntry(branch, ctx);
+    compiled[key] = evaluatorOf(branch, ctx);
   }
 
   return compiled;
 }
 
-function buildTextNode(expr: IrExpr, ctx: EvalContext): TextBranchFn {
-  switch (expr[0]) {
-    case OP_VAR1: {
-      const [, l0, name, l1] = expr;
+// An argument's formatter, resolved on its first use: a branch that is never taken builds none, and a value is read, and
+// rejected, before its formatter. Not kept when the formats may change inside (`ResolvedFormats.keyed`).
+function lazyFormatter<K extends FormatterKind>(
+  ctx: EvalContext,
+  kind: K,
+  key: string,
+  options: FormatterOptions | undefined
+): () => Formatter<K> {
+  let formatter: Formatter<K> | undefined;
 
-      return (values) => l0 + readPlainArg(values, name, false) + l1;
+  return () => {
+    if (formatter !== undefined) {
+      return formatter;
     }
 
-    case OP_VAR2: {
-      const [, l0, a0, l1, a1, l2] = expr;
+    const resolved = contextFormatter(ctx, kind, key, () => options);
 
-      return (values) => l0 + readPlainArg(values, a0, false) + l1 + readPlainArg(values, a1, false) + l2;
+    if (ctx.formats.keyed) {
+      formatter = resolved;
     }
 
+    return resolved;
+  };
+}
+
+/**
+ * The evaluator of an entry, or of one part of a sequence, in a context. No opcode is read again when it runs.
+ *
+ * @param entry - The IR.
+ * @param ctx - The context it formats in.
+ * @returns The evaluator.
+ */
+export function evaluatorOf(entry: IrPart, ctx: EvalContext): Evaluator {
+  if (typeof entry === "string") {
+    return () => (entry === "" ? undefined : entry);
+  }
+
+  if (entry === 0) {
+    const number = lazyFormatter(ctx, "NumberFormat", "", undefined);
+
+    return (_values, pluralValue) => (pluralValue === undefined ? undefined : number().text(pluralValue));
+  }
+
+  switch (entry[0]) {
+    case OP_SEQ:
+    case OP_VAR1:
+    case OP_VAR2:
     case OP_POUND1: {
-      const [, l0, l1] = expr;
-      const loc = localeOf(ctx);
+      const sequence = sequenceOf(partsOf(entry), ctx);
 
-      return (_values, pv) => (pv === undefined ? l0 + l1 : l0 + formatDefaultNumber(loc, pv) + l1);
+      return typeof sequence === "string" ? evaluatorOf(sequence, ctx) : sequence;
     }
 
     case OP_ARG: {
-      const name = expr[1];
+      const [, name] = entry;
 
-      return (values) => readPlainArg(values, name, false);
-    }
-
-    case OP_PLURAL:
-    case OP_ORDINAL: {
-      const name = expr[1];
-      const exact = buildBranches(expr[2], ctx);
-      const cats = buildBranches(expr[3], ctx);
-      const other = buildTextEntry(expr[4], ctx);
-      const offset = expr[5] ?? 0;
-      const isOrdinal = expr[0] === OP_ORDINAL;
-      const loc = localeOf(ctx);
-
-      return (values) => {
-        const raw = readValueArg(values, name, "number");
-        // As `evalNode`: exact matching uses the raw value before offset; category selection and `#` the adjusted one.
-        const adjusted = Number(raw) - offset;
-        // SAFETY: a bigint keys as String would write it (ToPropertyKey); a number or string keys as given.
-        const exactKey = raw as string | number;
-        const branch = exact?.[exactKey] ?? cats?.[selectPluralCategory(loc, adjusted, isOrdinal)] ?? other;
-
-        return branch(values, adjusted);
-      };
-    }
-
-    case OP_SEQ: {
-      const loc = localeOf(ctx);
-      const parts = expr[1].map((part): string | TextBranchFn =>
-        typeof part === "string"
-          ? part
-          : part === 0
-            ? (_values, pv) => (pv === undefined ? "" : formatDefaultNumber(loc, pv))
-            : buildTextNode(part, ctx)
-      );
-
-      const dynamic = parts.filter((part) => typeof part === "function");
-      const only = dynamic.length === 1 ? dynamic[0] : undefined;
-
-      if (only !== undefined) {
-        const at = parts.indexOf(only);
-        const before = parts.slice(0, at).join("");
-        const after = parts.slice(at + 1).join("");
-
-        return (values, pv) => before + only(values, pv) + after;
-      }
-
-      return (values, pv) => {
-        let out = "";
-
-        for (const part of parts) {
-          out += typeof part === "string" ? part : part(values, pv);
-        }
-
-        return out;
-      };
+      return (values, _pluralValue, rich) => readPlainArg(values, name, rich !== undefined);
     }
 
     case OP_NUM: {
-      const name = expr[1];
-      const styleIdx = expr[2];
-      const loc = localeOf(ctx);
+      const [, name, index] = entry;
+      const options = messageOptions(ctx, "ns", index);
+      const scale = options?.scale;
+      const number = lazyFormatter(ctx, "NumberFormat", `ns${index}`, options);
 
-      return styleIdx === undefined
-        ? (values) => formatDefaultNumber(loc, readValueArg(values, name, "number"))
-        : (values) => formatNumberValue(ctx, styleIdx, readValueArg(values, name, "number"));
+      return (values) => {
+        const raw = readValueArg(values, name, "number");
+
+        // Unscaled, the value read reaches Intl unconverted, every digit of a decimal string kept.
+        // oxlint-disable-next-line typescript/strict-boolean-expressions -- intl-messageformat scales only by a truthy `scale`: `null`, `0` and `NaN` leave the value as is
+        return number().text(scale ? scaled(raw, scale) : raw);
+      };
     }
 
     case OP_DATE:
     case OP_TIME: {
-      const name = expr[1];
-      const styleIdx = expr[2];
-      const isTime = expr[0] === OP_TIME;
+      const [op, name, index] = entry;
+      const pool: StylePool = op === OP_DATE ? "ds" : "ts";
+      const date = lazyFormatter(ctx, "DateTimeFormat", pool + index, messageOptions(ctx, pool, index));
 
       return (values) => {
         const raw = readValueArg(values, name, "Date");
 
-        return formatCachedDateTime(resolveBoundDateTime(ctx, styleIdx, isTime), raw);
+        return date().text(raw);
       };
     }
 
-    default:
-      // A select resets `#` and a tag throws in text, so neither reads the plural value: each evaluates as `evalText`.
-      return (values) => evalText(expr, ctx, values);
+    case OP_SELECT: {
+      const [, name, branches, otherBranch] = entry;
+      const cases = branchesOf(branches, ctx);
+      const other = evaluatorOf(otherBranch, ctx);
+
+      return (values, _pluralValue, rich) => {
+        const raw = readValue(values, name);
+
+        if (rich === undefined && typeof raw === "function") {
+          throw new MissingValueError(name);
+        }
+
+        // A select resets the enclosing `#`, matching ICU / intl-messageformat.
+        return (cases?.[String(raw)] ?? other)(values, undefined, rich);
+      };
+    }
+
+    case OP_PLURAL:
+    case OP_ORDINAL: {
+      const [op, name, exactBranches, categoryBranches, otherBranch, offset = 0] = entry;
+      const exact = branchesOf(exactBranches, ctx);
+      const categories = branchesOf(categoryBranches, ctx);
+      const other = evaluatorOf(otherBranch, ctx);
+      const type = op === OP_PLURAL ? "cardinal" : "ordinal";
+      const rules = lazyFormatter(ctx, "PluralRules", type, { type });
+
+      return (values, _pluralValue, rich) => {
+        const raw = readValueArg(values, name, "number");
+        // Exact matching uses the raw value before offset; category selection and `#` use `Number(value) - offset`.
+        const adjusted = Number(raw) - offset;
+        const branch =
+          // SAFETY: a bigint keys as String would write it (ToPropertyKey); a number or string keys as given.
+          exact?.[raw as string | number] ?? categories?.[rules().text(adjusted)] ?? other;
+
+        return branch(values, adjusted, rich);
+      };
+    }
+
+    case OP_TAG: {
+      const [, tag, bodyEntry] = entry;
+      const name = typeof tag === "number" ? `x${tag}` : tag;
+      const body = evaluatorOf(bodyEntry, ctx);
+
+      return (values, pluralValue, rich) => {
+        // A tag's renderer is checked before its body runs, so an invalid outer tag calls none of its children's
+        // renderers, as intl-messageformat rejects it first.
+        const chunks = () => {
+          const out = body(values, pluralValue, rich) ?? [];
+
+          return typeof out === "string" ? [out] : out;
+        };
+
+        if (typeof tag === "number" && rich?.elements !== undefined && rich.renderTag !== undefined) {
+          const element = rich.elements[tag];
+
+          if (element === undefined) {
+            throw new MissingValueError(name);
+          }
+
+          return renderedParts(rich.renderTag(element, tag, chunks()));
+        }
+
+        const render = readValue(values, name);
+
+        if (typeof render !== "function") {
+          throw new InvalidValueTypeError(name, "function", render);
+        }
+
+        // Text mode calls no renderer: a function it is given is missing, as an absent one.
+        if (rich === undefined) {
+          throw new MissingValueError(name);
+        }
+
+        return renderedParts(render(chunks()));
+      };
+    }
   }
 }
 
-/**
- * Pre-compile a structured IR expression for plain-text `t` / `t.from` calls, eliminating per-call opcode dispatch,
- * sequence loops, and rich-mode branch checks.
- *
- * @param expr - The compiled IR expression.
- * @param ctx - The locale/zone/formats formatting context.
- * @returns A specialized plain-text evaluator closure.
- */
-export function buildTextEvaluator(expr: IrExpr, ctx: EvalContext): TextEvaluator {
-  const fn = buildTextNode(expr, ctx);
+// The parts of a specialized opcode's sequence.
+function partsOf(
+  entry: Extract<
+    IrPart,
+    readonly [typeof OP_SEQ | typeof OP_VAR1 | typeof OP_VAR2 | typeof OP_POUND1, ...ReadonlyArray<unknown>]
+  >
+): ReadonlyArray<IrPart> {
+  switch (entry[0]) {
+    case OP_SEQ:
+      return entry[1];
+    case OP_VAR1:
+      return [entry[1], [OP_ARG, entry[2]], entry[3]];
+    case OP_VAR2:
+      return [entry[1], [OP_ARG, entry[2]], entry[3], [OP_ARG, entry[4]], entry[5]];
+    case OP_POUND1:
+      return [entry[1], 0, entry[2]];
+  }
+}
 
-  return (values) => fn(values, undefined);
+function renderedParts<R>(rendered: string | R | Parts<R>): Parts<R> | undefined {
+  const parts = joinParts<R>(undefined, Array.isArray(rendered) ? rendered : [rendered]);
+
+  return parts.length === 0 ? undefined : parts;
+}
+
+function scaled(raw: string | number | bigint, scale: number): number | bigint {
+  if (typeof raw !== "bigint") {
+    return Number(raw) * scale;
+  }
+
+  if (!Number.isInteger(scale)) {
+    throw new TypeError(
+      `Cannot apply fractional scale ${scale} to bigint value. Scale must be an integer when formatting bigint.`
+    );
+  }
+
+  return raw * BigInt(scale);
 }
 
 /**
- * Evaluate a compiled expression to plain text. Never invokes function values: a tag's renderer, given or not, is
- * missing (`MissingValueError`), and any other value given for a tag is of the wrong type (`InvalidValueTypeError`).
+ * Run an evaluator in text mode, which calls no function value: a tag's renderer, given or not, is missing
+ * (`MissingValueError`), and any other value given for a tag is of the wrong type (`InvalidValueTypeError`).
  *
- * @param expr - The compiled IR expression.
- * @param ctx - The locale/zone/formats formatting context.
+ * @param evaluator - The compiled entry.
  * @param values - The caller's argument values.
- * @returns The formatted string.
+ * @returns The text.
  */
-export function evalText(expr: IrExpr, ctx: EvalContext, values: RichValues<string>): string {
-  const res = evalNode<string, never>(expr, ctx, values, undefined, undefined);
+export function evalText(evaluator: Evaluator, values: RichValues<string>): string {
+  const out = evaluator(values);
 
-  return typeof res === "string" ? res : "";
+  return typeof out === "string" ? out : "";
 }
 
 /**
- * Evaluate a compiled expression in rich mode, supporting both `<T>`'s positional elements (zero per-element
- * closures) and named `FormatXMLElementFn` tag renderers in `values`.
+ * Run an evaluator in rich mode, with `<T>`'s positional elements (no closure per element) or named tag renderers in
+ * `values`.
  *
  * @template R - Rendered element type (e.g. `ReactNode`).
  * @template E - Element type stored in `elements` (e.g. `ReactElement`).
- * @param entry - The compiled IR entry.
- * @param ctx - The locale/zone/formats formatting context.
+ * @param evaluator - The compiled entry.
  * @param values - Argument values and optional named tag renderers.
- * @param elements - Optional positional elements array from `<T>`.
+ * @param elements - Optional positional elements from `<T>`.
  * @param renderTag - Optional positional tag renderer paired with `elements`.
- * @returns A single string, a single `R`, or an array of merged `string | R` chunks.
+ * @returns A single string, a single `R`, or a list of merged `string | R` chunks.
  */
 export function evalRich<R, E = never>(
-  entry: IrEntry,
-  ctx: EvalContext,
+  evaluator: Evaluator,
   values: RichValues<R>,
   elements?: ReadonlyArray<E>,
   renderTag?: PositionalTagRenderer<E, R>
 ): string | R | Array<string | R> {
-  if (typeof entry === "string") {
-    return entry;
-  }
+  const out = evaluator(values, undefined, { elements, renderTag }) ?? "";
 
-  const rich: RichTagContext<E, R> =
-    elements !== undefined && renderTag !== undefined ? { elements, renderTag } : NAMED_RICH;
-  const res = evalNode(entry, ctx, values, undefined, rich);
-
-  if (res === EMPTY_PARTS) {
-    return "";
-  }
-
-  if (typeof res === "string" || res.length !== 1) {
-    return res;
-  }
-
-  // SAFETY: `res` has exactly one element, so index 0 is that part; a renderer's own `undefined` stays one, which a
-  // narrowing check would turn back into the list. intl-messageformat's `format` returns a single part as itself.
-  return res[0] as string | R;
+  // SAFETY: a list of one holds that part at 0; a renderer's own `undefined` stays one, which a narrowing check would
+  // turn back into the list. intl-messageformat's `format` returns a single part as itself.
+  return typeof out !== "string" && out.length === 1 ? (out[0] as string | R) : out;
 }
 
 /**
@@ -773,5 +583,5 @@ export function formatEntry<R>(
   formats: ResolvedFormats,
   values: RichValues<R>
 ): string | R | Array<string | R> {
-  return evalRich(entry, makeEvalContext(styles, locale, timeZone, formats), values);
+  return evalRich(evaluatorOf(entry, { locale, timeZone, formats, styles, formatters: {} }), values);
 }

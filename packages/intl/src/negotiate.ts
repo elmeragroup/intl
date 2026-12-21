@@ -1,5 +1,6 @@
 // Accept-Language negotiation: which of an app's locales a request's header asks for. Pure and platform-neutral, so
 // any host (a Next adapter, a Start server function, an Effect middleware) calls it with the header it read.
+import { isSameList } from "./bounded";
 
 // A concrete language range (RFC 4647 §2.1): a primary subtag of 1 to 8 letters and subtags of 1 to 8 letters or
 // digits. The range `*` is well formed but not concrete: it names no locale, so it is neither an entry nor an alias.
@@ -113,23 +114,14 @@ function resolveTable(
   locales: ReadonlyArray<string>,
   aliases: Readonly<Record<string, string>> | null | undefined
 ): NameTable {
-  const values: Array<string | undefined> = [];
-  for (const locale of locales) {
-    values.push(locale);
-  }
+  const values: Array<string | undefined> = [...locales];
   const count = values.length;
-  if (aliases !== undefined && aliases !== null) {
-    for (const [range, locale] of Object.entries(aliases)) {
-      values.push(range, locale);
-    }
+  for (const [range, locale] of Object.entries(aliases ?? {})) {
+    values.push(range, locale);
   }
 
   const cached = TABLES.get(locales);
-  let same = cached?.count === count && cached.values.length === values.length;
-  for (let i = 0; same && i < values.length; i += 1) {
-    same = cached?.values[i] === values[i];
-  }
-  if (same && cached !== undefined) {
+  if (cached?.count === count && isSameList(cached.values, values)) {
     return cached.table;
   }
 
