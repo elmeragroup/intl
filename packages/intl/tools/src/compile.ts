@@ -21,7 +21,7 @@ import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 import { createStyleTable } from "./compile-ir";
 import type { UnreachableReason } from "./compile-message";
 import { compileMessage } from "./compile-message";
-import { parseIcu } from "./icu-parse";
+import { isValidIcuLocale, parseIcu } from "./icu-parse";
 import { parsePo } from "./po";
 import { decodeUtf8, notUtf8Problem } from "./utf8";
 
@@ -130,6 +130,7 @@ export function compileCatalog(
   const unreachable: Array<UnreachableArm> = [];
   const styleTable = createStyleTable();
   const resolvedFormats = resolveFormats(options.formats);
+  const localeValid = isValidIcuLocale(locale);
   let omitted = 0;
   let formatted = 0;
   for (const entry of parsed.file.entries) {
@@ -151,6 +152,20 @@ export function compileCatalog(
     const isEnglish = locale !== SOURCE_LOCALE && entry.translation === "";
     const text = locale === SOURCE_LOCALE || isEnglish ? entry.source : entry.translation;
     const formatLocale = isEnglish ? SOURCE_LOCALE : locale;
+    // Plain well-formed literal strings with no ICU syntax characters always parse to themselves, survive JSON
+    // identically, and dry-format in one call with zero failures or arms.
+    if ((isEnglish || localeValid) && isLiteralSource(text) && text.isWellFormed()) {
+      formatted += 1;
+      if (text === entry.source && isLiteralSource(entry.source)) {
+        omitted += 1;
+        continue;
+      }
+      entries.push([hash, text]);
+      if (isEnglish) {
+        english.push(hash);
+      }
+      continue;
+    }
     const problem = (pass: CompilePass, reason: string) => {
       problems.push({ key, pass, reason, english: isEnglish || locale === SOURCE_LOCALE });
     };

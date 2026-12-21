@@ -6,8 +6,8 @@ import { isLiteralSource, readCatalogEntry } from "./catalog";
 import type { Format, Report } from "./format";
 import { createFormat } from "./format";
 import type { MessageValue, PositionalTagRenderer, RichValues } from "./icu";
-import { EMPTY_VALUES, evalRich, evalText } from "./icu";
-import type { Formats, LocaleBound, ResolvedEntry } from "./icu-cache";
+import { buildTextEvaluator, EMPTY_VALUES, evalRich } from "./icu";
+import type { Formats, LocaleBound, ResolvedEntry, TextEvaluator } from "./icu-cache";
 import {
   assertBoundLocale,
   bindCatalog,
@@ -16,6 +16,7 @@ import {
   isEnglishFallback,
   LITERAL_SOURCE,
   rememberEntry,
+  rememberFast,
 } from "./icu-cache";
 import { hashKey, keyOf } from "./message";
 
@@ -348,16 +349,16 @@ function sourceFallback(bound: LocaleBound, report: Report, key: string, source:
   return false;
 }
 
-// What `t` and `t.from` share past the warm hit: the catalog lookup, the source fallback and the report.
+// What `t` and `t.from` share past the warm hit: the catalog lookup, compilation of a fast text evaluator on valid
+// bindings, the source fallback and the report.
 function translateMiss(
   bound: LocaleBound,
   report: Report,
-  cached: ResolvedEntry | typeof LITERAL_SOURCE | undefined,
   key: string,
   source: string,
   values: Readonly<Record<string, MessageValue>> | undefined
 ): string {
-  const hit = catalogEntry(bound, key, cached);
+  const hit = catalogEntry(bound, key, bound.table.get(key));
 
   if (hit === undefined) {
     sourceFallback(bound, report, key, source);
@@ -376,12 +377,17 @@ function translateMiss(
     }
 
     if (isEnglishFallback(hit)) {
-      return evalText(hit.expr, englishContextOf(bound), values ?? EMPTY_VALUES);
+      const fn = buildTextEvaluator(hit.expr, englishContextOf(bound));
+      rememberFast(bound, key, fn);
+
+      return fn(values ?? EMPTY_VALUES);
     }
 
     assertBoundLocale(bound);
+    const fn = buildTextEvaluator(hit, bound);
+    rememberFast(bound, key, fn);
 
-    return evalText(hit, bound, values ?? EMPTY_VALUES);
+    return fn(values ?? EMPTY_VALUES);
   } catch (error) {
     report(error instanceof Error ? error : new Error(String(error)), key);
     throw error;
@@ -428,23 +434,48 @@ function formatRich<R, E>(
   }
 }
 
+function runFastText(
+  fn: TextEvaluator,
+  report: Report,
+  key: string,
+  values: Readonly<Record<string, MessageValue>> | undefined
+): string {
+  try {
+    return fn(values ?? EMPTY_VALUES);
+  } catch (error) {
+    report(error instanceof Error ? error : new Error(String(error)), key);
+    throw error;
+  }
+}
+
 function makeTranslate(bound: LocaleBound, report: Report): Translate {
-  const { table } = bound;
-  const lookup = (key: string, source: string, values?: Readonly<Record<string, MessageValue>>): string => {
-    const hit = table.get(key);
+  const { fast } = bound;
+  const run = (key: string, message: string, values?: Readonly<Record<string, MessageValue>>): string => {
+    const hit = fast.get(key);
 
     if (typeof hit === "string") {
       return hit;
     }
 
-    return hit === LITERAL_SOURCE && key === source
-      ? source
-      : translateMiss(bound, report, hit, key, source, values);
+    if (typeof hit === "function") {
+      return runFastText(hit, report, key, values);
+    }
+
+    return hit === LITERAL_SOURCE && key === message
+      ? message
+      : translateMiss(bound, report, key, message, values);
   };
   const translate = (message: string, values?: Readonly<Record<string, MessageValue>>): string =>
-    lookup(message, message, values);
-  const from = (descriptor: Descriptor, values?: Readonly<Record<string, MessageValue>>): string =>
-    lookup(keyOf(descriptor.message, descriptor.context), descriptor.message, values);
+    run(message, message, values);
+  const from = (descriptor: Descriptor, values?: Readonly<Record<string, MessageValue>>): string => {
+    const { message, context } = descriptor;
+
+    return run(
+      context === undefined || context === "" ? message : `${context}\u0004${message}`,
+      message,
+      values
+    );
+  };
 
   // SAFETY: Translate's call signature and `from` only narrow the message to literals and type `values` from them; at
   // runtime they are these functions, which accept any message and values. TypeScript cannot check a generic

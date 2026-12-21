@@ -15,12 +15,15 @@ import {
   OP_VAR1,
   OP_VAR2,
 } from "./catalog";
-import type { EvalContext, ResolvedFormats } from "./icu-cache";
+import type { EvalContext, ResolvedFormats, TextEvaluator } from "./icu-cache";
 import {
+  formatCachedDateTime,
+  formatCachedNumber,
   formatDefaultNumber,
+  isSlotKeyed,
   localeOf,
   makeEvalContext,
-  resolveBoundDateTime,
+  resolveBoundDateTimeSlot,
   resolveBoundNumber,
   selectPluralCategory,
 } from "./icu-cache";
@@ -244,25 +247,7 @@ function formatNumberValue(
     return formatDefaultNumber(localeOf(ctx), raw);
   }
 
-  const { nf, scale } = resolveBoundNumber(ctx, styleIdx);
-
-  if (scale !== undefined) {
-    if (typeof raw === "bigint") {
-      if (!Number.isInteger(scale)) {
-        throw new TypeError(
-          `Cannot apply fractional scale ${scale} to bigint value. Scale must be an integer when formatting bigint.`
-        );
-      }
-
-      return nf.format(raw * BigInt(scale));
-    }
-
-    return nf.format(Number(raw) * scale);
-  }
-
-  // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
-  // converts any value itself, a decimal string without float64 precision loss.
-  return nf.format(raw as number | bigint);
+  return formatCachedNumber(resolveBoundNumber(ctx, styleIdx), raw);
 }
 
 type SelectExpr = Extract<IrExpr, readonly [typeof OP_SELECT, ...ReadonlyArray<unknown>]>;
@@ -487,7 +472,7 @@ function evalNode<R, E>(
     case OP_TIME: {
       const raw = readValueArg(values, expr[1], "Date");
 
-      return resolveBoundDateTime(ctx, expr[2], expr[0] === OP_TIME).format(raw);
+      return formatCachedDateTime(resolveBoundDateTimeSlot(ctx, expr[2], expr[0] === OP_TIME), raw);
     }
 
     case OP_SELECT: {
@@ -557,6 +542,214 @@ function evalNode<R, E>(
     case OP_SEQ:
       return evalSeq(expr[1], ctx, values, pluralValue, rich);
   }
+}
+
+type TextBranchFn = (
+  values: Readonly<Record<string, MessageValue>>,
+  pluralValue: number | undefined
+) => string;
+
+function emptyBranchMap(): Record<string, TextBranchFn> {
+  // SAFETY: null-prototype dictionary holds only compiled branch evaluators, preventing prototype-key collisions.
+  return Object.create(null) as Record<string, TextBranchFn>;
+}
+
+function buildTextEntry(entry: IrEntry, ctx: EvalContext): TextBranchFn {
+  if (typeof entry === "string") {
+    return () => entry;
+  }
+
+  return buildTextNode(entry, ctx);
+}
+
+function buildTextNode(expr: IrExpr, ctx: EvalContext): TextBranchFn {
+  switch (expr[0]) {
+    case OP_VAR1: {
+      const l0 = expr[1];
+      const name = expr[2];
+      const l1 = expr[3];
+
+      return (values) => l0 + readPlainArg(values, name, false) + l1;
+    }
+
+    case OP_VAR2: {
+      const l0 = expr[1];
+      const a0 = expr[2];
+      const l1 = expr[3];
+      const a1 = expr[4];
+      const l2 = expr[5];
+
+      return (values) => l0 + readPlainArg(values, a0, false) + l1 + readPlainArg(values, a1, false) + l2;
+    }
+
+    case OP_POUND1: {
+      const l0 = expr[1];
+      const l1 = expr[2];
+      const loc = localeOf(ctx);
+
+      return (_values, pv) => (pv === undefined ? l0 + l1 : l0 + formatDefaultNumber(loc, pv) + l1);
+    }
+
+    case OP_ARG: {
+      const name = expr[1];
+
+      return (values) => readPlainArg(values, name, false);
+    }
+
+    case OP_NUM: {
+      const name = expr[1];
+      const styleIdx = expr[2];
+
+      if (styleIdx === undefined) {
+        const loc = localeOf(ctx);
+
+        return (values) => formatDefaultNumber(loc, readValueArg(values, name, "number"));
+      }
+
+      const slot = isSlotKeyed(ctx, "number", ctx.ns?.[styleIdx])
+        ? resolveBoundNumber(ctx, styleIdx)
+        : undefined;
+
+      return (values) =>
+        formatCachedNumber(slot ?? resolveBoundNumber(ctx, styleIdx), readValueArg(values, name, "number"));
+    }
+
+    case OP_DATE:
+    case OP_TIME: {
+      const name = expr[1];
+      const styleIdx = expr[2];
+      const isTime = expr[0] === OP_TIME;
+      const style = styleIdx === undefined ? undefined : (isTime ? ctx.ts : ctx.ds)?.[styleIdx];
+      const slot =
+        style === undefined || isSlotKeyed(ctx, "dateTime", style)
+          ? resolveBoundDateTimeSlot(ctx, styleIdx, isTime)
+          : undefined;
+
+      return (values) =>
+        formatCachedDateTime(
+          slot ?? resolveBoundDateTimeSlot(ctx, styleIdx, isTime),
+          readValueArg(values, name, "Date")
+        );
+    }
+
+    case OP_SELECT:
+    case OP_TAG:
+      return (values) => evalText(expr, ctx, values);
+
+    case OP_PLURAL:
+    case OP_ORDINAL: {
+      const name = expr[1];
+      const exactRaw = expr[2];
+      const catsRaw = expr[3];
+      const other = buildTextEntry(expr[4], ctx);
+      const offset = expr[5] ?? 0;
+      const isOrdinal = expr[0] === OP_ORDINAL;
+      const loc = localeOf(ctx);
+
+      let exact: Record<string, TextBranchFn> | undefined;
+      if (exactRaw !== 0) {
+        exact = emptyBranchMap();
+        for (const [k, v] of Object.entries(exactRaw)) {
+          exact[k] = buildTextEntry(v, ctx);
+        }
+      }
+
+      let cats: Record<string, TextBranchFn> | undefined;
+      if (catsRaw !== 0) {
+        cats = emptyBranchMap();
+        for (const [k, v] of Object.entries(catsRaw)) {
+          cats[k] = buildTextEntry(v, ctx);
+        }
+      }
+
+      return (values) => {
+        const raw = readValueArg(values, name, "number");
+        const adjusted = offset === 0 ? Number(raw) : Number(raw) - offset;
+
+        if (exact !== undefined) {
+          // SAFETY: `exact` has null prototype, so indexing by string/number/bigint hits only compiled exact keys.
+          const hit = exact[raw as string | number];
+
+          if (hit !== undefined) {
+            return hit(values, adjusted);
+          }
+        }
+
+        const branch = cats?.[selectPluralCategory(loc, adjusted, isOrdinal)] ?? other;
+
+        return branch(values, adjusted);
+      };
+    }
+
+    case OP_SEQ: {
+      const parts = expr[1];
+      const loc = localeOf(ctx);
+      const compiled: Array<string | TextBranchFn> = [];
+
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
+
+        if (typeof part === "string") {
+          compiled.push(part);
+        } else if (part === 0) {
+          compiled.push((_values, pv) => (pv === undefined ? "" : formatDefaultNumber(loc, pv)));
+        } else if (part !== undefined) {
+          compiled.push(buildTextNode(part, ctx));
+        }
+      }
+
+      // Fuse the dominant 2- and 3-part sequences into straight-line concatenation with zero loop overhead.
+      if (compiled.length === 2) {
+        const p0 = compiled[0];
+        const p1 = compiled[1];
+
+        if (typeof p0 === "string" && typeof p1 === "function") {
+          return (values, pv) => p0 + p1(values, pv);
+        }
+
+        if (typeof p0 === "function" && typeof p1 === "string") {
+          return (values, pv) => p0(values, pv) + p1;
+        }
+      } else if (compiled.length === 3) {
+        const p0 = compiled[0];
+        const p1 = compiled[1];
+        const p2 = compiled[2];
+
+        if (typeof p0 === "string" && typeof p1 === "function" && typeof p2 === "string") {
+          return (values, pv) => p0 + p1(values, pv) + p2;
+        }
+      }
+
+      return (values, pv) => {
+        let out = "";
+        for (let i = 0; i < compiled.length; i += 1) {
+          const step = compiled[i];
+
+          if (typeof step === "string") {
+            out += step;
+          } else if (step !== undefined) {
+            out += step(values, pv);
+          }
+        }
+
+        return out;
+      };
+    }
+  }
+}
+
+/**
+ * Pre-compile a structured IR expression for plain-text `t` / `t.from` calls, eliminating per-call opcode dispatch,
+ * sequence loops, and rich-mode branch checks.
+ *
+ * @param expr - The compiled IR expression.
+ * @param ctx - The locale/zone/formats formatting context.
+ * @returns A specialized plain-text evaluator closure.
+ */
+export function buildTextEvaluator(expr: IrExpr, ctx: EvalContext): TextEvaluator {
+  const fn = buildTextNode(expr, ctx);
+
+  return (values) => fn(values, undefined);
 }
 
 /**

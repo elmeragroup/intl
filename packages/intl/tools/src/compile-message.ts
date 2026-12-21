@@ -93,8 +93,7 @@ type DryFormat = {
 type Element = MessageFormatElement;
 type ArgKind = "text" | "number" | "date" | "select";
 type Value = string | number | bigint | Date | ((chunks: Array<string>) => string);
-// Sample values by argument, and tag renderers by tag name.
-type Samples = ReadonlyMap<string, Value>;
+type SampleRecord = Record<string, Value>;
 
 // The zone does not change which options Intl accepts; a style's own timeZone is validated as written.
 const TIME_ZONE = "UTC";
@@ -122,6 +121,76 @@ const DIFFERENCES = [
 const MARKER = "\u0001arm\u0001";
 // A select value that matches no key, so `other` is selected.
 const NO_MATCH = "\u0002no-match";
+// Shared tag renderer for dry-format: joins rendered chunks without allocating a closure per tag per message.
+const TAG_RENDERER = (chunks: Array<string>): string => chunks.join("");
+
+function emptyRecord(): SampleRecord {
+  // SAFETY: null-prototype dictionary prevents prototype-key collisions (such as `__proto__`) on argument names.
+  return Object.create(null) as SampleRecord;
+}
+
+type FormatNode = Extract<Element, { readonly type: 2 | 3 | 4 }>;
+type Step = { readonly select: Extract<Element, { type: 5 | 6 }>; readonly key: string };
+
+type AstSummary = {
+  readonly formatNodes: Array<FormatNode>;
+  readonly kinds: Map<string, ArgKind>;
+  readonly tags: Set<string>;
+  readonly arms: Array<ReadonlyArray<Step>>;
+};
+
+// Collect format nodes, argument kinds, tag names and selector arms in a single recursive walk over the AST.
+function inspectAst(ast: ReadonlyArray<Element>, path: ReadonlyArray<Step>, summary: AstSummary): void {
+  for (let i = 0; i < ast.length; i += 1) {
+    const element = ast[i];
+    if (element === undefined) {
+      continue;
+    }
+
+    switch (element.type) {
+      case 1:
+        if (!summary.kinds.has(element.value)) {
+          summary.kinds.set(element.value, "text");
+        }
+        break;
+      case 2:
+        summary.formatNodes.push(element);
+        summary.kinds.set(element.value, "number");
+        break;
+      case 3:
+      case 4:
+        summary.formatNodes.push(element);
+        summary.kinds.set(element.value, "date");
+        break;
+      case 5: {
+        if (!summary.kinds.has(element.value)) {
+          summary.kinds.set(element.value, "select");
+        }
+        for (const [key, option] of Object.entries(element.options)) {
+          const here = [...path, { select: element, key }];
+          summary.arms.push(here);
+          inspectAst(option.value, here, summary);
+        }
+        break;
+      }
+      case 6: {
+        summary.kinds.set(element.value, "number");
+        for (const [key, option] of Object.entries(element.options)) {
+          const here = [...path, { select: element, key }];
+          summary.arms.push(here);
+          inspectAst(option.value, here, summary);
+        }
+        break;
+      }
+      case 8:
+        summary.tags.add(element.value);
+        inspectAst(element.children, path, summary);
+        break;
+      default:
+        break;
+    }
+  }
+}
 
 /**
  * Dry-format one compiled message through the runtime's own evaluator. The node pass formats every number, date and
@@ -151,7 +220,7 @@ function dryFormat(
     pass: Failure["pass"],
     ir: IrEntry,
     styles: CatalogStyles,
-    values: Samples
+    values: SampleRecord
   ): string | undefined => {
     formatted += 1;
     try {
@@ -161,7 +230,7 @@ function dryFormat(
         locale,
         TIME_ZONE,
         formats,
-        Object.fromEntries(values) satisfies RichValues<string>
+        values satisfies RichValues<string>
       );
 
       return Array.isArray(output) ? output.join("") : output;
@@ -189,34 +258,61 @@ function dryFormat(
     return { ir, styles: localStyles };
   };
 
-  walk(ast, (element) => {
-    if (element.type === 2) {
-      const probe = compileProbe("node", [element]);
-      NUMBER_SAMPLES.forEach((sample) => {
-        if (probe !== undefined) {
-          runIr("node", probe.ir, probe.styles, new Map([[element.value, sample]]));
-        }
-      });
-    } else if (element.type === 3 || element.type === 4) {
-      const probe = compileProbe("node", [element]);
+  const summary: AstSummary = {
+    formatNodes: [],
+    kinds: new Map(),
+    tags: new Set(),
+    arms: [],
+  };
+  inspectAst(ast, [], summary);
 
-      if (probe !== undefined) {
-        runIr("node", probe.ir, probe.styles, new Map([[element.value, SAMPLE_DATE]]));
-      }
+  for (let i = 0; i < summary.formatNodes.length; i += 1) {
+    const element = summary.formatNodes[i];
+    if (element === undefined) {
+      continue;
     }
-  });
 
-  const base = new Map<string, Value>([
-    ...[...argumentKinds(ast)].map(([name, kind]) => [name, sampleOf(kind)] as const),
-    ...tagValues(ast),
-  ]);
+    const probe = compileProbe("node", [element]);
+    if (probe === undefined) {
+      continue;
+    }
+
+    const nodeValues = emptyRecord();
+    if (element.type === 2) {
+      for (let s = 0; s < NUMBER_SAMPLES.length; s += 1) {
+        const sample = NUMBER_SAMPLES[s];
+        if (sample !== undefined) {
+          nodeValues[element.value] = sample;
+          runIr("node", probe.ir, probe.styles, nodeValues);
+        }
+      }
+    } else {
+      nodeValues[element.value] = SAMPLE_DATE;
+      runIr("node", probe.ir, probe.styles, nodeValues);
+    }
+  }
+
+  const base = emptyRecord();
+  for (const [name, kind] of summary.kinds) {
+    base[name] = sampleOf(kind);
+  }
+  for (const tag of summary.tags) {
+    base[tag] = TAG_RENDERER;
+  }
+
   runIr("branch", shippedIr, shippedStyles, base);
-  for (const arm of arms(ast)) {
-    const label = arm.map((step) => `${step.select.value}:${step.key}`).join(">");
+
+  for (let i = 0; i < summary.arms.length; i += 1) {
+    const arm = summary.arms[i];
+    if (arm === undefined) {
+      continue;
+    }
+
     const last = arm.at(-1);
     const reach = reachArm(arm, locale);
 
     if (reach._tag === "Unreachable") {
+      const label = arm.map((step) => `${step.select.value}:${step.key}`).join(">");
       unreachable.push({ arm: label, reason: reach.reason });
       continue;
     }
@@ -225,7 +321,11 @@ function dryFormat(
       continue;
     }
 
-    const values = new Map([...base, ...reach.values]);
+    const values = Object.assign(emptyRecord(), base);
+    for (const [name, value] of reach.values) {
+      values[name] = value;
+    }
+
     const markedProbe = compileProbe("probe", withMarker(ast, last.select, last.key));
 
     if (markedProbe === undefined) {
@@ -240,6 +340,7 @@ function dryFormat(
 
     // The search mirrors the runtime's selection, so another arm rendering is a sampler defect, not a dead arm.
     if (!probe.includes(MARKER)) {
+      const label = arm.map((step) => `${step.select.value}:${step.key}`).join(">");
       failures.push({
         pass: "probe",
         reason: `the sample for ${label} rendered another arm (${describe(values)})`,
@@ -252,50 +353,12 @@ function dryFormat(
     const count = reach.values.get(last.select.value);
 
     if (last.select.type === 6 && count !== undefined && Number.isInteger(count)) {
-      runIr("branch", shippedIr, shippedStyles, new Map([...values, [last.select.value, BigInt(count)]]));
+      values[last.select.value] = BigInt(count);
+      runIr("branch", shippedIr, shippedStyles, values);
     }
   }
 
   return { failures, unreachable, formatted };
-}
-
-function children(element: Element): ReadonlyArray<ReadonlyArray<Element>> {
-  if (element.type === 8) {
-    return [element.children];
-  }
-
-  if (element.type === 5 || element.type === 6) {
-    return Object.values(element.options).map((option) => option.value);
-  }
-
-  return [];
-}
-
-function walk(ast: ReadonlyArray<Element>, visit: (element: Element) => void): void {
-  for (const element of ast) {
-    visit(element);
-    children(element).forEach((nodes) => {
-      walk(nodes, visit);
-    });
-  }
-}
-
-// A number use wins over a plain one: check rejects a message that mixes them, so only the number use is real.
-function argumentKinds(ast: ReadonlyArray<Element>): Map<string, ArgKind> {
-  const kinds = new Map<string, ArgKind>();
-  walk(ast, (element) => {
-    if (element.type === 1) {
-      kinds.set(element.value, kinds.get(element.value) ?? "text");
-    } else if (element.type === 2 || element.type === 6) {
-      kinds.set(element.value, "number");
-    } else if (element.type === 3 || element.type === 4) {
-      kinds.set(element.value, "date");
-    } else if (element.type === 5) {
-      kinds.set(element.value, kinds.get(element.value) ?? "select");
-    }
-  });
-
-  return kinds;
 }
 
 function sampleOf(kind: ArgKind): Value {
@@ -311,34 +374,6 @@ function sampleOf(kind: ArgKind): Value {
   }
 }
 
-function tagValues(ast: ReadonlyArray<Element>): Samples {
-  const tags = new Map<string, Value>();
-  walk(ast, (element) => {
-    if (element.type === 8) {
-      tags.set(element.value, (chunks) => chunks.join(""));
-    }
-  });
-
-  return tags;
-}
-
-type Step = { readonly select: Extract<Element, { type: 5 | 6 }>; readonly key: string };
-
-// Every arm of every plural and select, each with the arms enclosing it.
-function arms(ast: ReadonlyArray<Element>, path: ReadonlyArray<Step> = []): Array<ReadonlyArray<Step>> {
-  return ast.flatMap((element) => {
-    if (element.type === 5 || element.type === 6) {
-      return Object.entries(element.options).flatMap(([key, option]) => {
-        const here = [...path, { select: element, key }];
-
-        return [here, ...arms(option.value, here)];
-      });
-    }
-
-    return element.type === 8 ? arms(element.children, path) : [];
-  });
-}
-
 type Reach =
   | { readonly _tag: "Reached"; readonly values: ReadonlyMap<string, string | number> }
   | { readonly _tag: "Unreachable"; readonly reason: UnreachableReason };
@@ -347,10 +382,22 @@ type Reach =
 // against all of them: an outer `a` fixes the value an inner select on the same argument then sees.
 function reachArm(arm: ReadonlyArray<Step>, locale: string): Reach {
   const values = new Map<string, string | number>();
+
+  if (arm.length === 1) {
+    const step = arm[0];
+    if (step !== undefined) {
+      const value = findSingleStepCandidate(step, locale);
+      if (value === undefined) {
+        return { _tag: "Unreachable", reason: unreachedReason(arm, locale) };
+      }
+      values.set(step.select.value, value);
+    }
+
+    return { _tag: "Reached", values };
+  }
+
   for (const [name, steps] of Map.groupBy(arm, (step) => step.select.value)) {
-    const value = candidates(steps).find((candidate) =>
-      steps.every((step) => selects(step, candidate, locale))
-    );
+    const value = findCandidate(steps, locale);
 
     if (value === undefined) {
       return { _tag: "Unreachable", reason: unreachedReason(steps, locale) };
@@ -360,6 +407,124 @@ function reachArm(arm: ReadonlyArray<Step>, locale: string): Reach {
   }
 
   return { _tag: "Reached", values };
+}
+
+// Fast lazy candidate search for a single unnested plural or select step: tries exact keys, then `DIFFERENCES` in
+// order without allocating a 2,028-element candidate array or Set.
+function findSingleStepCandidate(step: Step, locale: string): string | number | undefined {
+  const { select, key } = step;
+
+  if (select.type === 5) {
+    for (const optionKey of Object.keys(select.options)) {
+      if (optionKey !== "other" && selects(step, optionKey, locale)) {
+        return optionKey;
+      }
+    }
+
+    return selects(step, NO_MATCH, locale) ? NO_MATCH : undefined;
+  }
+
+  const { options, offset } = select;
+  for (const optionKey of Object.keys(options)) {
+    if (optionKey.startsWith("=")) {
+      const exact = Number(optionKey.slice(1));
+      if (selects(step, exact, locale)) {
+        return exact;
+      }
+    }
+  }
+
+  const rules = pluralRules(locale, select.pluralType);
+  for (let i = 0; i < DIFFERENCES.length; i += 1) {
+    const diff = DIFFERENCES[i];
+    if (diff === undefined) {
+      continue;
+    }
+    const candidate = diff + offset;
+    if (Object.hasOwn(options, `=${candidate}`)) {
+      if (key === `=${candidate}`) {
+        return candidate;
+      }
+      continue;
+    }
+    const category = rules.select(diff);
+    if ((Object.hasOwn(options, category) ? category : "other") === key) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+}
+
+function findStepCandidate(
+  step: Step,
+  matchesAll: (candidate: string | number) => boolean
+): string | number | undefined {
+  const { select } = step;
+  const keys = Object.keys(select.options);
+
+  if (select.type === 5) {
+    for (let k = 0; k < keys.length; k += 1) {
+      const optionKey = keys[k];
+      if (optionKey !== undefined && optionKey !== "other" && matchesAll(optionKey)) {
+        return optionKey;
+      }
+    }
+
+    return matchesAll(NO_MATCH) ? NO_MATCH : undefined;
+  }
+
+  for (let k = 0; k < keys.length; k += 1) {
+    const optionKey = keys[k];
+    if (optionKey?.startsWith("=") === true) {
+      const exact = Number(optionKey.slice(1));
+      if (matchesAll(exact)) {
+        return exact;
+      }
+    }
+  }
+
+  const { offset } = select;
+  for (let i = 0; i < DIFFERENCES.length; i += 1) {
+    const diff = DIFFERENCES[i];
+    if (diff === undefined) {
+      continue;
+    }
+    const candidate = diff + offset;
+    if (matchesAll(candidate)) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+}
+
+// Lazy candidate search for multiple steps constraining one argument: visits candidates in the exact same first-seen
+// order as the eager candidate list, stopping at the first value that satisfies every step.
+function findCandidate(steps: ReadonlyArray<Step>, locale: string): string | number | undefined {
+  const matchesAll = (candidate: string | number): boolean => {
+    for (let i = 0; i < steps.length; i += 1) {
+      const step = steps[i];
+      if (step !== undefined && !selects(step, candidate, locale)) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  for (let s = 0; s < steps.length; s += 1) {
+    const step = steps[s];
+    if (step === undefined) {
+      continue;
+    }
+    const found = findStepCandidate(step, matchesAll);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+
+  return undefined;
 }
 
 // Why no candidate selects every step on one argument.
@@ -410,27 +575,6 @@ function isCategoryDisjoint(steps: ReadonlyArray<Step>, locale: string): boolean
         ({ select, key }) => (Object.hasOwn(select.options, category) ? category : "other") !== key
       )
     );
-}
-
-// Values to try for one argument: every select key and one matching none, every `=N`, and each plural's category
-// candidates, relative to its offset.
-function candidates(steps: ReadonlyArray<Step>): Array<string | number> {
-  return [
-    ...new Set(
-      steps.flatMap(({ select }): Array<string | number> => {
-        const keys = Object.keys(select.options);
-
-        if (select.type === 5) {
-          return [...keys.filter((key) => key !== "other"), NO_MATCH];
-        }
-
-        return [
-          ...keys.filter((key) => key.startsWith("=")).map((key) => Number(key.slice(1))),
-          ...DIFFERENCES.map((difference) => difference + select.offset),
-        ];
-      })
-    ),
-  ];
 }
 
 // Whether the runtime selects the step's arm for `value`: a select takes its key or else `other`; a plural takes
@@ -503,8 +647,8 @@ function literal(value: string): Element {
 }
 
 // The samples a failure was formatted with, for its message (tag renderers left out).
-function describe(values: Samples): string {
-  return [...values]
+function describe(values: SampleRecord): string {
+  return Object.entries(values)
     .flatMap(([name, value]) =>
       // oxlint-disable-next-line unicorn/no-instanceof-builtins -- the samples are built in this module, in this realm
       value instanceof Function

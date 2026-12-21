@@ -1,13 +1,10 @@
 // PO catalog files: the translator-facing source of truth (msgid = English source, msgctxt = context, `#.` = what a
 // positional tag stands for, `#:` = files that use the message, without line numbers so edits do not churn them).
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
-
 import { keyOf, SERIALIZER_VERSION } from "@elmeragroup/intl/internal/message";
 
 import { keySeparatorFailure } from "./key-separator.ts";
-import type { PoMessage } from "./po-document.ts";
-import { PoText } from "./po-text.ts";
+import type { PoRawMessage } from "./po-codec.ts";
+import { readPoDocument, writePoDocument } from "./po-codec.ts";
 
 /** One message in a locale's catalog. */
 export type PoEntry = {
@@ -38,9 +35,6 @@ export type PoParseError = { readonly _tag: "PoParseError"; readonly reason: str
 /** The header field naming the serializer version a catalog was keyed with. */
 export const SERIALIZER_HEADER = "X-Elmera-Serializer";
 
-const decodePoText = /* @__PURE__ */ Schema.decodeResult(PoText);
-const encodePoText = /* @__PURE__ */ Schema.encodeSync(PoText);
-
 /**
  * Parse PO text.
  *
@@ -49,13 +43,13 @@ const encodePoText = /* @__PURE__ */ Schema.encodeSync(PoText);
  *   holding the catalog key's separator (`keySeparatorFailure`), which no build route may key.
  */
 export function parsePo(text: string): { readonly _tag: "Parsed"; readonly file: PoFile } | PoParseError {
-  const decoded = decodePoText(text);
+  const decoded = readPoDocument(text);
 
-  if (Result.isFailure(decoded)) {
-    return { _tag: "PoParseError", reason: decoded.failure.message };
+  if (decoded._tag === "Err") {
+    return { _tag: "PoParseError", reason: decoded.reason };
   }
 
-  const { header = {}, messages } = decoded.success;
+  const { header = {}, messages } = decoded.document;
   for (const { id, context } of messages) {
     const reason =
       keySeparatorFailure(`msgid ${JSON.stringify(id)}`, id) ??
@@ -101,8 +95,8 @@ export function canonicalFlags(flags: ReadonlyArray<string>): Array<string> {
  * @returns PO text ending in a newline.
  */
 export function formatPo(locale: string, entries: ReadonlyArray<PoEntry>): string {
-  const messages = entries.toSorted(compareEntries).map((entry): typeof PoMessage.Type => {
-    const message: typeof PoMessage.Type = {
+  const messages = entries.toSorted(compareEntries).map((entry): PoRawMessage => {
+    const message: PoRawMessage = {
       id: entry.source,
       translation: entry.translation,
       references: entry.references.map((path) => ({ path })),
@@ -119,7 +113,7 @@ export function formatPo(locale: string, entries: ReadonlyArray<PoEntry>): strin
     [SERIALIZER_HEADER]: SERIALIZER_VERSION,
   };
 
-  return encodePoText({ header, messages });
+  return writePoDocument({ header, messages });
 }
 
 /** A message the sources declare, as a catalog entry needs it. */

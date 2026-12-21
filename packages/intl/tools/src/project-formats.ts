@@ -293,6 +293,486 @@ function readContent(
   }
 }
 
+type StaticJsonValue = string | number | boolean | null | ReadonlyArray<StaticJsonValue> | StaticJsonObject;
+type StaticJsonObject = { [key: string]: StaticJsonValue };
+
+function skipLineComment(content: string, start: number, len: number): number {
+  let index = start;
+  while (index < len) {
+    // oxlint-disable-next-line unicorn/prefer-code-point -- line terminator check
+    const ch = content.charCodeAt(index);
+    index += 1;
+    if (ch === 10 || ch === 13) {
+      break;
+    }
+  }
+
+  return index;
+}
+
+// Zero-dependency static evaluator for pure formats modules exporting a JSON-like object literal (with optional
+// type-only imports and `as const` / `satisfies` modifiers). Runs in microseconds without spawning a Node subprocess,
+// keeping `po-loader` and `./compile` free of oxc and Effect. Anything outside this pure static subset (value imports,
+// dynamic expressions, non-JSON literals, CJS, `.js` files whose module kind depends on `package.json`, or any syntax
+// ambiguity) returns `undefined` so `evaluateModule` falls back to the full Node child evaluation.
+function tryParseStaticFormats(content: string, allowTs: boolean): StaticJsonObject | undefined {
+  const len = content.length;
+  let pos = content.startsWith("\uFEFF") ? 1 : 0;
+
+  const skipTrivia = (): boolean => {
+    while (pos < len) {
+      // oxlint-disable-next-line unicorn/prefer-code-point -- JS whitespace and comment delimiters are ASCII
+      const c = content.charCodeAt(pos);
+      if (c === 32 || c === 9 || c === 10 || c === 13) {
+        pos += 1;
+        continue;
+      }
+      if (c === 47 && pos + 1 < len) {
+        // oxlint-disable-next-line unicorn/prefer-code-point -- JS comment markers `//` and `/*` are ASCII
+        const next = content.charCodeAt(pos + 1);
+        if (next === 47) {
+          pos = skipLineComment(content, pos + 2, len);
+          continue;
+        }
+        if (next === 42) {
+          const end = content.indexOf("*/", pos + 2);
+          if (end === -1) {
+            return false;
+          }
+          pos = end + 2;
+          continue;
+        }
+      }
+      break;
+    }
+
+    return true;
+  };
+
+  const readIdent = (): string | undefined => {
+    const start = pos;
+    if (pos >= len) {
+      return undefined;
+    }
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII JS identifier fast subset
+    const first = content.charCodeAt(pos);
+    if (!(((first | 32) - 97) >>> 0 < 26 || first === 95 || first === 36)) {
+      return undefined;
+    }
+    pos += 1;
+    while (pos < len) {
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII JS identifier fast subset
+      const c = content.charCodeAt(pos);
+      if (!(((c | 32) - 97) >>> 0 < 26 || (c - 48) >>> 0 < 10 || c === 95 || c === 36)) {
+        break;
+      }
+      pos += 1;
+    }
+
+    return content.slice(start, pos);
+  };
+
+  const readString = (): string | undefined => {
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII quote delimiters `"` and `'`
+    const quote = content.charCodeAt(pos);
+    if (quote !== 34 && quote !== 39) {
+      return undefined;
+    }
+    pos += 1;
+    let result = "";
+    let chunkStart = pos;
+    while (pos < len) {
+      // oxlint-disable-next-line unicorn/prefer-code-point -- scanning string for quote, escape, or newline
+      const c = content.charCodeAt(pos);
+      if (c === quote) {
+        if (pos > chunkStart) {
+          result += content.slice(chunkStart, pos);
+        }
+        pos += 1;
+
+        return result;
+      }
+      if (c === 10 || c === 13) {
+        return undefined;
+      }
+      if (c === 92) {
+        if (pos > chunkStart) {
+          result += content.slice(chunkStart, pos);
+        }
+        pos += 1;
+        if (pos >= len) {
+          return undefined;
+        }
+        // oxlint-disable-next-line unicorn/prefer-code-point -- standard JSON/JS escape character
+        const esc = content.charCodeAt(pos);
+        pos += 1;
+        if (esc === 34) {
+          result += '"';
+        } else if (esc === 39) {
+          result += "'";
+        } else if (esc === 92) {
+          result += "\\";
+        } else if (esc === 110) {
+          result += "\n";
+        } else if (esc === 114) {
+          result += "\r";
+        } else if (esc === 116) {
+          result += "\t";
+        } else if (esc === 98) {
+          result += "\b";
+        } else if (esc === 102) {
+          result += "\f";
+        } else if (esc === 117 && pos + 4 <= len) {
+          const hex = content.slice(pos, pos + 4);
+          if (!/^[0-9a-fA-F]{4}$/u.test(hex)) {
+            return undefined;
+          }
+          result += String.fromCodePoint(Number.parseInt(hex, 16));
+          pos += 4;
+        } else {
+          return undefined;
+        }
+        chunkStart = pos;
+        continue;
+      }
+      pos += 1;
+    }
+
+    return undefined;
+  };
+
+  const readNumber = (): number | undefined => {
+    const start = pos;
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `-`
+    if (pos < len && content.charCodeAt(pos) === 45) {
+      pos += 1;
+    }
+    const intStart = pos;
+    while (pos < len) {
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII digit
+      const c = content.charCodeAt(pos);
+      if ((c - 48) >>> 0 >= 10) {
+        break;
+      }
+      pos += 1;
+    }
+    if (pos === intStart) {
+      return undefined;
+    }
+    // Reject leading-zero octal-like literals (`01`, `-01`) so Node's strict-mode error runs.
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `0`
+    if (pos - intStart > 1 && content.charCodeAt(intStart) === 48) {
+      return undefined;
+    }
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `.`
+    if (pos < len && content.charCodeAt(pos) === 46) {
+      pos += 1;
+      const fracStart = pos;
+      while (pos < len) {
+        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII digit
+        const c = content.charCodeAt(pos);
+        if ((c - 48) >>> 0 >= 10) {
+          break;
+        }
+        pos += 1;
+      }
+      if (pos === fracStart) {
+        return undefined;
+      }
+    }
+    if (pos < len) {
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII exponent or suffix check
+      const c = content.charCodeAt(pos);
+      if (c === 101 || c === 69) {
+        pos += 1;
+        if (pos < len) {
+          // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `+` / `-`
+          const sign = content.charCodeAt(pos);
+          if (sign === 43 || sign === 45) {
+            pos += 1;
+          }
+        }
+        const expStart = pos;
+        while (pos < len) {
+          // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII digit
+          const d = content.charCodeAt(pos);
+          if ((d - 48) >>> 0 >= 10) {
+            break;
+          }
+          pos += 1;
+        }
+        if (pos === expStart) {
+          return undefined;
+        }
+      }
+    }
+    // Bail on bigint suffix `n`, hex `0x`, numeric separators `_`, or trailing identifier chars.
+    if (pos < len) {
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII boundary check
+      const next = content.charCodeAt(pos);
+      if (((next | 32) - 97) >>> 0 < 26 || next === 95 || next === 36 || next === 46) {
+        return undefined;
+      }
+    }
+
+    const num = Number(content.slice(start, pos));
+    if (!Number.isFinite(num)) {
+      return undefined;
+    }
+
+    // JSON.stringify turns `-0` into `0`, matching PRINT_FORMATS.
+    return Object.is(num, -0) ? 0 : num;
+  };
+
+  const readValue = (depth: number): { readonly ok: true; readonly value: StaticJsonValue } | undefined => {
+    if (depth > 32 || !skipTrivia() || pos >= len) {
+      return undefined;
+    }
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII JSON literal leading char
+    const c = content.charCodeAt(pos);
+    if (c === 123) {
+      const obj = readObject(depth + 1);
+
+      return obj === undefined ? undefined : { ok: true, value: obj };
+    }
+    if (c === 91) {
+      pos += 1;
+      const arr: Array<StaticJsonValue> = [];
+      for (;;) {
+        if (!skipTrivia() || pos >= len) {
+          return undefined;
+        }
+        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `]`
+        if (content.charCodeAt(pos) === 93) {
+          pos += 1;
+
+          return { ok: true, value: arr };
+        }
+        const item = readValue(depth + 1);
+        if (item === undefined || !skipTrivia() || pos >= len) {
+          return undefined;
+        }
+        arr.push(item.value);
+        // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `,` or `]`
+        const sep = content.charCodeAt(pos);
+        if (sep === 44) {
+          pos += 1;
+        } else if (sep === 93) {
+          pos += 1;
+
+          return { ok: true, value: arr };
+        } else {
+          return undefined;
+        }
+      }
+    }
+    if (c === 34 || c === 39) {
+      const str = readString();
+
+      return str === undefined ? undefined : { ok: true, value: str };
+    }
+    if (c === 45 || (c - 48) >>> 0 < 10) {
+      const num = readNumber();
+
+      return num === undefined ? undefined : { ok: true, value: num };
+    }
+    const word = readIdent();
+    if (word === "true") {
+      return { ok: true, value: true };
+    }
+    if (word === "false") {
+      return { ok: true, value: false };
+    }
+    if (word === "null") {
+      return { ok: true, value: null };
+    }
+
+    return undefined;
+  };
+
+  const readObject = (depth: number): StaticJsonObject | undefined => {
+    // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `{`
+    if (pos >= len || content.charCodeAt(pos) !== 123) {
+      return undefined;
+    }
+    pos += 1;
+    const obj: StaticJsonObject = {};
+    for (;;) {
+      if (!skipTrivia() || pos >= len) {
+        return undefined;
+      }
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `}`
+      if (content.charCodeAt(pos) === 125) {
+        pos += 1;
+
+        return obj;
+      }
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII quote check for property key
+      const c = content.charCodeAt(pos);
+      let key: string | undefined;
+      if (c === 34 || c === 39) {
+        key = readString();
+      } else {
+        key = readIdent();
+      }
+      if (key === undefined || key === "__proto__" || !skipTrivia() || pos >= len) {
+        return undefined;
+      }
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `:`
+      if (content.charCodeAt(pos) !== 58) {
+        return undefined;
+      }
+      pos += 1;
+      const val = readValue(depth + 1);
+      if (val === undefined || !skipTrivia() || pos >= len) {
+        return undefined;
+      }
+      obj[key] = val.value;
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `,` or `}`
+      const sep = content.charCodeAt(pos);
+      if (sep === 44) {
+        pos += 1;
+      } else if (sep === 125) {
+        pos += 1;
+
+        return obj;
+      } else {
+        return undefined;
+      }
+    }
+  };
+
+  // Skip leading `import type ... from "...";` declarations when TypeScript syntax is permitted.
+  for (;;) {
+    if (!skipTrivia()) {
+      return undefined;
+    }
+    const save = pos;
+    const kw = readIdent();
+    if (allowTs && kw === "import") {
+      if (!skipTrivia() || readIdent() !== "type") {
+        return undefined;
+      }
+      // Accept `import type { ... } from "...";` or `import type Ident from "...";`.
+      if (!skipTrivia() || pos >= len) {
+        return undefined;
+      }
+      // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `{`
+      if (content.charCodeAt(pos) === 123) {
+        const close = content.indexOf("}", pos + 1);
+        if (close === -1) {
+          return undefined;
+        }
+        pos = close + 1;
+      } else if (readIdent() === undefined) {
+        return undefined;
+      }
+      if (!skipTrivia() || readIdent() !== "from" || !skipTrivia() || readString() === undefined) {
+        return undefined;
+      }
+      if (!skipTrivia()) {
+        return undefined;
+      }
+      // oxlint-disable-next-line unicorn/prefer-code-point -- optional ASCII `;`
+      if (pos < len && content.charCodeAt(pos) === 59) {
+        pos += 1;
+      }
+      continue;
+    }
+
+    pos = save;
+    break;
+  }
+
+  if (
+    readIdent() !== "export" ||
+    !skipTrivia() ||
+    readIdent() !== "const" ||
+    !skipTrivia() ||
+    readIdent() !== "formats" ||
+    !skipTrivia()
+  ) {
+    return undefined;
+  }
+
+  // Optional `: Formats` type annotation in TypeScript modules.
+  // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `:`
+  if (allowTs && pos < len && content.charCodeAt(pos) === 58) {
+    pos += 1;
+    if (!skipTrivia() || readIdent() === undefined || !skipTrivia()) {
+      return undefined;
+    }
+  }
+
+  // oxlint-disable-next-line unicorn/prefer-code-point -- ASCII `=`
+  if (pos >= len || content.charCodeAt(pos) !== 61) {
+    return undefined;
+  }
+  pos += 1;
+  if (!skipTrivia()) {
+    return undefined;
+  }
+
+  const exported = readObject(0);
+  if (exported === undefined || !skipTrivia()) {
+    return undefined;
+  }
+
+  // Optional trailing `as const` or `satisfies Formats` in TypeScript modules.
+  if (allowTs && pos < len) {
+    const save = pos;
+    const modifier = readIdent();
+    if (modifier === "as") {
+      if (!skipTrivia() || readIdent() !== "const" || !skipTrivia()) {
+        return undefined;
+      }
+    } else if (modifier === "satisfies") {
+      if (!skipTrivia() || readIdent() === undefined || !skipTrivia()) {
+        return undefined;
+      }
+    } else {
+      pos = save;
+    }
+  }
+
+  // oxlint-disable-next-line unicorn/prefer-code-point -- optional ASCII `;`
+  if (pos < len && content.charCodeAt(pos) === 59) {
+    pos += 1;
+  }
+
+  if (!skipTrivia() || pos !== len) {
+    return undefined;
+  }
+
+  return exported;
+}
+
+function tryStaticFormats(path: string, content: string): Evaluated | undefined {
+  const allowTs = path.endsWith(".ts") || path.endsWith(".mts");
+  if (!allowTs && !path.endsWith(".mjs")) {
+    return undefined;
+  }
+
+  const exported = tryParseStaticFormats(content, allowTs);
+  if (exported === undefined) {
+    return undefined;
+  }
+
+  // Match `COMPARE_ON_LOAD`: confirm the file on disk still holds the exact text read before trusting the parse.
+  let onDisk: string;
+  try {
+    onDisk = readFileSync(path, "utf8");
+  } catch {
+    return { _tag: "FormatsChanged", diagnostic: undefined };
+  }
+
+  if (onDisk !== content) {
+    return { _tag: "FormatsChanged", diagnostic: undefined };
+  }
+
+  return { _tag: "Evaluated", exported, nonJson: undefined };
+}
+
 /*
  * Evaluate a formats module's text in a fresh Node, with `spawnSync`, for the loaders and `ProjectFormats` alike. A fresh Node
  * because Node's module cache, which require and import share, never evicts an ES module, so an in-process load would
@@ -309,6 +789,11 @@ function readContent(
  * caller read it, and gives what evaluating that text gave, or `FormatsChanged` when Node loaded other bytes.
  */
 function evaluateModule(path: string, content: string): Evaluated {
+  const staticResult = tryStaticFormats(path, content);
+  if (staticResult !== undefined) {
+    return staticResult;
+  }
+
   const child = spawnSync(
     process.execPath,
     [

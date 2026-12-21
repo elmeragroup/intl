@@ -60,6 +60,65 @@ export function createStyleTable(): StyleTable {
   };
 }
 
+type JsonInspectable =
+  | IrEntry
+  | IrNumberStyle
+  | IrDateTimeStyle
+  | IrBranchMap
+  | number
+  | boolean
+  | null
+  | undefined;
+
+/**
+ * Whether a freshly constructed IR or style value is mathematically guaranteed to round-trip through
+ * `JSON.parse(JSON.stringify(value))` with `isDeepStrictEqual` equality: well-formed strings, finite non-`-0` numbers,
+ * booleans, `null`, dense arrays of them, and plain `Object.prototype` objects of them without `"__proto__"`. Any
+ * other value returns `false` so the caller runs the actual `jsonRoundTrip` + `isDeepStrictEqual` check.
+ *
+ * @param value - The value to check.
+ * @returns `true` when JSON serialization preserves `value` identically.
+ */
+function isJsonExact(value: JsonInspectable): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IR and style values are unions of primitives, arrays and option objects
+  if (typeof value === "string") {
+    return value.isWellFormed();
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IR and style values are unions of primitives, arrays and option objects
+  if (typeof value === "number") {
+    return Number.isFinite(value) && !Object.is(value, -0);
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IR and style values are unions of primitives, arrays and option objects
+  if (typeof value === "boolean" || value === null) {
+    return true;
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IR and style values are unions of primitives, arrays and option objects
+  if (typeof value !== "object") {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      // SAFETY: elements of `IrExpr` / `IrPart` arrays are `JsonInspectable`.
+      if (!(i in value) || !isJsonExact(value[i] as JsonInspectable)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) {
+    return false;
+  }
+  for (const [key, inner] of Object.entries(value)) {
+    // SAFETY: own values of `IrBranchMap`, `IrNumberOptions` and `IrDateTimeStyle` are `JsonInspectable`.
+    if (key === "__proto__" || !key.isWellFormed() || !isJsonExact(inner as JsonInspectable)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 /**
  * Ship a value through JSON as the compiled catalog does on the wire: drops `undefined` fields and turns `-0` into `0`.
  *
@@ -82,12 +141,17 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
   // Every candidate is checked before the lookup, not only a pool's first: a style JSON changes (a `-0` scale) shares
   // its JSON key with the one it becomes, so checking on insertion alone would pass or fail it by catalog order. The
   // check is one style's round-trip, never the pool's. A failed style stays out of the pools; its entry is dropped.
-  const shipped = jsonRoundTrip(style);
+  let shipped: T;
+  if (isJsonExact(style)) {
+    shipped = style;
+  } else {
+    shipped = jsonRoundTrip(style);
 
-  if (!isDeepStrictEqual(shipped, style)) {
-    table.codecFailures += 1;
+    if (!isDeepStrictEqual(shipped, style)) {
+      table.codecFailures += 1;
 
-    return -1;
+      return -1;
+    }
   }
 
   const key = styleKey(style);
@@ -245,9 +309,18 @@ export function compileEntry(
 ): IrEntry | undefined {
   const failuresBefore = table.codecFailures;
   const ir = compileNodes(elements, table);
+
+  if (table.codecFailures !== failuresBefore) {
+    return undefined;
+  }
+
+  if (isJsonExact(ir)) {
+    return ir;
+  }
+
   const shipped = jsonRoundTrip(ir);
 
-  return table.codecFailures === failuresBefore && isDeepStrictEqual(shipped, ir) ? shipped : undefined;
+  return isDeepStrictEqual(shipped, ir) ? shipped : undefined;
 }
 
 /**

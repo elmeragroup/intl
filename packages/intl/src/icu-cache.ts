@@ -99,9 +99,12 @@ const MAX_CATALOG_BINDINGS = 16;
 const MAX_INTL_FORMATS = 256;
 const SMALL_NUM_LIMIT = 1000;
 const NUM_MEMO_LIMIT = 256;
+const DATE_MEMO_LIMIT = 256;
 const SMALL_PLURAL_LIMIT = 100;
 const PLURAL_MEMO_LIMIT = 256;
 const MAX_LOOKUP_ENTRIES = 16_384;
+// ECMA-262 TimeClip range: exact integer epoch milliseconds Intl.DateTimeFormat accepts without throwing RangeError.
+const MAX_TIME_MS = 8_640_000_000_000_000;
 
 /**
  * Insert `key`, first dropping the oldest eighth of the map (at least one entry) when it is full and `key` is new;
@@ -133,6 +136,165 @@ export function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: numb
 const resolvedByKey = new Map<string, ResolvedFormats>();
 let nextFormatsId = 1;
 
+type StyleSnapshot = {
+  readonly ref: Readonly<Record<string, OptionValue>>;
+  readonly keys: ReadonlyArray<string>;
+  readonly vals: ReadonlyArray<OptionValue>;
+};
+
+type KindSnapshot = {
+  readonly ref: Readonly<Record<string, Readonly<Record<string, OptionValue>>>> | undefined;
+  readonly names: ReadonlyArray<string>;
+  readonly styles: ReadonlyArray<StyleSnapshot>;
+};
+
+type FastFormatsSnapshot = {
+  readonly frozen: boolean;
+  readonly dt: KindSnapshot;
+  readonly num: KindSnapshot;
+  readonly list: KindSnapshot;
+  readonly resolved: ResolvedFormats;
+};
+
+const resolvedByRef = new WeakMap<Formats, FastFormatsSnapshot>();
+
+type InspectableFormatObject =
+  | Formats
+  | Readonly<Record<string, Readonly<IntlOptions>>>
+  | Readonly<IntlOptions>;
+
+function isDataProperty(target: InspectableFormatObject, key: string): boolean {
+  const desc = Object.getOwnPropertyDescriptor(target, key);
+
+  return desc !== undefined && desc.get === undefined && desc.set === undefined;
+}
+
+function buildKindSnapshot(
+  kindObj: Readonly<Record<string, Readonly<IntlOptions>>> | undefined,
+  styles: ReadonlyArray<readonly [string, OwnOptions]>
+): { readonly snap: KindSnapshot; readonly frozen: boolean } | undefined {
+  if (kindObj === undefined) {
+    return { snap: { ref: undefined, names: [], styles: [] }, frozen: true };
+  }
+
+  let frozen = Object.isFrozen(kindObj);
+  const names: Array<string> = [];
+  const styleSnaps: Array<StyleSnapshot> = [];
+
+  for (let i = 0; i < styles.length; i += 1) {
+    const pair = styles[i];
+
+    if (pair === undefined) {
+      continue;
+    }
+
+    const [name, opts] = pair;
+
+    if (!isDataProperty(kindObj, name)) {
+      return undefined;
+    }
+
+    const styleObj = kindObj[name];
+
+    if (styleObj === undefined) {
+      return undefined;
+    }
+
+    if (frozen && !Object.isFrozen(styleObj)) {
+      frozen = false;
+    }
+
+    const keys: Array<string> = [];
+    const vals: Array<OptionValue> = [];
+
+    for (let j = 0; j < opts.length; j += 1) {
+      const entry = opts[j];
+
+      if (entry === undefined) {
+        continue;
+      }
+
+      if (!isDataProperty(styleObj, entry[0])) {
+        return undefined;
+      }
+
+      keys.push(entry[0]);
+      vals.push(entry[1]);
+    }
+
+    names.push(name);
+    styleSnaps.push({ ref: styleObj, keys, vals });
+  }
+
+  return {
+    snap: {
+      ref: kindObj,
+      names,
+      styles: styleSnaps,
+    },
+    frozen,
+  };
+}
+
+function matchesKindSnapshot(
+  kindObj: Readonly<Record<string, Readonly<IntlOptions>>> | undefined,
+  snap: KindSnapshot
+): boolean {
+  if (kindObj !== snap.ref) {
+    return false;
+  }
+
+  if (kindObj === undefined) {
+    return true;
+  }
+
+  const { names, styles } = snap;
+
+  if (Object.keys(kindObj).length !== names.length) {
+    return false;
+  }
+
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
+    const styleSnap = styles[i];
+
+    if (name === undefined || styleSnap === undefined) {
+      return false;
+    }
+
+    const styleObj = kindObj[name];
+
+    if (styleObj !== styleSnap.ref) {
+      return false;
+    }
+
+    const { keys, vals } = styleSnap;
+
+    if (Object.keys(styleObj).length !== keys.length) {
+      return false;
+    }
+
+    for (let j = 0; j < keys.length; j += 1) {
+      const optKey = keys[j];
+
+      if (optKey === undefined || !Object.is(styleSnap.ref[optKey], vals[j])) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function matchesFormatsSnapshot(formats: Formats, snap: FastFormatsSnapshot): boolean {
+  return (
+    snap.frozen ||
+    (matchesKindSnapshot(formats.dateTime, snap.dt) &&
+      matchesKindSnapshot(formats.number, snap.num) &&
+      matchesKindSnapshot(formats.list, snap.list))
+  );
+}
+
 /**
  * Prepare formats for evaluation and formatting: next-intl's `dateTime` merges over built-in `date` and `time` styles
  * key by key, and `number` over built-in `number` styles. Keyed structurally from the styles' own option values as
@@ -146,6 +308,12 @@ let nextFormatsId = 1;
 export function resolveFormats(formats: Formats | null | undefined): ResolvedFormats {
   if (formats === undefined || formats === null) {
     return EMPTY_FORMATS;
+  }
+
+  const fast = resolvedByRef.get(formats);
+
+  if (fast !== undefined && matchesFormatsSnapshot(formats, fast)) {
+    return fast.resolved;
   }
 
   const { dateTime: dateTimeIn, number: numberIn, list: listIn } = formats;
@@ -169,27 +337,46 @@ export function resolveFormats(formats: Formats | null | undefined): ResolvedFor
     unkeyed === undefined
       ? JSON.stringify([dateTimeKeys.entries, numberKeys.entries, listKeys.entries])
       : undefined;
-  const byKey = key === undefined ? undefined : resolvedByKey.get(key);
+  let resolved = key === undefined ? undefined : resolvedByKey.get(key);
 
-  if (byKey !== undefined) {
-    return byKey;
+  if (resolved === undefined) {
+    const dateTime = frozenCopies<Intl.DateTimeFormatOptions>(dateTimeStyles);
+    const number = frozenCopies<NumberStyle>(numberStyles);
+    const list = frozenCopies<Intl.ListFormatOptions>(listStyles);
+    const id = nextFormatsId;
+    nextFormatsId += 1;
+    resolved = {
+      id,
+      messageDate: mergeBuiltins(BUILTIN_DATE, dateTime),
+      messageTime: mergeBuiltins(BUILTIN_TIME, dateTime),
+      messageNumber: mergeBuiltins(BUILTIN_NUMBER, number),
+      named: { dateTime, number, list },
+      unkeyed,
+    };
+    if (key !== undefined) {
+      setBounded(resolvedByKey, key, resolved, MAX_RESOLVED_FORMATS);
+    }
   }
 
-  const dateTime = frozenCopies<Intl.DateTimeFormatOptions>(dateTimeStyles);
-  const number = frozenCopies<NumberStyle>(numberStyles);
-  const list = frozenCopies<Intl.ListFormatOptions>(listStyles);
-  const id = nextFormatsId;
-  nextFormatsId += 1;
-  const resolved: ResolvedFormats = {
-    id,
-    messageDate: mergeBuiltins(BUILTIN_DATE, dateTime),
-    messageTime: mergeBuiltins(BUILTIN_TIME, dateTime),
-    messageNumber: mergeBuiltins(BUILTIN_NUMBER, number),
-    named: { dateTime, number, list },
-    unkeyed,
-  };
-  if (key !== undefined) {
-    setBounded(resolvedByKey, key, resolved, MAX_RESOLVED_FORMATS);
+  if (
+    unkeyed === undefined &&
+    (dateTimeIn === undefined || isDataProperty(formats, "dateTime")) &&
+    (numberIn === undefined || isDataProperty(formats, "number")) &&
+    (listIn === undefined || isDataProperty(formats, "list"))
+  ) {
+    const dtSnap = buildKindSnapshot(dateTimeIn, dateTimeStyles);
+    const numSnap = dtSnap === undefined ? undefined : buildKindSnapshot(numberIn, numberStyles);
+    const listSnap = numSnap === undefined ? undefined : buildKindSnapshot(listIn, listStyles);
+
+    if (dtSnap !== undefined && numSnap !== undefined && listSnap !== undefined) {
+      resolvedByRef.set(formats, {
+        frozen: Object.isFrozen(formats) && dtSnap.frozen && numSnap.frozen && listSnap.frozen,
+        dt: dtSnap.snap,
+        num: numSnap.snap,
+        list: listSnap.snap,
+        resolved,
+      });
+    }
   }
 
   return resolved;
@@ -384,6 +571,9 @@ export type LocaleCache = {
   numDef?: Intl.NumberFormat;
   /** Lazy memo table of `numDef.format(n)` for integers `0..1000` (excluding `-0`). */
   numSmall?: Array<string | undefined>;
+  /** 1-slot inline cache for the most recent integer outside `0..1000`. */
+  lastNumKey?: number;
+  lastNumVal?: string;
   /** Bounded memo map of `numDef.format(n)` for other finite integers (excluding `-0`). */
   numMemo?: Map<number, string>;
   /** Lazily constructed cardinal (`plural`) rules and memos. */
@@ -443,6 +633,10 @@ export function formatDefaultNumber(loc: LocaleCache, value: string | number | b
       return (small[value] ??= defaultNumberFormat(loc).format(value));
     }
 
+    if (loc.lastNumKey === value && loc.lastNumVal !== undefined) {
+      return loc.lastNumVal;
+    }
+
     const memo = (loc.numMemo ??= new Map<number, string>());
     let formatted = memo.get(value);
 
@@ -450,6 +644,9 @@ export function formatDefaultNumber(loc: LocaleCache, value: string | number | b
       formatted = defaultNumberFormat(loc).format(value);
       setBounded(memo, value, formatted, NUM_MEMO_LIMIT);
     }
+
+    loc.lastNumKey = value;
+    loc.lastNumVal = formatted;
 
     return formatted;
   }
@@ -604,11 +801,25 @@ function newListFormat(
   return new Intl.ListFormat(locales, options);
 }
 
-/** Resolved `OP_NUM` slot: its `Intl.NumberFormat` plus optional `::scale/N` multiplier. */
+/** Resolved `OP_NUM` slot: its `Intl.NumberFormat`, optional `::scale/N` multiplier, and bounded output memo. */
 export type CachedNumberFormat = {
   readonly nf: Intl.NumberFormat;
   readonly scale: number | undefined;
+  lastKey?: number;
+  lastVal?: string;
+  memo?: Map<number, string>;
 };
+
+/** Resolved `OP_DATE`/`OP_TIME` slot: its `Intl.DateTimeFormat` and bounded timestamp output memo. */
+export type CachedDateTimeFormat = {
+  readonly dtf: Intl.DateTimeFormat;
+  lastKey?: number;
+  lastVal?: string;
+  memo?: Map<number, string>;
+};
+
+/** Pre-compiled plain-text evaluator closure for a structured catalog entry. */
+export type TextEvaluator = (values: Readonly<Record<string, string | number | bigint | Date>>) => string;
 
 /** Lightweight formatting context for IR evaluation and `format.*`, independent of catalog lookup. */
 export type EvalContext = {
@@ -623,13 +834,13 @@ export type EvalContext = {
   /** O(1) cache of `OP_NUM` formatters and optional scales, indexed by `ns`. */
   numFmt?: Array<CachedNumberFormat | undefined>;
   /** O(1) cache of `OP_DATE` formatters, indexed by `ds`. */
-  dateFmt?: Array<Intl.DateTimeFormat | undefined>;
+  dateFmt?: Array<CachedDateTimeFormat | undefined>;
   /** O(1) cache of `OP_TIME` formatters, indexed by `ts`. */
-  timeFmt?: Array<Intl.DateTimeFormat | undefined>;
+  timeFmt?: Array<CachedDateTimeFormat | undefined>;
   /** Cached default `{d, date}` formatter in `locale` + `timeZone`. */
-  dateDef?: Intl.DateTimeFormat;
+  dateDef?: CachedDateTimeFormat;
   /** Cached default `{d, time}` formatter (`time.medium`) in `locale` + `timeZone`. */
-  timeDef?: Intl.DateTimeFormat;
+  timeDef?: CachedDateTimeFormat;
   /** Cached named formatters for `format.number/dateTime/list` with no overrides. */
   namedNum?: Map<string, Intl.NumberFormat>;
   namedDate?: Map<string, Intl.DateTimeFormat>;
@@ -667,6 +878,8 @@ export type LocaleBound = EvalContext & {
   readonly catalog: Catalog;
   /** Key -> catalog entry, or `LITERAL_SOURCE` for a remembered plain-text miss; bounded by `MAX_LOOKUP_ENTRIES`. */
   readonly table: Map<string, ResolvedEntry | typeof LITERAL_SOURCE>;
+  /** Key -> plain string, compiled `TextEvaluator`, or `LITERAL_SOURCE` for `t`/`t.from` fast path; bounded by `MAX_LOOKUP_ENTRIES`. */
+  readonly fast: Map<string, string | TextEvaluator | typeof LITERAL_SOURCE>;
   /** Lazily allocated set of English-fallback wire keys (only when `catalog.e` is present). */
   english?: ReadonlySet<string>;
   /** Set once the locale passed intl-messageformat's locale check (`assertBoundLocale`). */
@@ -677,6 +890,7 @@ export type LocaleBound = EvalContext & {
 
 type CatalogSlot = {
   readonly first: LocaleBound;
+  last: LocaleBound;
   more?: Map<string, LocaleBound>;
 };
 
@@ -732,6 +946,7 @@ function makeBound(
     ds: catalog.ds,
     ts: catalog.ts,
     table: new Map<string, ResolvedEntry | typeof LITERAL_SOURCE>(),
+    fast: new Map<string, string | TextEvaluator | typeof LITERAL_SOURCE>(),
   };
 }
 
@@ -763,15 +978,19 @@ export function bindCatalog(
 
   if (slot === undefined) {
     const first = makeBound(catalog, locale, timeZone, resolved);
-    boundByCatalog.set(catalog, { first });
+    boundByCatalog.set(catalog, { first, last: first });
 
     return first;
   }
 
-  const { first } = slot;
+  const { first, last } = slot;
 
   if (first.locale === locale && first.timeZone === timeZone && first.formats === resolved) {
     return first;
+  }
+
+  if (last.locale === locale && last.timeZone === timeZone && last.formats === resolved) {
+    return last;
   }
 
   const key = JSON.stringify([locale, timeZone, resolved.id]);
@@ -782,6 +1001,8 @@ export function bindCatalog(
     bound = makeBound(catalog, locale, timeZone, resolved);
     setBounded(more, key, bound, MAX_CATALOG_BINDINGS - 1);
   }
+
+  slot.last = bound;
 
   return bound;
 }
@@ -831,6 +1052,22 @@ export function rememberEntry(
   entry: ResolvedEntry | typeof LITERAL_SOURCE
 ): void {
   setBounded(bound.table, key, entry, MAX_LOOKUP_ENTRIES);
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- entry is a plain string, `LITERAL_SOURCE` symbol, or structured IR tuple
+  if (typeof entry === "string" || entry === LITERAL_SOURCE) {
+    setBounded(bound.fast, key, entry, MAX_LOOKUP_ENTRIES);
+  }
+}
+
+/**
+ * Remember a compiled plain-text evaluator for `key` in `bound.fast`, bounded by `MAX_LOOKUP_ENTRIES`.
+ *
+ * @param bound - The binding.
+ * @param key - The lookup key.
+ * @param evaluator - The compiled text evaluator.
+ */
+export function rememberFast(bound: LocaleBound, key: string, evaluator: TextEvaluator): void {
+  setBounded(bound.fast, key, evaluator, MAX_LOOKUP_ENTRIES);
 }
 
 /**
@@ -874,8 +1111,15 @@ export function resolveBoundNumber(ctx: EvalContext, styleIdx: number): CachedNu
   return entry;
 }
 
-// Whether a slot's formatter may be remembered: an inline style always, a named one when it has a key.
-function isSlotKeyed(
+/**
+ * Whether a style slot's formatter may be cached once per bound context (inline styles and keyed named styles).
+ *
+ * @param ctx - The formatting context.
+ * @param kind - The style kind (`number` or `dateTime`).
+ * @param style - The style entry from `ctx.ns`, `ctx.ds`, or `ctx.ts`.
+ * @returns `true` when the resolved formatter slot is stable across calls.
+ */
+export function isSlotKeyed(
   ctx: EvalContext,
   kind: StyleKind,
   style: IrNumberStyle | IrDateTimeStyle | undefined
@@ -902,6 +1146,153 @@ function withIcuTimeZone(
   return opts === undefined ? { timeZone } : { ...opts, timeZone: opts.timeZone ?? timeZone };
 }
 
+function formatMemoizedNumber(entry: CachedNumberFormat, num: number): string {
+  if (!Number.isFinite(num) || (num === 0 && 1 / num < 0)) {
+    return entry.nf.format(num);
+  }
+
+  if (entry.lastKey === num && entry.lastVal !== undefined) {
+    return entry.lastVal;
+  }
+
+  const memo = (entry.memo ??= new Map<number, string>());
+  let formatted = memo.get(num);
+
+  if (formatted === undefined) {
+    formatted = entry.nf.format(num);
+    setBounded(memo, num, formatted, NUM_MEMO_LIMIT);
+  }
+
+  entry.lastKey = num;
+  entry.lastVal = formatted;
+
+  return formatted;
+}
+
+/**
+ * Format a numeric value through a resolved `CachedNumberFormat`, with a bounded per-slot memo for finite primitive
+ * numbers (excluding `-0`).
+ *
+ * @param entry - The resolved number formatter slot.
+ * @param raw - The numeric argument value.
+ * @returns The formatted string.
+ */
+export function formatCachedNumber(entry: CachedNumberFormat, raw: string | number | bigint): string {
+  const { nf, scale } = entry;
+
+  if (scale !== undefined) {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- raw is `string | number | bigint`, and bigint scales without float coercion
+    if (typeof raw === "bigint") {
+      if (!Number.isInteger(scale)) {
+        throw new TypeError(
+          `Cannot apply fractional scale ${scale} to bigint value. Scale must be an integer when formatting bigint.`
+        );
+      }
+
+      return nf.format(raw * BigInt(scale));
+    }
+
+    return formatMemoizedNumber(entry, Number(raw) * scale);
+  }
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only finite primitive numbers (excluding -0) take the memo
+  if (typeof raw === "number") {
+    return formatMemoizedNumber(entry, raw);
+  }
+
+  // SAFETY: ES2022 lib declares `Intl.NumberFormat.format(number | bigint)`, while ECMA-402 ToIntlMathematicalValue
+  // converts any value itself, a decimal string without float64 precision loss.
+  return nf.format(raw as number | bigint);
+}
+
+/**
+ * Resolve and cache the `CachedDateTimeFormat` slot for an optional `OP_DATE` or `OP_TIME` index.
+ *
+ * @param ctx - The formatting context.
+ * @param styleIdx - Optional index into `ctx.ds` or `ctx.ts`.
+ * @param isTime - `true` for `{x, time}`, `false` for `{x, date}`.
+ * @returns The cached formatter slot.
+ */
+export function resolveBoundDateTimeSlot(
+  ctx: EvalContext,
+  styleIdx: number | undefined,
+  isTime: boolean
+): CachedDateTimeFormat {
+  if (styleIdx === undefined) {
+    if (!isTime) {
+      return (ctx.dateDef ??= { dtf: cachedDateTimeFormat(ctx.locale, { timeZone: ctx.timeZone }) });
+    }
+
+    if (ctx.timeDef !== undefined) {
+      return ctx.timeDef;
+    }
+
+    // `{t, time}` is `time.medium`, which the app's own `medium` style may override.
+    const slot: CachedDateTimeFormat = {
+      dtf: cachedDateTimeFormat(ctx.locale, withIcuTimeZone(ctx.formats.messageTime.medium, ctx.timeZone)),
+    };
+
+    if (isStyleKeyed(ctx.formats, "dateTime", "medium")) {
+      ctx.timeDef = slot;
+    }
+
+    return slot;
+  }
+
+  const pool = isTime ? (ctx.timeFmt ??= []) : (ctx.dateFmt ??= []);
+  const cached = pool[styleIdx];
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const style = isTime ? ctx.ts?.[styleIdx] : ctx.ds?.[styleIdx];
+  const opts = styleOptions(isTime ? ctx.formats.messageTime : ctx.formats.messageDate, style);
+  const slot: CachedDateTimeFormat = {
+    dtf: cachedDateTimeFormat(ctx.locale, withIcuTimeZone(opts, ctx.timeZone)),
+  };
+
+  if (isSlotKeyed(ctx, "dateTime", style)) {
+    pool[styleIdx] = slot;
+  }
+
+  return slot;
+}
+
+/**
+ * Format an epoch millisecond timestamp through a `CachedDateTimeFormat`, with a bounded per-slot memo keyed by
+ * ECMA-262 `TimeClip` integer ms (out-of-range and `NaN` values go directly to `Intl.DateTimeFormat.format`).
+ *
+ * @param slot - The resolved formatter slot.
+ * @param timestamp - The timestamp in milliseconds.
+ * @returns The formatted date or time string.
+ */
+export function formatCachedDateTime(slot: CachedDateTimeFormat, timestamp: number): string {
+  if (timestamp >= -MAX_TIME_MS && timestamp <= MAX_TIME_MS) {
+    const clipped = Number.isInteger(timestamp) ? timestamp : Math.trunc(timestamp);
+    const key = clipped === 0 ? 0 : clipped;
+
+    if (slot.lastKey === key && slot.lastVal !== undefined) {
+      return slot.lastVal;
+    }
+
+    const memo = (slot.memo ??= new Map<number, string>());
+    let formatted = memo.get(key);
+
+    if (formatted === undefined) {
+      formatted = slot.dtf.format(key);
+      setBounded(memo, key, formatted, DATE_MEMO_LIMIT);
+    }
+
+    slot.lastKey = key;
+    slot.lastVal = formatted;
+
+    return formatted;
+  }
+
+  return slot.dtf.format(timestamp);
+}
+
 /**
  * Resolve and cache the `Intl.DateTimeFormat` for an optional `OP_DATE` (`ctx.ds`) or `OP_TIME` (`ctx.ts`) index.
  *
@@ -915,42 +1306,5 @@ export function resolveBoundDateTime(
   styleIdx: number | undefined,
   isTime: boolean
 ): Intl.DateTimeFormat {
-  if (styleIdx === undefined) {
-    if (!isTime) {
-      return (ctx.dateDef ??= cachedDateTimeFormat(ctx.locale, { timeZone: ctx.timeZone }));
-    }
-
-    if (ctx.timeDef !== undefined) {
-      return ctx.timeDef;
-    }
-
-    // `{t, time}` is `time.medium`, which the app's own `medium` style may override.
-    const dtf = cachedDateTimeFormat(
-      ctx.locale,
-      withIcuTimeZone(ctx.formats.messageTime.medium, ctx.timeZone)
-    );
-
-    if (isStyleKeyed(ctx.formats, "dateTime", "medium")) {
-      ctx.timeDef = dtf;
-    }
-
-    return dtf;
-  }
-
-  const pool = isTime ? (ctx.timeFmt ??= []) : (ctx.dateFmt ??= []);
-  const cached = pool[styleIdx];
-
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  const style = isTime ? ctx.ts?.[styleIdx] : ctx.ds?.[styleIdx];
-  const opts = styleOptions(isTime ? ctx.formats.messageTime : ctx.formats.messageDate, style);
-  const dtf = cachedDateTimeFormat(ctx.locale, withIcuTimeZone(opts, ctx.timeZone));
-
-  if (isSlotKeyed(ctx, "dateTime", style)) {
-    pool[styleIdx] = dtf;
-  }
-
-  return dtf;
+  return resolveBoundDateTimeSlot(ctx, styleIdx, isTime).dtf;
 }
