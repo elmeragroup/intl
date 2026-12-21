@@ -93,7 +93,8 @@ type DryFormat = {
 type Element = MessageFormatElement;
 type ArgKind = "text" | "number" | "date" | "select";
 type Value = string | number | bigint | Date | ((chunks: Array<string>) => string);
-type SampleRecord = Record<string, Value>;
+// Built by spread, computed key and `Object.fromEntries`, which make an argument named `__proto__` a property like any other.
+type SampleRecord = Readonly<Record<string, Value>>;
 
 // The zone does not change which options Intl accepts; a style's own timeZone is validated as written.
 const TIME_ZONE = "UTC";
@@ -123,11 +124,6 @@ const MARKER = "\u0001arm\u0001";
 const NO_MATCH = "\u0002no-match";
 // Shared tag renderer for dry-format: joins rendered chunks without allocating a closure per tag per message.
 const TAG_RENDERER = (chunks: Array<string>): string => chunks.join("");
-
-function emptyRecord(): SampleRecord {
-  // SAFETY: null-prototype dictionary prevents prototype-key collisions (such as `__proto__`) on argument names.
-  return Object.create(null) as SampleRecord;
-}
 
 type FormatNode = Extract<Element, { readonly type: 2 | 3 | 4 }>;
 type Step = { readonly select: Extract<Element, { type: 5 | 6 }>; readonly key: string };
@@ -251,20 +247,15 @@ function dryFormat(
       continue;
     }
 
-    const nodeValues = emptyRecord();
     for (const sample of element.type === 2 ? NUMBER_SAMPLES : [SAMPLE_DATE]) {
-      nodeValues[element.value] = sample;
-      runIr("node", probe.ir, probe.styles, nodeValues);
+      runIr("node", probe.ir, probe.styles, { [element.value]: sample });
     }
   }
 
-  const base = emptyRecord();
-  for (const [name, kind] of summary.kinds) {
-    base[name] = sampleOf(kind);
-  }
-  for (const tag of summary.tags) {
-    base[tag] = TAG_RENDERER;
-  }
+  const base = {
+    ...Object.fromEntries<Value>(Array.from(summary.kinds, ([name, kind]) => [name, sampleOf(kind)])),
+    ...Object.fromEntries<Value>(Array.from(summary.tags, (tag) => [tag, TAG_RENDERER])),
+  };
 
   runIr("branch", shippedIr, shippedStyles, base);
 
@@ -281,7 +272,7 @@ function dryFormat(
       continue;
     }
 
-    const values: SampleRecord = Object.assign(emptyRecord(), base, Object.fromEntries(reach.values));
+    const values = { ...base, ...Object.fromEntries<Value>(reach.values) };
 
     const markedProbe = compileProbe("probe", withMarker(ast, last.select, last.key));
 
@@ -309,8 +300,7 @@ function dryFormat(
     const count = reach.values.get(last.select.value);
 
     if (last.select.type === 6 && count !== undefined && Number.isInteger(count)) {
-      values[last.select.value] = BigInt(count);
-      runIr("branch", shippedIr, shippedStyles, values);
+      runIr("branch", shippedIr, shippedStyles, { ...values, [last.select.value]: BigInt(count) });
     }
   }
 

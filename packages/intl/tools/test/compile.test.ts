@@ -217,6 +217,20 @@ describe("dry-format", () => {
       createIntl({ locale: "en", catalog: shipped("en", entries), timeZone: "UTC" }).t(source, { n: 5 })
     ).toBe("five");
   });
+
+  // Unit under test: the dry run's samples, each kind of them keyed by an argument name. Oracle: ICU, where `__proto__` is
+  // a name like any other; a sample assigned to it would set an object's prototype and leave the argument missing.
+  it("samples an argument named __proto__", () => {
+    const source = "{__proto__, number} {__proto__, plural, =5 {five} other {many}}";
+    const entries = [{ source, translation: "" }];
+
+    expect(unreachable("en", entries)).toEqual([]);
+    expect(
+      createIntl({ locale: "en", catalog: shipped("en", entries), timeZone: "UTC" }).t(source, {
+        ["__proto__"]: 5,
+      })
+    ).toBe("5 five");
+  });
 });
 
 // Unit under test: the codec through compileCatalog and the runtime. Oracle: next-intl's rendering of offset plurals

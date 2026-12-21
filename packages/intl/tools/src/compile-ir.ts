@@ -1,12 +1,9 @@
 // AST-to-IR lowering and deduplicated typed style tables for `compileCatalog`.
-import { isDeepStrictEqual } from "node:util";
-
 import type {
   IrBranchMap,
   IrDateTimeStyle,
   IrEntry,
   IrExpr,
-  IrNumberOptions,
   IrNumberStyle,
   IrPart,
 } from "@elmeragroup/intl/internal/catalog";
@@ -60,20 +57,21 @@ export function createStyleTable(): StyleTable {
   };
 }
 
-type JsonInspectable =
-  | IrEntry
-  | IrNumberStyle
-  | IrDateTimeStyle
-  | IrBranchMap
+// What the IR and its styles are made of, before JSON has shipped it: an option may still be `undefined`.
+type Shippable =
+  | string
   | number
   | boolean
   | null
-  | undefined;
+  | undefined
+  | ReadonlyArray<Shippable>
+  | { readonly [key: string]: Shippable };
 
-// Whether JSON ships `value` as it is: strings (a lone surrogate included, which JSON escapes and parses back),
-// finite numbers other than `-0`, booleans, `null`, and dense arrays and plain objects of them with no `toJSON` or
-// `__proto__` key. A fresh IR or style value nearly always is, so only another takes the round-trip.
-function isJsonExact(value: JsonInspectable): boolean {
+// Whether JSON gives `value` back as it is, so the compiled catalog can carry it: strings (a lone surrogate included,
+// which JSON escapes and parses back), finite numbers other than `-0`, booleans, `null`, and dense arrays and plain
+// objects of them. JSON drops an `undefined` field and turns `-0` into `0`. Read, not round-tripped: it runs for every
+// entry and style of a catalog.
+function isJsonExact(value: Shippable): boolean {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IR and style values are unions of primitives, arrays and option objects
   switch (typeof value) {
     case "string":
@@ -88,50 +86,15 @@ function isJsonExact(value: JsonInspectable): boolean {
   }
 }
 
-function isJsonExactObject(value: Extract<JsonInspectable, object>): boolean {
-  if ("toJSON" in value) {
-    return false;
-  }
-
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      // SAFETY: elements of `IrExpr` / `IrPart` arrays are `JsonInspectable`.
-      if (!Object.hasOwn(value, i) || !isJsonExact(value[i] as JsonInspectable)) {
-        return false;
-      }
-    }
-
-    return true;
-  }
+function isJsonExactObject(value: Extract<Shippable, object>): boolean {
+  const entries = Object.entries<Shippable>(value);
 
   return (
-    Object.getPrototypeOf(value) === Object.prototype &&
-    Object.entries(value).every(
-      ([key, inner]) =>
-        // SAFETY: own values of `IrBranchMap`, `IrNumberOptions` and `IrDateTimeStyle` are `JsonInspectable`.
-        key !== "__proto__" && isJsonExact(inner as JsonInspectable)
-    )
+    // A list with a hole has fewer entries than its length.
+    (Array.isArray(value)
+      ? entries.length === value.length
+      : Object.getPrototypeOf(value) === Object.prototype) && entries.every(([, inner]) => isJsonExact(inner))
   );
-}
-
-/**
- * A value as the compiled catalog ships it on the wire, or `undefined` when JSON changes it (drops an `undefined`
- * field, turns `-0` into `0`, calls a `toJSON`).
- *
- * @template T - The value type.
- * @param value - The value to ship.
- * @returns `value` itself or its JSON copy, or `undefined`.
- */
-function shipJson<T extends JsonInspectable>(value: T): T | undefined {
-  if (isJsonExact(value)) {
-    return value;
-  }
-
-  // SAFETY: JSON.stringify of IR (strings, numbers, arrays and plain objects of them) parses back to the same type;
-  // any value JSON changes is exactly what the deep-equal check is there to catch.
-  const shipped = JSON.parse(JSON.stringify(value)) as T;
-
-  return isDeepStrictEqual(shipped, value) ? shipped : undefined;
 }
 
 function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
@@ -143,9 +106,7 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
   // Every candidate is checked before the lookup, not only a pool's first: a style JSON changes (a `-0` scale) shares
   // its JSON key with the one it becomes, so checking on insertion alone would pass or fail it by catalog order. The
   // check is one style's, never the pool's. A failed style stays out of the pools; its entry is dropped.
-  const shipped = shipJson(style);
-
-  if (shipped === undefined) {
+  if (!isJsonExact(style)) {
     table.codecFailures += 1;
 
     return -1;
@@ -159,7 +120,7 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
   }
 
   const index = pool.length;
-  pool.push(shipped);
+  pool.push(style);
   indices.set(key, index);
 
   return index;
@@ -190,10 +151,7 @@ export function numberStyle(
   style: NonNullable<Extract<MessageFormatElement, { type: 2 }>["style"]>
 ): IrNumberStyle {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- FormatJS represents a named style as string and a skeleton as an object
-  return typeof style === "string"
-    ? style
-    : // SAFETY: FormatJS NumberSkeleton.parsedOptions holds Intl.NumberFormatOptions plus optional `scale`.
-      cleanOptions(style.parsedOptions as IrNumberOptions);
+  return typeof style === "string" ? style : cleanOptions(style.parsedOptions);
 }
 
 /**
@@ -211,10 +169,15 @@ export function dateTimeStyle(
 }
 
 function cleanOptions<T extends object>(options: T): Readonly<T> {
-  // SAFETY: filtering out undefined keys preserves the options shape, so JSON ships the options unchanged.
-  return Object.fromEntries(
-    Object.entries(options).filter(([, value]) => value !== undefined)
-  ) as Readonly<T>;
+  const clean = { ...options };
+
+  for (const key in clean) {
+    if (clean[key] === undefined) {
+      delete clean[key];
+    }
+  }
+
+  return clean;
 }
 
 const POSITIONAL_TAG = /^x(?:0|[1-9]\d*)$/u;
@@ -307,7 +270,7 @@ export function compileEntry(
   const failuresBefore = table.codecFailures;
   const ir = compileNodes(elements, table);
 
-  return table.codecFailures === failuresBefore ? shipJson(ir) : undefined;
+  return table.codecFailures === failuresBefore && isJsonExact(ir) ? ir : undefined;
 }
 
 /**

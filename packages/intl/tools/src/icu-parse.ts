@@ -8,30 +8,6 @@ export type MessageFormatElement = ReturnType<IntlMessageFormat["getAst"]>[numbe
 /** A message that does not parse as ICU. */
 export type IcuSyntaxError = { readonly _tag: "IcuSyntaxError"; readonly reason: string };
 
-// FormatJS AST element type tags (numeric enum values from `@formatjs/icu-messageformat-parser`, which
-// `intl-messageformat` does not re-export directly).
-// SAFETY: numeric enum tag 0 matches FormatJS `TYPE.literal`.
-// oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- FormatJS TYPE enum numeric tag (0 = literal)
-const TYPE_LITERAL = 0 as Extract<MessageFormatElement, { readonly type: 0 }>["type"];
-// SAFETY: numeric enum tag 1 matches FormatJS `TYPE.argument`.
-// oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- FormatJS TYPE enum numeric tag (1 = argument)
-const TYPE_ARGUMENT = 1 as Extract<MessageFormatElement, { readonly type: 1 }>["type"];
-// SAFETY: numeric enum tag 2 matches FormatJS `TYPE.number`.
-// oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- FormatJS TYPE enum numeric tag (2 = number)
-const TYPE_NUMBER = 2 as Extract<MessageFormatElement, { readonly type: 2 }>["type"];
-// SAFETY: numeric enum tag 3 matches FormatJS `TYPE.date`.
-// oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- FormatJS TYPE enum numeric tag (3 = date)
-const TYPE_DATE = 3 as Extract<MessageFormatElement, { readonly type: 3 }>["type"];
-// SAFETY: numeric enum tag 4 matches FormatJS `TYPE.time`.
-// oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- FormatJS TYPE enum numeric tag (4 = time)
-const TYPE_TIME = 4 as Extract<MessageFormatElement, { readonly type: 4 }>["type"];
-// SAFETY: numeric enum tag 6 matches FormatJS `TYPE.plural`.
-// oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- FormatJS TYPE enum numeric tag (6 = plural)
-const TYPE_PLURAL = 6 as Extract<MessageFormatElement, { readonly type: 6 }>["type"];
-// SAFETY: numeric enum tag 7 matches FormatJS `TYPE.pound`.
-// oxlint-disable-next-line typescript/no-unsafe-enum-assignment -- FormatJS TYPE enum numeric tag (7 = pound)
-const TYPE_POUND = 7 as Extract<MessageFormatElement, { readonly type: 7 }>["type"];
-
 const VALID_LOCALES = /* @__PURE__ */ new Set<string>();
 const MAX_VALID_LOCALES = 256;
 
@@ -74,16 +50,18 @@ const PLURAL_ARM = /[\t\n\r ]*(zero|one|two|few|many|other|=(?:0|[1-9]\d*))[\t\n
 // Quoting and tags, which only the full parser reads.
 const FULL_GRAMMAR = /['<>]/u;
 
+// The elements below carry the parser's own tags: 0 literal, 1 argument, 2 number, 3 date, 4 time, 6 plural, 7 `#`.
+// TypeScript rejects a tag that is not the element's.
 function pluralArm(body: string): Array<MessageFormatElement> {
   const out: Array<MessageFormatElement> = [];
 
   for (const [index, text] of body.split("#").entries()) {
     if (index > 0) {
-      out.push({ type: TYPE_POUND });
+      out.push({ type: 7 });
     }
 
     if (text !== "") {
-      out.push({ type: TYPE_LITERAL, value: text });
+      out.push({ type: 0, value: text });
     }
   }
 
@@ -109,15 +87,15 @@ function argumentElement(match: RegExpExecArray): MessageFormatElement | undefin
     }
 
     return Object.hasOwn(options, "other")
-      ? { type: TYPE_PLURAL, value: name, options, offset: 0, pluralType: "cardinal" }
+      ? { type: 6, value: name, options, offset: 0, pluralType: "cardinal" }
       : undefined;
   }
 
   if (kind === undefined) {
-    return { type: TYPE_ARGUMENT, value: name };
+    return { type: 1, value: name };
   }
 
-  const type = kind === "number" ? TYPE_NUMBER : kind === "date" ? TYPE_DATE : TYPE_TIME;
+  const type = kind === "number" ? 2 : kind === "date" ? 3 : 4;
 
   return { type, value: name, style: style ?? null };
 }
@@ -140,7 +118,7 @@ function tryFastParseIcu(message: string): Array<MessageFormatElement> | undefin
     }
 
     if (literal !== "") {
-      out.push({ type: TYPE_LITERAL, value: literal });
+      out.push({ type: 0, value: literal });
     }
 
     if (open === -1) {
