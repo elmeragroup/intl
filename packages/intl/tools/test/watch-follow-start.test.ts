@@ -612,6 +612,37 @@ describe("a watch's end, the caller's scope closing before `done` is taken", () 
         }).toEqual({ start: expected.start, closed: expected.closed, done: expected.done, open: [] });
       }).pipe((test) => (yieldsEachOp ? claimSensitive(test) : test))
   );
+
+  // Unit under test: `handOff` (watch.ts) when two callers await `done` on a watch whose close fails. Oracle: the
+  // contract by hand ("The outcome has one recipient"): only the first `done` receives the failure, and the second
+  // completes cleanly.
+  it.effect("delivers a watch failure to at most one `done` caller", ({ project }) =>
+    Effect.gen(function* () {
+      const gate = yield* gates();
+      const sync = holding(() => gate.first);
+      const events = deliveredEvents({ closeFails: new Error("watcher close failed") });
+      const { stop, scope, watching } = yield* launchWatch(project, {
+        mode: NATIVE,
+        events: events.layer,
+        layer: sync.layer,
+      });
+      yield* gate.release;
+      yield* woken(Deferred.succeed(gate.first, undefined));
+      const { done } = yield* within(project, Fiber.join(watching), "the start");
+      yield* Deferred.succeed(stop, undefined);
+
+      const first = yield* within(project, ending(done), "first done");
+      const second = yield* within(project, ending(done), "second done");
+      const closed = yield* within(project, ending(Scope.close(scope, Exit.void)), "the close");
+
+      expect({ first, second, closed, open: events.open() }).toEqual({
+        first: "Error: watcher close failed",
+        second: "clean",
+        closed: "clean",
+        open: [],
+      });
+    })
+  );
 });
 
 // Unit under test: `watchCatalogs`, and `followConfig` on it, in a caller scope that closes before, or while, it

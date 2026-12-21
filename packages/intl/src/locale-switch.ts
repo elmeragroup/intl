@@ -84,6 +84,8 @@ export type SwitchQueue = {
   readonly isPending: () => boolean;
 };
 
+const noop = (): void => undefined;
+
 /**
  * Make a switch queue: the latest-switch-wins logic `createLocaleSwitcher` documents, with the in-flight state every
  * mount under one router reads.
@@ -95,9 +97,10 @@ export function createSwitchQueue(): SwitchQueue {
   let queue: Promise<void> = Promise.resolve();
   let inFlight = 0;
   const listeners = new Set<() => void>();
-  // Whether the server stores a locale the page has not rendered: set by a persist that renders nothing itself,
-  // cleared by a refresh that succeeds or a persist that renders.
-  let storedUnrendered = false;
+  // The port of a persist that stored a locale the page has not rendered yet: set by a persist that renders nothing
+  // itself, cleared by a refresh that succeeds or a persist that renders. Keeping the port lets recovery refresh even
+  // if a later switch's `start()` throws before producing a port of its own.
+  let unrenderedPort: LocaleSwitchPort | undefined;
   const notify = (): void => {
     for (const listener of listeners) {
       listener();
@@ -113,7 +116,7 @@ export function createSwitchQueue(): SwitchQueue {
   const refresh = async (port: LocaleSwitchPort): Promise<RefreshResult> => {
     try {
       await port.refreshServer();
-      storedUnrendered = false;
+      unrenderedPort = undefined;
 
       return { _tag: "Refreshed" };
     } catch (cause) {
@@ -129,14 +132,26 @@ export function createSwitchQueue(): SwitchQueue {
       if (id !== latest) {
         return { _tag: "Superseded", locale };
       }
-      const { port, rendersOnPersist } = start();
+
+      let queuedSwitch: QueuedSwitch;
+      try {
+        queuedSwitch = start();
+      } catch (cause) {
+        if (id === latest && unrenderedPort !== undefined) {
+          await refresh(unrenderedPort);
+        }
+
+        return { _tag: "PersistFailed", locale, cause };
+      }
+
+      const { port, rendersOnPersist } = queuedSwitch;
 
       try {
         await port.persist(locale);
-        storedUnrendered = !rendersOnPersist;
+        unrenderedPort = rendersOnPersist ? undefined : port;
       } catch (cause) {
         // The latest switch failed to store its own locale, so the page shows the one the server now resolves.
-        if (id === latest && storedUnrendered) {
+        if (id === latest && unrenderedPort !== undefined) {
           await refresh(port);
         }
 
@@ -167,7 +182,7 @@ export function createSwitchQueue(): SwitchQueue {
     // from inside one of those handlers can run after it. A listener hears of the switch (`notify()` below) before
     // this returns the promise, when the two handlers attached to it are the queue tail and the in-flight decrement;
     // the caller gets `classified` itself, so the decrement adds no settlement step.
-    queue = classified.then(() => undefined);
+    queue = classified.then(noop, noop);
     void classified.then(decrement, decrement);
     inFlight += 1;
     if (inFlight === 1) {

@@ -170,17 +170,23 @@ export const followCatalogPath = /* @__PURE__ */ Effect.fnUntraced(function* (
   for (;;) {
     const event = yield* next;
     const current = yield* sample;
-    const changed = previous?.stamp !== current?.stamp;
+    const changed = previous?.stamp !== current?.stamp || previous?.alias !== current?.alias;
     if (changed) {
       delivered = false;
     }
     if (previous?.alias === true || current?.alias === true) {
       if (changed) {
-        delivered = true;
+        delivered = event === undefined;
         admit(event ?? { event: "change", path });
+      } else if (event !== undefined) {
+        delivered = false;
       }
-    } else if (event !== undefined && !delivered) {
-      admit(event);
+    } else if (event !== undefined) {
+      if (delivered) {
+        delivered = false;
+      } else {
+        admit(event);
+      }
     }
     previous = current;
   }

@@ -3,10 +3,12 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { Change } from "../src/watch-trees";
-import { startPolling } from "../src/watch-trees";
+import { followCatalogPath, SampleCatalog, startPolling } from "../src/watch-trees";
 import type { Project } from "./project-fixture";
 import { it, woken } from "./watch-project";
 
@@ -205,6 +207,56 @@ describe("startPolling on the test clock", () => {
           starts: [0, 50, 180],
           deliveries: [{ at: 260, changes: [{ event: "rename", path: project.path("tree/new.txt") }] }],
         });
+      })
+  );
+});
+
+// Unit under test: `followCatalogPath` (watch-trees.ts). Oracle: the contract by hand: replacing a symlinked catalog
+// with a plain file of the same stat stamp must be recognized as a transition (alias changed), and once the
+// transition's own OS event has been delivered, a subsequent plain-file event with the same stamp is never swallowed.
+describe("followCatalogPath transitions", () => {
+  it.effect(
+    "admits a link-to-plain transition event and a subsequent plain-file event with the same stamp",
+    () =>
+      Effect.gen(function* () {
+        const path = "/virtual/messages/nb.po";
+        let current = { alias: true, stamp: "same-stamp" };
+        const events = yield* Queue.unbounded<Change>();
+        const admitted: Array<Change> = [];
+        const established = yield* Deferred.make<void>();
+
+        const fiber = yield* followCatalogPath(
+          path,
+          1_000,
+          events,
+          (change) => {
+            admitted.push(change);
+          },
+          () => Deferred.succeed(established, undefined).pipe(Effect.as("sampled"))
+        ).pipe(
+          Effect.provideService(SampleCatalog, () => Effect.sync(() => current)),
+          Effect.forkChild
+        );
+
+        yield* Deferred.await(established);
+
+        // Step 1: symlink replaced by a plain file whose stat stamp matches the previous target, with an OS event.
+        current = { alias: false, stamp: "same-stamp" };
+        yield* Queue.offer(events, { event: "rename", path });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        // Step 2: a subsequent plain-file save arrives with the same stat stamp (e.g. coarse mtime granularity).
+        yield* Queue.offer(events, { event: "change", path });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        yield* Fiber.interrupt(fiber);
+
+        expect(admitted).toEqual([
+          { event: "rename", path },
+          { event: "change", path },
+        ]);
       })
   );
 });

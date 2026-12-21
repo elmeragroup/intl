@@ -300,6 +300,33 @@ describe("format", () => {
     ]);
   });
 
+  // Oracle: format.list reports any formatting error (including non-iterable values from untyped callers and throwing
+  // iterables) as FormatFailed and falls back to String(values) rather than throwing uncaught.
+  it("reports FormatFailed and falls back to String(values) for non-iterable or throwing list inputs", () => {
+    const reported: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, key) => {
+        reported.push({ tag: "_tag" in error ? String(error._tag) : undefined, key });
+      },
+    });
+    const badIterable: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw new Error("iterator boom");
+      },
+    };
+
+    // @ts-expect-error untyped non-iterable input reaches format.list at runtime
+    expect(format.list(42)).toBe("42");
+    expect(format.list(badIterable)).toBe("[object Object]");
+    expect(reported).toEqual([
+      { tag: "FormatFailed", key: "format.list" },
+      { tag: "FormatFailed", key: "format.list" },
+    ]);
+  });
+
   // Oracle: a throwing onError on a missing named format propagates once as FormatNotFound, never caught and
   // re-reported as FormatFailed.
   it.each([

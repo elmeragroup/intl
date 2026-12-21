@@ -442,8 +442,6 @@ function runList(
   formatOrOptions: string | Intl.ListFormatOptions | undefined,
   overrides: Intl.ListFormatOptions | undefined
 ): string {
-  const items = [...values];
-
   return formatted(
     {
       method: "list",
@@ -452,7 +450,10 @@ function runList(
       styles: ctx.formats.named.list,
       cache: () => (ctx.namedList ??= new Map<string, Intl.ListFormat>()),
       build: (opts) => cachedListFormat(ctx.locale, opts),
-      apply: (lf) => lf.format(items),
+      // Pass `values` straight to `Intl.ListFormat.format` inside the error boundary, avoiding an eager `[...values]`
+      // copy and ensuring a non-iterable or throwing iterator from an untyped caller reports `FormatFailed` and falls
+      // back to `String(values)` instead of throwing uncaught.
+      apply: (lf) => lf.format(values),
       // oxlint-disable-next-line typescript/no-base-to-string -- next-intl's fallback is String(values) verbatim: "[object Set]" for a Set
       fallback: () => String(values),
     },

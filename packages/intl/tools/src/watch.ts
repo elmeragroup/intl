@@ -524,7 +524,7 @@ export function handOff(ended: Effect.Effect<void>) {
     const end = Effect.exit(ended).pipe(
       Effect.flatMap((exit) =>
         Effect.suspend(() => {
-          if (declines() || reported) {
+          if (declines() || reported || delivered) {
             return Effect.void;
           }
 
