@@ -15,17 +15,14 @@ describe("extract --watch on linked catalogs", () => {
   const malformed = 'msgid "unterminated';
   const stale = 'msgid ""\nmsgstr ""\n"X-Elmera-Serializer: 0\\n"\n';
   const repaired = 'msgid ""\nmsgstr ""\n"X-Elmera-Serializer: 1\\n"\n';
-  // A first sample retried across a save may have started on an older revision, but the failed read
-  // of the one it settled on is recorded: it is the baseline, and no second failure is reported.
   it.effect.each([
-    { code: "CatalogUnreadable", initial: malformed, edit: "repair", mode: NATIVE, retried: false },
-    { code: "CatalogUnreadable", initial: malformed, edit: "unchanged", mode: NATIVE, retried: false },
-    { code: "CatalogUnreadable", initial: malformed, edit: "unchanged", mode: NATIVE, retried: true },
-    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: NATIVE, retried: false },
-    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: POLLING, retried: false },
+    { code: "CatalogUnreadable", initial: malformed, edit: "repair", mode: NATIVE },
+    { code: "CatalogUnreadable", initial: malformed, edit: "unchanged", mode: NATIVE },
+    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: NATIVE },
+    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: POLLING },
   ])(
-    "checks a late first sample after $code ($edit, $mode._tag, retried $retried)",
-    ({ code, initial, edit, mode, retried }, { project }) =>
+    "checks a late first sample after $code ($edit, $mode._tag)",
+    ({ code, initial, edit, mode }, { project }) =>
       Effect.gen(function* () {
         const gate = yield* Deferred.make<void>();
         project.write("shared/nb.po", initial);
@@ -35,7 +32,6 @@ describe("extract --watch on linked catalogs", () => {
           mode,
           events: deliveredEvents().layer,
           beforeSample: Deferred.await(gate),
-          retried: () => retried,
         });
         const first = results[0];
         expect(first).toEqual({
@@ -140,12 +136,51 @@ describe("extract --watch on linked catalogs", () => {
     })
   );
 
-  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
-  // by hand: a repair the failed sync never saw syncs once. The directory gives no read to compare against, and the first
-  // sample settles on the repair after the sampler saw the path change under it and took it again.
-  it.effect("syncs a repair the first sample settled on after an I/O failure", ({ project }) =>
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` on `syncStep`'s evidence). Oracle: the contract
+  // by hand: a repair made after a sync failed syncs once, though the first sample is taken only after the repair (#227).
+  // The failure leaves no read to compare it with: the catalog's own (a directory), or the source scan's before any (a
+  // link to itself, gone again with no event).
+  it.effect.each(["read", "scan"])(
+    "syncs a repair the late first sample settled on after an I/O failure of the %s",
+    (failure, { project }) =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        const broken = project.path(failure === "read" ? "shared/nb.po" : "src/loop.tsx");
+        if (failure === "read") {
+          mkdirSync(broken, { recursive: true });
+        } else {
+          project.write("shared/nb.po", malformed);
+          symlinkSync("loop.tsx", broken);
+        }
+        mkdirSync(project.path("messages"));
+        symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+        const { reports, results } = yield* startWatch(project, {
+          mode: NATIVE,
+          events: deliveredEvents().layer,
+          beforeSample: Deferred.await(gate),
+        });
+        expect(results[0]).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "SyncFailed" })],
+        });
+        rmSync(broken, { recursive: true });
+        project.write("shared/nb.po", repaired);
+        yield* Deferred.succeed(gate, undefined);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Written"]);
+        expect(project.read("shared/nb.po")).toContain('msgid "Hello"');
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Written"]);
+      })
+  );
+
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` on `syncStep`'s evidence). Oracle: the contract
+  // by hand: a repair the failing sync did not see syncs once. The read has failed on the directory, and the repair and
+  // the whole first sample land before the sync ends: only what the catalog was as the watch opened tells them apart.
+  it.effect("syncs a repair sampled while the sync is failing to read the catalog", ({ project }) =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
+      const sampled = yield* Deferred.make<void>();
       const target = project.path("shared/nb.po");
       mkdirSync(target, { recursive: true });
       mkdirSync(project.path("messages"));
@@ -154,29 +189,112 @@ describe("extract --watch on linked catalogs", () => {
         mode: NATIVE,
         events: deliveredEvents().layer,
         beforeSample: Deferred.await(gate),
-        retried: () => true,
+        afterSample: Deferred.succeed(sampled, undefined).pipe(Effect.asVoid),
+        files: wrapped((live) => ({
+          ...live,
+          read: (path) =>
+            live.read(path).pipe(
+              Effect.tapError(() =>
+                Effect.gen(function* () {
+                  rmSync(target, { recursive: true });
+                  project.write("shared/nb.po", repaired);
+                  yield* Deferred.succeed(gate, undefined);
+                  yield* Deferred.await(sampled);
+                })
+              )
+            ),
+        })),
       });
+      yield* TestClock.adjust("1 second");
+      expect(reports).toEqual(["Failed", "Written"]);
       expect(results[0]).toEqual({
         _tag: "Failed",
         problems: [expect.objectContaining({ code: "SyncFailed" })],
       });
-      rmSync(target, { recursive: true });
-      project.write("shared/nb.po", repaired);
-      yield* Deferred.succeed(gate, undefined);
-      yield* TestClock.adjust("1 second");
-      expect(reports).toEqual(["Failed", "Written"]);
       expect(project.read("shared/nb.po")).toContain('msgid "Hello"');
-      yield* TestClock.adjust("1 second");
-      expect(reports).toEqual(["Failed", "Written"]);
     })
   );
 
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` on `syncStep`'s evidence). Oracle: the contract
+  // by hand: a save no sync has read syncs, and with none the failure is reported once. The first sync read the catalog,
+  // and refused it or wrote it. The last, for a source edit, failed its scan, so it never read a save made before it.
+  // Between them, a source problem can end a sync that reads no catalog either.
+  it.effect.each([
+    { first: "Failed", initial: malformed, between: "nothing", saved: true },
+    { first: "Failed", initial: malformed, between: "nothing", saved: false },
+    { first: "Written", initial: "", between: "nothing", saved: true },
+    { first: "Written", initial: "", between: "nothing", saved: false },
+    { first: "Written", initial: "", between: "a source problem", saved: false },
+  ])(
+    "checks a $first sync's catalog after a failed scan (between them $between, saved $saved)",
+    ({ first, initial, between, saved }, { project }) =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        project.write("shared/nb.po", initial);
+        mkdirSync(project.path("messages"));
+        symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+        const events = deliveredEvents();
+        const { reports, results } = yield* startWatch(project, {
+          mode: NATIVE,
+          events: events.layer,
+          beforeSample: Deferred.await(gate),
+        });
+        const refused = between === "a source problem" ? ["Failed"] : [];
+        if (refused.length > 0) {
+          project.write("src/page.tsx", component("{name}"));
+          events.listener(project.path("src")).change("change", "page.tsx");
+          yield* TestClock.adjust("1 second");
+          project.write("src/page.tsx", component("Hello"));
+        }
+        expect(reports).toEqual([first, ...refused]);
+        if (saved) {
+          project.write("shared/nb.po", repaired);
+        }
+        symlinkSync("loop.tsx", project.path("src/loop.tsx"));
+        events.listener(project.path("src")).change("rename", "loop.tsx");
+        yield* TestClock.adjust("1 second");
+        expect(results.at(-1)).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "SyncFailed" })],
+        });
+        rmSync(project.path("src/loop.tsx"));
+        yield* Deferred.succeed(gate, undefined);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual([first, ...refused, "Failed", ...(saved ? ["Written"] : [])]);
+        expect(project.read("shared/nb.po").includes('msgid "Hello"')).toBe(saved || first === "Written");
+      })
+  );
+
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` on `syncStep`'s evidence). Oracle: the contract
+  // by hand: an unchanged project reports its failure once, whether the first sample came before the failure or after.
+  it.effect.each(["early", "late"])(
+    "reports an I/O failure once when the %s first sample finds nothing changed",
+    (sample, { project }) =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        mkdirSync(project.path("shared/nb.po"), { recursive: true });
+        mkdirSync(project.path("messages"));
+        symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+        const { reports, results } = yield* startWatch(project, {
+          mode: NATIVE,
+          events: deliveredEvents().layer,
+          beforeSample: sample === "late" ? Deferred.await(gate) : Effect.void,
+        });
+        expect(results[0]).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "SyncFailed" })],
+        });
+        yield* Deferred.succeed(gate, undefined);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed"]);
+      })
+  );
+
   // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
-  // by hand: a catalog removed while the first sample was taken again is missing, so the watch writes it once. The first
-  // sample keeps the directory's revision, marked retried, as the Node sampler does when the path is gone by its retried
-  // lookup, and the directory is removed before any later sample.
+  // by hand: a catalog removed after the failed sync is missing, so the watch writes it once. The late first sample saw
+  // the directory at its path, which is removed before any later sample.
   it.effect(
-    "writes the catalog removed while the first sample was taken again after an I/O failure",
+    "writes the catalog removed just after a late first sample following an I/O failure",
     ({ project }) =>
       Effect.gen(function* () {
         const gate = yield* Deferred.make<void>();
@@ -189,7 +307,6 @@ describe("extract --watch on linked catalogs", () => {
           mode: NATIVE,
           events: deliveredEvents().layer,
           beforeSample: Deferred.await(gate),
-          retried: () => !removed,
           afterSample: Effect.sync(() => {
             if (!removed) {
               removed = true;
@@ -211,11 +328,11 @@ describe("extract --watch on linked catalogs", () => {
   );
 
   // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
-  // by hand: one revision reports one failure. The first sample keeps the directory's revision, marked retried, and a
-  // malformed PO replaces the directory before any later sample: the sync the baseline starts reports it, and the next
-  // sample, seeing the same malformed revision, reports nothing again until the PO changes.
+  // by hand: one revision reports one failure. The late first sample saw the directory at the path, and a malformed PO
+  // replaces the directory before any later sample: the sync the baseline starts reports it, and the next sample, seeing
+  // the same malformed revision, reports nothing again until the PO changes.
   it.effect(
-    "reports a malformed catalog that replaced the directory once after a retried first sample",
+    "reports a malformed catalog once when it replaced the directory just after a late first sample",
     ({ project }) =>
       Effect.gen(function* () {
         const gate = yield* Deferred.make<void>();
@@ -228,7 +345,6 @@ describe("extract --watch on linked catalogs", () => {
           mode: NATIVE,
           events: deliveredEvents().layer,
           beforeSample: Deferred.await(gate),
-          retried: () => !replaced,
           afterSample: Effect.sync(() => {
             if (!replaced) {
               replaced = true;
@@ -257,11 +373,11 @@ describe("extract --watch on linked catalogs", () => {
   );
 
   // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
-  // by hand: one revision reports one failure. The retried first sample settles on a malformed PO that replaced the
+  // by hand: one revision reports one failure. The late first sample settles on a malformed PO that replaced the
   // directory, and while the baseline's refresh is held a source edit starts a sync that reports it. The PO is unchanged
   // when the refresh returns, so that sync's read is the baseline and no second report follows; a repair still syncs.
   it.effect(
-    "reports a malformed catalog once when a source sync reads it during a retried first sample's refresh",
+    "reports a malformed catalog once when a source sync reads it during a late first sample's refresh",
     ({ project }) =>
       Effect.gen(function* () {
         const gate = yield* Deferred.make<void>();
@@ -286,7 +402,6 @@ describe("extract --watch on linked catalogs", () => {
               ? Deferred.succeed(refreshing, undefined).pipe(Effect.andThen(Deferred.await(release)))
               : Effect.void;
           }),
-          retried: () => samples === 1,
         });
         expect(results[0]).toEqual({
           _tag: "Failed",

@@ -79,13 +79,26 @@ export type Intake = { readonly problems: ReadonlyArray<Problem>; readonly chang
 
 // Tree notifications have lexical names. Never rename one to a real path: that would change which source
 // globs and exclusions it matches. Instead sample the configured catalog itself, letting the kernel traverse
-// links and climbs afresh. A stalled lookup must hold neither startup nor shutdown. `retried` marks a sample whose path
-// changed while it was taken: the revision it settled on is newer than the one its first stat saw.
-type Sample = { readonly stamp: string; readonly alias: boolean; readonly retried?: true };
+// links and climbs afresh. A stalled lookup must hold neither startup nor shutdown.
+type Sample = { readonly stamp: string; readonly alias: boolean };
 
 /** A catalog revision at nanosecond precision, also used with synchronous metadata on the test clock. */
 export function catalogSample(info: BigIntStats, alias: boolean): Sample {
   return { stamp: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}:${info.size}`, alias };
+}
+
+/**
+ * The revision a catalog path names now, looked up synchronously, as `catalogSample` stamps it.
+ *
+ * @param path - The catalog.
+ * @returns Its stamp; undefined when the path cannot be read (missing, a link to itself, a denied directory).
+ */
+export function catalogStamp(path: string): string | undefined {
+  try {
+    return catalogSample(statSync(path, { bigint: true }), false).stamp;
+  } catch {
+    return undefined;
+  }
 }
 
 // How many times a sample takes its link lookup again after the path changed around it.
@@ -103,11 +116,9 @@ function nodeSampler() {
       // stamp, and the lookup is taken again. Each sample pairs a stat with the lookup that follows it, never the one
       // before: that would pair the new stamp with the old link state, a revision of its own that the settled sample
       // would then admit again. Past the retries, the old stamp with the new link state is left to
-      // `followCatalogPath`, which samples again when the link state changed. A retried sample says so, since the
-      // revision it settles on may be the very replacement a startup baseline must not adopt unseen. Once a stat and
-      // its lookup have paired, a later stat or lookup that fails (the path removed while it was taken again) keeps the
-      // last paired revision, marked retried: that the path changed is the evidence a startup baseline needs, and the
-      // next sample admits the removal once. Only a failure of the first pair, which saw no revision, samples nothing.
+      // `followCatalogPath`, which samples again when the link state changed. Once a stat and its lookup have paired, a
+      // later stat or lookup that fails (the path removed while it was taken again) keeps the last paired revision, and
+      // the next sample admits the removal once. Only a failure of the first pair, which saw no revision, samples nothing.
       // Read afresh at each check: a stop can land during any await, which narrowing the property would hide.
       const aborted = () => signal.aborted;
       const paired = async (): Promise<Sample | undefined> => {
@@ -119,9 +130,11 @@ function nodeSampler() {
         }
       };
       // Confirms `last`, the revision the latest stat and lookup paired, with another stat, taking the lookup again
-      // while `retries` last; `taken` says `last` is itself such a retake.
-      const confirm = async (last: Sample, retries: number, taken: boolean): Promise<Sample | undefined> => {
-        const retried = { ...last, retried: true as const };
+      // while `retries` last.
+      const confirm = async (last: Sample, retries: number): Promise<Sample | undefined> => {
+        if (retries === 0) {
+          return last;
+        }
         let next: Sample;
         try {
           const after = await stat(path, { bigint: true });
@@ -130,20 +143,17 @@ function nodeSampler() {
             return undefined;
           }
           if (catalogSample(after, last.alias).stamp === last.stamp) {
-            return taken ? retried : last;
-          }
-          if (retries === 0) {
-            return retried;
+            return last;
           }
           next = catalogSample(after, (await realpath(path)) !== path);
         } catch {
-          return aborted() ? undefined : retried;
+          return aborted() ? undefined : last;
         }
-        return aborted() ? undefined : confirm(next, retries - 1, true);
+        return aborted() ? undefined : confirm(next, retries - 1);
       };
       const read = async () => {
         const first = await paired();
-        return first === undefined || aborted() ? undefined : confirm(first, SAMPLE_RETRIES, false);
+        return first === undefined || aborted() ? undefined : confirm(first, SAMPLE_RETRIES);
       };
       const start = () => {
         active += 1;
@@ -189,7 +199,7 @@ export const followCatalogPath = /* @__PURE__ */ Effect.fnUntraced(function* (
   events: Queue.Queue<Change>,
   admit: (change: Change) => void,
   establish: (
-    first: { readonly alias: boolean; readonly retried: boolean },
+    alias: boolean,
     refresh: Effect.Effect<void>
   ) => Effect.Effect<"missing" | "compare" | "sampled" | "refreshed">
 ) {
@@ -213,7 +223,7 @@ export const followCatalogPath = /* @__PURE__ */ Effect.fnUntraced(function* (
   // resolves through a link, and so can a repeat of the one that delivered it. Keep that revision until the next edit.
   let delivered = false;
   const baseline = yield* establish(
-    { alias: first?.alias === true, retried: first?.retried === true },
+    first?.alias === true,
     Effect.gen(function* () {
       previous = yield* settled(first);
     })

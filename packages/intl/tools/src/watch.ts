@@ -34,6 +34,7 @@ import { projectServices } from "./project-services";
 import type { Change, Intake } from "./watch-trees";
 import {
   FileEvents,
+  catalogStamp,
   followCatalogPath,
   includePrefixes,
   listenNative,
@@ -253,6 +254,8 @@ type Pipeline = {
   readonly sourcesOpened: Deferred.Deferred<void>;
   // Done when the first sync starts reading catalogs, after source discovery and preflight.
   readonly readingCatalogs: Deferred.Deferred<void>;
+  // What the last clean sync left in each catalog, or what it was as the watch opened, before any.
+  readonly clean: Map<string, CatalogObservation["read"]>;
   // Only paths awaiting their first sample. Their latest failed read never suppresses a later save.
   readonly pending: Map<string, CatalogObservation | undefined>;
   // Done once the first sync has run and its result and the ready line are queued: classification starts then.
@@ -260,6 +263,12 @@ type Pipeline = {
   // Done once the ready line is written.
   readonly readyWritten: Deferred.Deferred<void>;
 };
+
+function asOpened(path: string): CatalogObservation["read"] {
+  const stamp = catalogStamp(path);
+
+  return { missing: stamp === undefined, changed: () => catalogStamp(path) !== stamp };
+}
 
 const makePipeline = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
@@ -278,6 +287,7 @@ const makePipeline = /* @__PURE__ */ Effect.fnUntraced(function* (
     syncing: yield* Semaphore.make(1),
     sourcesOpened: yield* Deferred.make<void>(),
     readingCatalogs: yield* Deferred.make<void>(),
+    clean: new Map([...catalogs].map((path) => [path, asOpened(path)] as const)),
     pending: new Map([...catalogs].map((path) => [path, undefined] as const)),
     firstSynced: yield* Deferred.make<void>(),
     readyWritten: yield* Deferred.make<void>(),
@@ -335,7 +345,11 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
     // evidence until a successful sync replaces all failed observations with its own record.
     for (const path of pipeline.pending.keys()) {
       if (result._tag === "Synced") {
+        const { left } = result;
         pipeline.pending.set(path, undefined);
+        if (left !== NO_RECORD) {
+          pipeline.clean.set(path, { missing: false, changed: () => !left.untouched(path) });
+        }
       } else {
         const observation = result.observations.get(path);
         if (observation !== undefined) {
@@ -358,10 +372,15 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
 
     return syncResult(result);
   }).pipe(
-    // A sync that failed leaves no record either.
-    Effect.catchTag("SyncFailed", (failure) =>
-      Ref.set(pipeline.record, NO_RECORD).pipe(Effect.as(syncFailed(failure.message)))
-    ),
+    // A sync that failed leaves no record either, and may have read no catalog: a path awaiting its first sample with no
+    // evidence yet is compared with its latest clean state, so a save no sync has read is still seen (#227).
+    Effect.catchTag("SyncFailed", (failure) => {
+      for (const [path, evidence] of pipeline.pending) {
+        pipeline.pending.set(path, evidence ?? { read: pipeline.clean.get(path), separated: [] });
+      }
+
+      return Ref.set(pipeline.record, NO_RECORD).pipe(Effect.as(syncFailed(failure.message)));
+    }),
     Semaphore.withPermit(pipeline.syncing),
     Effect.flatMap((result) => Queue.offer(pipeline.results, { _tag: "Result", result })),
     Effect.uninterruptible
@@ -373,26 +392,17 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
 const catalogBaseline = /* @__PURE__ */ Effect.fnUntraced(function* (
   pipeline: Pipeline,
   path: string,
-  first: { readonly alias: boolean; readonly retried: boolean },
+  alias: boolean,
   refresh: Effect.Effect<void>
 ) {
   const compareRecord =
-    first.alias ||
-    Deferred.isDoneUnsafe(pipeline.readingCatalogs) ||
-    Deferred.isDoneUnsafe(pipeline.firstSynced);
-  // Without a read or a record (for example after an I/O failure), the first stamp is our only evidence. Replacing it
-  // could swallow a repair made just after that sample. But a first sample that changed while it was taken settled on
-  // a revision no sync may have seen (a directory replaced by a valid PO between its stat and its link lookup), so
-  // adopting it could swallow that repair instead: compare, and let the sync tell.
-  const unrecorded = first.retried ? ("compare" as const) : ("sampled" as const);
+    alias || Deferred.isDoneUnsafe(pipeline.readingCatalogs) || Deferred.isDoneUnsafe(pipeline.firstSynced);
   yield* Deferred.await(pipeline.firstSynced);
   const shouldRefresh = yield* pipeline.syncing.withPermit(
     Effect.gen(function* () {
-      // A retried first sample refreshes too: comparing admits a sync of the revision there now, so the follower's
-      // baseline must be that revision, not the first sample's. Refreshing on the path below keeps the pending entry,
-      // so a sync that reads the catalog while the refresh runs is its evidence, not reported again.
+      // Without evidence or a record, a problem in the sources or between two other catalogs ended the last sync, or a
+      // save superseded it. Its fix, or the retry, starts a sync that reads this catalog, so the first sample stands.
       if (
-        first.retried ||
         pipeline.pending.get(path) !== undefined ||
         (compareRecord && (yield* Ref.get(pipeline.record)) !== NO_RECORD)
       ) {
@@ -422,7 +432,7 @@ const catalogBaseline = /* @__PURE__ */ Effect.fnUntraced(function* (
         return "compare" as const;
       }
       if (observation === undefined) {
-        return unrecorded;
+        return "sampled" as const;
       }
       return observation.read?.missing === true ? ("missing" as const) : ("refreshed" as const);
     })
