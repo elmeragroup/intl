@@ -235,7 +235,8 @@ type Rich<E, R> = {
   readonly renderTag: PositionalTagRenderer<E, R> | undefined;
 };
 
-type Parts<R> = Array<string | R>;
+// Never an empty list: that is `undefined`, no part at all.
+type Parts<R> = [string | R, ...Array<string | R>];
 type Output<R> = string | Parts<R> | undefined;
 
 /**
@@ -252,27 +253,31 @@ function join<R>(out: Output<R>, part: Output<R>): Output<R> {
     return out;
   }
 
-  if (typeof part !== "string") {
-    return joinParts(out, part);
+  if (out === undefined) {
+    return part;
   }
 
-  return Array.isArray(out) ? joinParts(out, [part]) : (out ?? "") + part;
-}
+  if (typeof out === "string" && typeof part === "string") {
+    return out + part;
+  }
 
-function joinParts<R>(out: Output<R>, added: ReadonlyArray<string | R>): Parts<R> {
-  const parts: Parts<R> = out === undefined ? [] : typeof out === "string" ? [out] : out;
+  const parts: Parts<R> = typeof out === "string" ? [out] : out;
 
-  for (const part of added) {
-    const last = parts.at(-1);
-
-    if (typeof part === "string" && typeof last === "string") {
-      parts[parts.length - 1] = last + part;
-    } else {
-      parts.push(part);
-    }
+  for (const added of typeof part === "string" ? [part] : part) {
+    append(parts, added);
   }
 
   return parts;
+}
+
+function append<R>(parts: Parts<R>, part: string | R): void {
+  const last = parts.at(-1);
+
+  if (typeof part === "string" && typeof last === "string") {
+    parts[parts.length - 1] = last + part;
+  } else {
+    parts.push(part);
+  }
 }
 
 // A sequence as its text up to the first argument or tag, that one, and the rest compiled likewise; text alone as itself.
@@ -302,20 +307,11 @@ function joined(before: string, evaluate: Evaluator, rest: string | Evaluator): 
   };
 }
 
-// Branches by key, in a map with no prototype, so a key read from the caller's value finds only a branch.
-function branchesOf(branches: IrBranchMap | 0, ctx: EvalContext): Record<string, Evaluator> | undefined {
-  if (branches === 0) {
-    return undefined;
-  }
-
-  // SAFETY: an object with a null prototype holds only the properties set below, each a compiled branch.
-  const compiled = Object.create(null) as Record<string, Evaluator>;
-
-  for (const [key, branch] of Object.entries(branches)) {
-    compiled[key] = evaluatorOf(branch, ctx);
-  }
-
-  return compiled;
+// Branches by key, in a map, so a key read from the caller's value finds only a branch.
+function branchesOf(branches: IrBranchMap | 0, ctx: EvalContext): ReadonlyMap<string, Evaluator> | undefined {
+  return branches === 0
+    ? undefined
+    : new Map(Object.entries(branches).map(([key, branch]) => [key, evaluatorOf(branch, ctx)]));
 }
 
 // An argument's formatter, resolved on its first use: a branch that is never taken builds none, and a value is read, and
@@ -418,7 +414,7 @@ export function evaluatorOf(entry: IrPart, ctx: EvalContext): Evaluator {
         }
 
         // A select resets the enclosing `#`, matching ICU / intl-messageformat.
-        return (cases?.[String(raw)] ?? other)(values, undefined, rich);
+        return (cases?.get(String(raw)) ?? other)(values, undefined, rich);
       };
     }
 
@@ -435,9 +431,7 @@ export function evaluatorOf(entry: IrPart, ctx: EvalContext): Evaluator {
         const raw = readValueArg(values, name, "number");
         // Exact matching uses the raw value before offset; category selection and `#` use `Number(value) - offset`.
         const adjusted = Number(raw) - offset;
-        const branch =
-          // SAFETY: a bigint keys as String would write it (ToPropertyKey); a number or string keys as given.
-          exact?.[raw as string | number] ?? categories?.[rules().text(adjusted)] ?? other;
+        const branch = exact?.get(String(raw)) ?? categories?.get(rules().text(adjusted)) ?? other;
 
         return branch(values, adjusted, rich);
       };
@@ -503,12 +497,22 @@ function partsOf(
   }
 }
 
-function renderedParts<R>(rendered: string | R | Parts<R>): Parts<R> | undefined {
+function renderedParts<R>(rendered: string | R | Array<string | R>): Parts<R> | undefined {
   if (!Array.isArray(rendered)) {
     return [rendered];
   }
 
-  return rendered.length === 0 ? undefined : joinParts<R>(undefined, rendered);
+  let parts: Parts<R> | undefined;
+
+  for (const part of rendered) {
+    if (parts === undefined) {
+      parts = [part];
+    } else {
+      append<R>(parts, part);
+    }
+  }
+
+  return parts;
 }
 
 function scaled(raw: string | number | bigint, scale: number): number | bigint {
@@ -559,9 +563,8 @@ export function evalRich<R, E = never>(
 ): string | R | Array<string | R> {
   const out = evaluator(values, undefined, { elements, renderTag }) ?? "";
 
-  // SAFETY: a list of one holds that part at 0; a renderer's own `undefined` stays one, which a narrowing check would
-  // turn back into the list. intl-messageformat's `format` returns a single part as itself.
-  return typeof out !== "string" && out.length === 1 ? (out[0] as string | R) : out;
+  // intl-messageformat's `format` returns a single part as itself.
+  return typeof out !== "string" && out.length === 1 ? out[0] : out;
 }
 
 /**

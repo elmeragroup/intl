@@ -128,41 +128,54 @@ export type RelativeTimeFormatOptions = Intl.RelativeTimeFormatOptions & {
   readonly numberingSystem?: string | undefined;
 };
 
-/** The options of any formatter. */
-export type FormatterOptions =
+/**
+ * The options of any formatter. `Readonly` turns the lib's interfaces into types TypeScript can check against
+ * `Options`.
+ */
+export type FormatterOptions = Readonly<
   | NumberStyle
   | Intl.DateTimeFormatOptions
   | Intl.PluralRulesOptions
   | Intl.ListFormatOptions
   | RelativeTimeFormatOptions
-  | Options;
+  | Options
+>;
 
 // One options object's own enumerable options, each value read once. Throws on an untyped caller's `null`, as `Intl`
 // does for options.
-function ownOptions(options: Readonly<FormatterOptions>): Array<[string, OptionValue]> {
+function ownOptions(options: Options): Array<[string, OptionValue]> {
   return Object.entries(options);
 }
 
+/** An `Intl` formatter that writes one value, with its outputs. */
+type Writer<I, V> = {
+  readonly intl: I;
+  /**
+   * `intl.format(value)`, or `intl.select(value)` for plural rules, remembered for numbers. Any other value (a bigint,
+   * a decimal string, a `Date`, what an untyped caller passes) goes to `Intl` as given, which converts it itself.
+   */
+  readonly text: (value: V) => string;
+};
+
+/**
+ * `Intl.NumberFormat` as ECMA-402 specifies `format`: it takes text too, a decimal string without float64 precision
+ * loss from ES2023 on. The ES2022 lib this source is checked against declares numbers and bigints only.
+ */
+type DecimalFormat = Intl.NumberFormat & { format(value: string | number | bigint): string };
+
 type Formatters = {
-  readonly NumberFormat: Intl.NumberFormat;
-  readonly DateTimeFormat: Intl.DateTimeFormat;
-  readonly PluralRules: Intl.PluralRules;
-  readonly ListFormat: Intl.ListFormat;
-  readonly RelativeTimeFormat: Intl.RelativeTimeFormat;
+  readonly NumberFormat: Writer<Intl.NumberFormat, string | number | bigint>;
+  readonly DateTimeFormat: Writer<Intl.DateTimeFormat, number | Date>;
+  readonly PluralRules: Writer<Intl.PluralRules, number>;
+  readonly ListFormat: { readonly intl: Intl.ListFormat };
+  readonly RelativeTimeFormat: { readonly intl: Intl.RelativeTimeFormat };
 };
 
 /** An `Intl` constructor's name. */
 export type FormatterKind = keyof Formatters;
 
-/** An `Intl` formatter, with its outputs. */
-export type Formatter<K extends FormatterKind> = {
-  readonly intl: Formatters[K];
-  /**
-   * `intl.format(value)`, or `intl.select(value)` for plural rules, remembered for numbers. Any other value (a bigint,
-   * a decimal string, a `Date`, what an untyped caller passes) goes to `Intl` as given, which converts it itself.
-   */
-  readonly text: (value: string | number | bigint | Date) => string;
-};
+/** An `Intl` formatter, with its outputs for a kind that writes one value. */
+export type Formatter<K extends FormatterKind> = Formatters[K];
 
 /** Formatters by kind, then by key. */
 export type FormatterCache = { [K in FormatterKind]?: Map<string, Formatter<K>> };
@@ -192,25 +205,7 @@ function remember<K extends FormatterKind>(
   return formatter;
 }
 
-function makeFormatter<K extends FormatterKind>(
-  kind: K,
-  locale: string,
-  options: FormatterOptions | undefined
-): Formatter<K> {
-  // SAFETY: `Intl[kind]` constructs `Formatters[kind]` from a locale and that kind's options; TypeScript cannot call a
-  // union of constructors with one kind's options. A number style carries options ES2023's Intl.NumberFormat v3 added (`roundingMode`,
-  // `useGrouping: "always"`): an ES2022 engine ignores an option it does not name, reads any `useGrouping` text as
-  // `true`, and throws a RangeError on a value outside an enumeration it reads (`signDisplay: "negative"`).
-  const intl = Reflect.construct(Intl[kind], [locale, options]) as Formatters[K];
-  // SAFETY: `text` is called on number and date formats and plural rules only, whose methods these are.
-  const run = intl as Intl.NumberFormat & Intl.PluralRules;
-  const write = (value: string | number | bigint | Date) => {
-    // SAFETY: the ES2022 lib declares narrower parameters than ECMA-402, whose ToIntlMathematicalValue converts any value
-    // itself, a decimal string without float64 precision loss.
-    const given = value as number;
-
-    return kind === "PluralRules" ? run.select(given) : run.format(given);
-  };
+function writer<I, V>(intl: I, write: (intl: I, value: V | number) => string): Writer<I, V | number> {
   // Counts and quantities, the common numbers, read from an array; any other number, a timestamp among them, from a map.
   const dense: Array<string | undefined> = [];
   const outputs = new Map<number, string>();
@@ -221,18 +216,18 @@ function makeFormatter<K extends FormatterKind>(
       // `-0` equals the `0` a map keys it as, which a number format writes without its sign.
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- only a primitive number is remembered; Intl converts any other value itself
       if (typeof value !== "number" || Object.is(value, -0)) {
-        return write(value);
+        return write(intl, value);
       }
 
       if (value >= 0 && value < DENSE_OUTPUTS && Number.isInteger(value)) {
-        return (dense[value] ??= write(value));
+        return (dense[value] ??= write(intl, value));
       }
 
       let text = outputs.get(value);
 
       if (text === undefined) {
         // A value `Intl` rejects throws before anything is remembered.
-        text = write(value);
+        text = write(intl, value);
         setBounded(outputs, value, text, MAX_OUTPUTS);
       }
 
@@ -240,6 +235,29 @@ function makeFormatter<K extends FormatterKind>(
     },
   };
 }
+
+type Makers = {
+  readonly [K in FormatterKind]: (locale: string, options: Options | undefined) => Formatter<K>;
+};
+
+// Each constructor checks its options itself. A number style carries options ES2023's Intl.NumberFormat v3 added
+// (`roundingMode`, `useGrouping: "always"`): an ES2022 engine ignores an option it does not name, reads any
+// `useGrouping` text as `true`, and throws a RangeError on a value outside an enumeration it reads
+// (`signDisplay: "negative"`).
+const MAKE: Makers = {
+  NumberFormat: (locale, options) =>
+    writer<DecimalFormat, string | bigint>(new Intl.NumberFormat(locale, options), (intl, value) =>
+      intl.format(value)
+    ),
+  DateTimeFormat: (locale, options) =>
+    writer<Intl.DateTimeFormat, Date>(new Intl.DateTimeFormat(locale, options), (intl, value) =>
+      intl.format(value)
+    ),
+  PluralRules: (locale, options) =>
+    writer(new Intl.PluralRules(locale, options), (intl, value) => intl.select(value)),
+  ListFormat: (locale, options) => ({ intl: new Intl.ListFormat(locale, options) }),
+  RelativeTimeFormat: (locale, options) => ({ intl: new Intl.RelativeTimeFormat(locale, options) }),
+};
 
 /**
  * The process-wide formatter for `options`' own options, read once: the same values key the cache and, on a miss, build
@@ -268,7 +286,7 @@ export function formatterFor<K extends FormatterKind>(
   const tagged = own?.map(([option, value]) => [option, typeof value, String(value)]);
 
   return remember(formatters, kind, keyed ? JSON.stringify([locale, tagged]) : undefined, () =>
-    makeFormatter(kind, locale, own === undefined ? options : Object.fromEntries(own))
+    MAKE[kind](locale, own === undefined ? options : Object.fromEntries(own))
   );
 }
 
@@ -365,15 +383,14 @@ export function messageOptions(
   index: number | undefined
 ): (Options & { readonly scale?: number }) | undefined {
   const style = index === undefined ? (pool === "ts" ? "medium" : undefined) : ctx.styles?.[pool]?.[index];
-  // SAFETY: a style's options are text, numbers and booleans (`OptionValue`), as the catalog ships them.
-  const options =
+  const options: Options | undefined =
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a style slot is a style's name or its own options
     typeof style === "string"
       ? {
           ...ownValue<Options>(BUILTIN_STYLES[pool], style),
           ...ownValue(ctx.formats[pool === "ns" ? "number" : "dateTime"], style),
         }
-      : (style as Options | undefined);
+      : style;
 
   return pool === "ns" ? options : { ...options, timeZone: options?.timeZone ?? ctx.timeZone };
 }

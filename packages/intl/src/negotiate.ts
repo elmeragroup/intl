@@ -40,21 +40,25 @@ type NameTable = {
   readonly lengths: ReadonlyArray<number>;
 };
 
-// The last table built for a locales array, with what it was built from: its first `count` values are the locales,
-// the rest each alias's range and target. Every call reads those values once, as it would to build the table, and
-// reuses the table only when it read the same ones: a getter runs once per call, and no table outlives its values.
+// The last table built for a locales array, with what it was built from: the locales, and each alias's range and target.
+// Every call reads those values once, as it would to build the table, and reuses the table only when it read the same
+// ones: a getter runs once per call, and no table outlives its values.
 const TABLES = /* @__PURE__ */ new WeakMap<
   ReadonlyArray<string>,
-  { readonly count: number; readonly values: ReadonlyArray<string | undefined>; readonly table: NameTable }
+  {
+    readonly shipped: ReadonlyArray<string>;
+    readonly pairs: ReadonlyArray<string>;
+    readonly table: NameTable;
+  }
 >();
 
 // Two locales one name apart in case would make the answer depend on the list's order, and an alias must be a concrete
 // language range naming one of `locales` as written there, so the answer is always written exactly as in `locales`;
 // anything else throws.
-function nameTable(values: ReadonlyArray<string | undefined>, count: number): NameTable {
+function nameTable(locales: ReadonlyArray<string | undefined>, pairs: ReadonlyArray<string>): NameTable {
   const names = new Map<string, Resolution>();
   const shipped = new Set<string>();
-  for (const locale of values.slice(0, count)) {
+  for (const locale of locales) {
     // A hole in an untyped caller's list names nothing.
     if (locale === undefined) {
       continue;
@@ -70,9 +74,9 @@ function nameTable(values: ReadonlyArray<string | undefined>, count: number): Na
     shipped.add(locale);
   }
   const aliasKeys = new Set<string>();
-  for (let i = count; i < values.length; i += 2) {
-    const range = values[i] ?? "";
-    const locale = values[i + 1];
+  for (let i = 0; i < pairs.length; i += 2) {
+    const range = pairs[i] ?? "";
+    const locale = pairs[i + 1];
     if (!CONCRETE_RANGE.test(range)) {
       throw new RangeError(`negotiateLocale: the alias "${range}" is not a concrete language range`);
     }
@@ -110,23 +114,24 @@ function weightAfter(entry: string, semi: number): number {
   return quality;
 }
 
+// `shipped` is what this call read from `locales`, the caller's own list.
 function resolveTable(
   locales: ReadonlyArray<string>,
+  shipped: ReadonlyArray<string>,
   aliases: Readonly<Record<string, string>> | null | undefined
 ): NameTable {
-  const values: Array<string | undefined> = [...locales];
-  const count = values.length;
+  const pairs: Array<string> = [];
   for (const [range, locale] of Object.entries(aliases ?? {})) {
-    values.push(range, locale);
+    pairs.push(range, locale);
   }
 
   const cached = TABLES.get(locales);
-  if (cached?.count === count && isSameList(cached.values, values)) {
+  if (cached !== undefined && isSameList(cached.shipped, shipped) && isSameList(cached.pairs, pairs)) {
     return cached.table;
   }
 
-  const table = nameTable(values, count);
-  TABLES.set(locales, { count, values, table });
+  const table = nameTable(shipped, pairs);
+  TABLES.set(locales, { shipped, pairs, table });
 
   return table;
 }
@@ -157,7 +162,8 @@ export function negotiateLocale<const L extends string, AliasTarget extends L = 
   locales: ReadonlyArray<L>,
   options?: NegotiateLocaleOptions<AliasTarget>
 ): L | undefined {
-  const { names, lengths } = resolveTable(locales, options?.aliases);
+  const shipped = [...locales];
+  const { names, lengths } = resolveTable(locales, shipped, options?.aliases);
   const accepted: Array<{ readonly range: string; readonly quality: number }> = [];
   // The ranges the header rejects, lowercased, and the locales they exclude: the one a rejected range names, on every
   // path (`true`), and the target of a rejected alias, only through an alias (`false`). A rejected range resolves as an
@@ -215,8 +221,7 @@ export function negotiateLocale<const L extends string, AliasTarget extends L = 
         const resolution = names.get(range.slice(0, length).toLowerCase());
         const byName = resolution === undefined ? undefined : excluded?.get(resolution.locale);
         if (resolution !== undefined && (byName === undefined || (!byName && resolution.via === "name"))) {
-          // SAFETY: the table resolves only to `locales`, each an `L`.
-          return resolution.locale as L;
+          return shipped.find((locale) => locale === resolution.locale);
         }
       }
     }
