@@ -9,7 +9,7 @@ Fix four formally verified concurrency and boundary defects in the runtime and b
 - `handOff` now publishes watch termination as an `Exit` value and commits single-recipient ownership uninterruptibly after the winning branch is chosen, preventing duplicate delivery or lost defects across repeated `done` callers, startup races, and waiter interruptions.
 - `followCatalogPath` now treats link-to-plain alias changes as state transitions even under unchanged stat stamps, marks such a transition delivered whether a sample or a tree event found it, and keeps suppressing delayed or repeated `rename` notifications and poll-walk events for that revision until it changes while still admitting same-stamp native `change` edits.
 
-Make the runtime smaller and faster, with the same output:
+Make the runtime smaller and faster. Every message and format renders as before; the one difference is that an untyped `t(undefined)`, which throws a `TypeError`, now reports it to `onError` first:
 
 - `/core` is 13% smaller than before (6.9 kB min+gzip, from 7.9 kB) and `/react` 13% (7.6 kB, from 8.7 kB). One evaluator, compiled per catalog entry on first use, formats both `t` and `<T>`; one cache holds every `Intl` formatter with the texts it wrote, so a repeated number, date or plural count is a lookup.
 - `createIntl` reuses a catalog's binding for equal `formats`, whether or not the app passes the same object again, and still picks up an object changed in place.

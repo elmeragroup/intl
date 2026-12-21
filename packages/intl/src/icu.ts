@@ -504,9 +504,11 @@ function partsOf(
 }
 
 function renderedParts<R>(rendered: string | R | Parts<R>): Parts<R> | undefined {
-  const parts = joinParts<R>(undefined, Array.isArray(rendered) ? rendered : [rendered]);
+  if (!Array.isArray(rendered)) {
+    return [rendered];
+  }
 
-  return parts.length === 0 ? undefined : parts;
+  return rendered.length === 0 ? undefined : joinParts<R>(undefined, rendered);
 }
 
 function scaled(raw: string | number | bigint, scale: number): number | bigint {
