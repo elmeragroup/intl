@@ -28,7 +28,7 @@ export type RouterSwitch = {
  *
  * @template Router - The host's router.
  * @param router - The router that admitted the switch, which it refreshes.
- * @returns The port and mode the switch runs with.
+ * @returns The persist, refresh and mode the switch runs with.
  */
 export type PrepareSwitch<Router> = (router: Router) => QueuedSwitch;
 

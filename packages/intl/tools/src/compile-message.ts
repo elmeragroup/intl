@@ -2,9 +2,9 @@
 // `compileCatalog` (compile.ts), and of `check`'s judge of one translation (catalog-check.ts). A leaf: no Effect runtime
 // and nothing of `check`, since every catalog import on every host loads it.
 //
-// The artifact is validated, not the parse: the emitted entry and its styles go through JSON as they ship and are
-// dry-formatted through `formatEntry` (node pass, then branch pass), so a message that would throw at runtime fails
-// here instead.
+// The artifact is validated, not the parse: the emitted entry and its styles are checked to ship through JSON unchanged
+// (compile-ir.ts) and dry-formatted through `formatEntry` (node pass, then branch pass), so a message that would throw
+// at runtime fails here instead.
 import type { CatalogStyles, IrEntry } from "@elmeragroup/intl/internal/catalog";
 import type { ResolvedFormats, RichValues } from "@elmeragroup/intl/internal/icu";
 import { formatEntry } from "@elmeragroup/intl/internal/icu";
@@ -93,8 +93,8 @@ type DryFormat = {
 type Element = MessageFormatElement;
 type ArgKind = "text" | "number" | "date" | "select";
 type Value = string | number | bigint | Date | ((chunks: Array<string>) => string);
-// Sample values by argument, and tag renderers by tag name.
-type Samples = ReadonlyMap<string, Value>;
+// Built by spread, computed key and `Object.fromEntries`, which make an argument named `__proto__` a property like any other.
+type SampleRecord = Readonly<Record<string, Value>>;
 
 // The zone does not change which options Intl accepts; a style's own timeZone is validated as written.
 const TIME_ZONE = "UTC";
@@ -122,6 +122,54 @@ const DIFFERENCES = [
 const MARKER = "\u0001arm\u0001";
 // A select value that matches no key, so `other` is selected.
 const NO_MATCH = "\u0002no-match";
+// Shared tag renderer for dry-format: joins rendered chunks without allocating a closure per tag per message.
+const TAG_RENDERER = (chunks: Array<string>): string => chunks.join("");
+
+type FormatNode = Extract<Element, { readonly type: 2 | 3 | 4 }>;
+type Step = { readonly select: Extract<Element, { type: 5 | 6 }>; readonly key: string };
+
+type AstSummary = {
+  readonly formatNodes: Array<FormatNode>;
+  readonly kinds: Map<string, ArgKind>;
+  readonly tags: Set<string>;
+  readonly arms: Array<ReadonlyArray<Step>>;
+};
+
+// Collect format nodes, argument kinds, tag names and every arm of every plural and select (each with the arms
+// enclosing it) in one pre-order walk. A number use wins over a plain one: check rejects a message that mixes them, so
+// only the number use is real.
+function inspectAst(ast: ReadonlyArray<Element>, path: ReadonlyArray<Step>, summary: AstSummary): void {
+  const { formatNodes, kinds, tags, arms } = summary;
+
+  for (const element of ast) {
+    switch (element.type) {
+      case 1:
+        kinds.set(element.value, kinds.get(element.value) ?? "text");
+        break;
+      case 2:
+      case 3:
+      case 4:
+        formatNodes.push(element);
+        kinds.set(element.value, element.type === 2 ? "number" : "date");
+        break;
+      case 5:
+      case 6:
+        kinds.set(element.value, element.type === 6 ? "number" : (kinds.get(element.value) ?? "select"));
+        for (const [key, option] of Object.entries(element.options)) {
+          const here = [...path, { select: element, key }];
+          arms.push(here);
+          inspectAst(option.value, here, summary);
+        }
+        break;
+      case 8:
+        tags.add(element.value);
+        inspectAst(element.children, path, summary);
+        break;
+      default:
+        break;
+    }
+  }
+}
 
 /**
  * Dry-format one compiled message through the runtime's own evaluator. The node pass formats every number, date and
@@ -130,8 +178,8 @@ const NO_MATCH = "\u0002no-match";
  * formats the shipped IR with them; an arm it cannot reach is listed with why.
  *
  * @param ast - The parsed AST (used to enumerate nodes and arms for sampling).
- * @param shippedIr - The JSON-round-tripped compiled IR entry.
- * @param shippedStyles - The JSON-round-tripped style table referenced by `shippedIr`.
+ * @param shippedIr - The compiled IR entry as it ships, checked to pass through JSON unchanged.
+ * @param shippedStyles - The style table referenced by `shippedIr`, as it ships.
  * @param locale - The locale it formats in (`en` for an English-marker entry).
  * @param formats - Resolved named styles.
  * @returns The failures, the arms not reached and the number of format calls.
@@ -151,7 +199,7 @@ function dryFormat(
     pass: Failure["pass"],
     ir: IrEntry,
     styles: CatalogStyles,
-    values: Samples
+    values: SampleRecord
   ): string | undefined => {
     formatted += 1;
     try {
@@ -161,7 +209,7 @@ function dryFormat(
         locale,
         TIME_ZONE,
         formats,
-        Object.fromEntries(values) satisfies RichValues<string>
+        values satisfies RichValues<string>
       );
 
       return Array.isArray(output) ? output.join("") : output;
@@ -189,35 +237,34 @@ function dryFormat(
     return { ir, styles: localStyles };
   };
 
-  walk(ast, (element) => {
-    if (element.type === 2) {
-      const probe = compileProbe("node", [element]);
-      NUMBER_SAMPLES.forEach((sample) => {
-        if (probe !== undefined) {
-          runIr("node", probe.ir, probe.styles, new Map([[element.value, sample]]));
-        }
-      });
-    } else if (element.type === 3 || element.type === 4) {
-      const probe = compileProbe("node", [element]);
+  const summary: AstSummary = { formatNodes: [], kinds: new Map(), tags: new Set(), arms: [] };
+  inspectAst(ast, [], summary);
 
-      if (probe !== undefined) {
-        runIr("node", probe.ir, probe.styles, new Map([[element.value, SAMPLE_DATE]]));
-      }
+  for (const element of summary.formatNodes) {
+    const probe = compileProbe("node", [element]);
+
+    if (probe === undefined) {
+      continue;
     }
-  });
 
-  const base = new Map<string, Value>([
-    ...[...argumentKinds(ast)].map(([name, kind]) => [name, sampleOf(kind)] as const),
-    ...tagValues(ast),
-  ]);
+    for (const sample of element.type === 2 ? NUMBER_SAMPLES : [SAMPLE_DATE]) {
+      runIr("node", probe.ir, probe.styles, { [element.value]: sample });
+    }
+  }
+
+  const base = {
+    ...Object.fromEntries<Value>(Array.from(summary.kinds, ([name, kind]) => [name, sampleOf(kind)])),
+    ...Object.fromEntries<Value>(Array.from(summary.tags, (tag) => [tag, TAG_RENDERER])),
+  };
+
   runIr("branch", shippedIr, shippedStyles, base);
-  for (const arm of arms(ast)) {
-    const label = arm.map((step) => `${step.select.value}:${step.key}`).join(">");
+
+  for (const arm of summary.arms) {
     const last = arm.at(-1);
     const reach = reachArm(arm, locale);
 
     if (reach._tag === "Unreachable") {
-      unreachable.push({ arm: label, reason: reach.reason });
+      unreachable.push({ arm: armLabel(arm), reason: reach.reason });
       continue;
     }
 
@@ -225,7 +272,8 @@ function dryFormat(
       continue;
     }
 
-    const values = new Map([...base, ...reach.values]);
+    const values = { ...base, ...Object.fromEntries<Value>(reach.values) };
+
     const markedProbe = compileProbe("probe", withMarker(ast, last.select, last.key));
 
     if (markedProbe === undefined) {
@@ -242,7 +290,7 @@ function dryFormat(
     if (!probe.includes(MARKER)) {
       failures.push({
         pass: "probe",
-        reason: `the sample for ${label} rendered another arm (${describe(values)})`,
+        reason: `the sample for ${armLabel(arm)} rendered another arm (${describe(values)})`,
       });
       continue;
     }
@@ -252,50 +300,15 @@ function dryFormat(
     const count = reach.values.get(last.select.value);
 
     if (last.select.type === 6 && count !== undefined && Number.isInteger(count)) {
-      runIr("branch", shippedIr, shippedStyles, new Map([...values, [last.select.value, BigInt(count)]]));
+      runIr("branch", shippedIr, shippedStyles, { ...values, [last.select.value]: BigInt(count) });
     }
   }
 
   return { failures, unreachable, formatted };
 }
 
-function children(element: Element): ReadonlyArray<ReadonlyArray<Element>> {
-  if (element.type === 8) {
-    return [element.children];
-  }
-
-  if (element.type === 5 || element.type === 6) {
-    return Object.values(element.options).map((option) => option.value);
-  }
-
-  return [];
-}
-
-function walk(ast: ReadonlyArray<Element>, visit: (element: Element) => void): void {
-  for (const element of ast) {
-    visit(element);
-    children(element).forEach((nodes) => {
-      walk(nodes, visit);
-    });
-  }
-}
-
-// A number use wins over a plain one: check rejects a message that mixes them, so only the number use is real.
-function argumentKinds(ast: ReadonlyArray<Element>): Map<string, ArgKind> {
-  const kinds = new Map<string, ArgKind>();
-  walk(ast, (element) => {
-    if (element.type === 1) {
-      kinds.set(element.value, kinds.get(element.value) ?? "text");
-    } else if (element.type === 2 || element.type === 6) {
-      kinds.set(element.value, "number");
-    } else if (element.type === 3 || element.type === 4) {
-      kinds.set(element.value, "date");
-    } else if (element.type === 5) {
-      kinds.set(element.value, kinds.get(element.value) ?? "select");
-    }
-  });
-
-  return kinds;
+function armLabel(arm: ReadonlyArray<Step>): string {
+  return arm.map((step) => `${step.select.value}:${step.key}`).join(">");
 }
 
 function sampleOf(kind: ArgKind): Value {
@@ -311,34 +324,6 @@ function sampleOf(kind: ArgKind): Value {
   }
 }
 
-function tagValues(ast: ReadonlyArray<Element>): Samples {
-  const tags = new Map<string, Value>();
-  walk(ast, (element) => {
-    if (element.type === 8) {
-      tags.set(element.value, (chunks) => chunks.join(""));
-    }
-  });
-
-  return tags;
-}
-
-type Step = { readonly select: Extract<Element, { type: 5 | 6 }>; readonly key: string };
-
-// Every arm of every plural and select, each with the arms enclosing it.
-function arms(ast: ReadonlyArray<Element>, path: ReadonlyArray<Step> = []): Array<ReadonlyArray<Step>> {
-  return ast.flatMap((element) => {
-    if (element.type === 5 || element.type === 6) {
-      return Object.entries(element.options).flatMap(([key, option]) => {
-        const here = [...path, { select: element, key }];
-
-        return [here, ...arms(option.value, here)];
-      });
-    }
-
-    return element.type === 8 ? arms(element.children, path) : [];
-  });
-}
-
 type Reach =
   | { readonly _tag: "Reached"; readonly values: ReadonlyMap<string, string | number> }
   | { readonly _tag: "Unreachable"; readonly reason: UnreachableReason };
@@ -348,9 +333,7 @@ type Reach =
 function reachArm(arm: ReadonlyArray<Step>, locale: string): Reach {
   const values = new Map<string, string | number>();
   for (const [name, steps] of Map.groupBy(arm, (step) => step.select.value)) {
-    const value = candidates(steps).find((candidate) =>
-      steps.every((step) => selects(step, candidate, locale))
-    );
+    const value = findCandidate(steps, locale);
 
     if (value === undefined) {
       return { _tag: "Unreachable", reason: unreachedReason(steps, locale) };
@@ -360,6 +343,51 @@ function reachArm(arm: ReadonlyArray<Step>, locale: string): Reach {
   }
 
   return { _tag: "Reached", values };
+}
+
+// The first value, of each step's candidates in turn, that selects every step's arm.
+function findCandidate(steps: ReadonlyArray<Step>, locale: string): string | number | undefined {
+  const selectors = steps.map((step) => selector(step, locale));
+  const triedOffsets = new Set<number>();
+
+  for (const { select } of steps) {
+    for (const candidate of candidates(select, triedOffsets)) {
+      if (selectors.every((selects) => selects(candidate))) {
+        return candidate;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+// Values to try for one argument, as they are needed: every select key but `other` and one matching none, or every
+// `=N` and each category candidate, relative to the plural's offset (swept once per distinct offset per search).
+function* candidates(select: Step["select"], triedOffsets: Set<number>): Generator<string | number> {
+  const keys = Object.keys(select.options);
+
+  if (select.type === 5) {
+    yield* keys.filter((key) => key !== "other");
+    yield NO_MATCH;
+
+    return;
+  }
+
+  for (const key of keys) {
+    if (key.startsWith("=")) {
+      yield Number(key.slice(1));
+    }
+  }
+
+  if (triedOffsets.has(select.offset)) {
+    return;
+  }
+
+  triedOffsets.add(select.offset);
+
+  for (const difference of DIFFERENCES) {
+    yield difference + select.offset;
+  }
 }
 
 // Why no candidate selects every step on one argument.
@@ -412,44 +440,23 @@ function isCategoryDisjoint(steps: ReadonlyArray<Step>, locale: string): boolean
     );
 }
 
-// Values to try for one argument: every select key and one matching none, every `=N`, and each plural's category
-// candidates, relative to its offset.
-function candidates(steps: ReadonlyArray<Step>): Array<string | number> {
-  return [
-    ...new Set(
-      steps.flatMap(({ select }): Array<string | number> => {
-        const keys = Object.keys(select.options);
-
-        if (select.type === 5) {
-          return [...keys.filter((key) => key !== "other"), NO_MATCH];
-        }
-
-        return [
-          ...keys.filter((key) => key.startsWith("=")).map((key) => Number(key.slice(1))),
-          ...DIFFERENCES.map((difference) => difference + select.offset),
-        ];
-      })
-    ),
-  ];
-}
-
-// Whether the runtime selects the step's arm for `value`: a select takes its key or else `other`; a plural takes
+// Whether the runtime selects the step's arm for a value: a select takes its key or else `other`; a plural takes
 // `=value`, else the category of value minus offset (`Number(value)`, as the runtime reads numeric text; other text,
 // which only an `ArgumentKindConflict` message samples, the runtime rejects), else `other`.
-function selects({ select, key }: Step, value: string | number, locale: string): boolean {
+function selector({ select, key }: Step, locale: string): (value: string | number) => boolean {
+  const picks = (chosen: string): boolean =>
+    (Object.hasOwn(select.options, chosen) ? chosen : "other") === key;
+
   if (select.type === 5) {
-    const chosen = Object.hasOwn(select.options, String(value)) ? String(value) : "other";
-
-    return chosen === key;
+    return (value) => picks(String(value));
   }
 
-  if (Object.hasOwn(select.options, `=${value}`)) {
-    return key === `=${value}`;
-  }
+  const rules = pluralRules(locale, select.pluralType);
 
-  const category = pluralRules(locale, select.pluralType).select(Number(value) - select.offset);
-
-  return (Object.hasOwn(select.options, category) ? category : "other") === key;
+  return (value) =>
+    Object.hasOwn(select.options, `=${value}`)
+      ? key === `=${value}`
+      : picks(rules.select(Number(value) - select.offset));
 }
 
 // The search asks thousands of times per message; one Intl.PluralRules per locale and type serves them all.
@@ -503,8 +510,8 @@ function literal(value: string): Element {
 }
 
 // The samples a failure was formatted with, for its message (tag renderers left out).
-function describe(values: Samples): string {
-  return [...values]
+function describe(values: SampleRecord): string {
+  return Object.entries(values)
     .flatMap(([name, value]) =>
       // oxlint-disable-next-line unicorn/no-instanceof-builtins -- the samples are built in this module, in this realm
       value instanceof Function

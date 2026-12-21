@@ -259,7 +259,7 @@ export function hashKey(key: string): string {
   const hash = (4294967296 * (2097151 & h2) + (h1 >>> 0)) % HASH_SPACE;
   const text = hash.toString(36).padStart(HASH_LENGTH, "0");
 
-  // The oldest eighth at once, as icu-cache's `setBounded` evicts (this module imports nothing, so Node loads it from
+  // The oldest eighth at once, as `setBounded` evicts (this module imports nothing, so Node loads it from
   // source for the lint plugin): one iterator per `HASHES_EVICT` new keys, never one that walks every earlier deletion.
   if (hashes.size >= HASHES_LIMIT) {
     let evict = HASHES_EVICT;

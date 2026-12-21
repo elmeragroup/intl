@@ -1,10 +1,10 @@
 # po-parser conformance suite
 
-`PoText` (`src/po-text.ts`), the tools' PO codec, replaced the `po-parser` 2.2.0 dependency. Its behaviour is held to
+The tools' PO codec (`src/po-codec.ts`) replaced the `po-parser` 2.2.0 dependency. Its behaviour is held to
 three oracles:
 
 - `po-parser.test.ts`: po-parser's own test suite (`src/POParser.test.ts` at 2.2.0), ported with its expected output
-  verbatim and run against `PoText` through `po-parser-shape.ts`. Its inline snapshots are exact strings here, so a
+  verbatim and run against the codec through `po-parser-shape.ts`. Its inline snapshots are exact strings here, so a
   snapshot update cannot rewrite them.
 - `recorded.test.ts`: `po-parser-2.2.0.json`, recorded with po-parser 2.2.0 and GNU msgcat 1.0 over 91 PO texts: the
   repo's catalogs, every input of po-parser's suite, the GNU msgcat cases `test/cli.test.ts` holds (and, for the five
@@ -16,7 +16,7 @@ three oracles:
   replaces); `current`, what `parsePo` returned; and `msgcat`, GNU msgcat 1.0's exit status and output (for the GNU
   cases, run on the input with a UTF-8 charset header, as `msgcat.input` records, so msgcat reads every entry and exits
   0). Each input is decoded once. Every GNU case, and only a GNU case, carries `msgcat.entries`, and the entries read from its input, with their comments and flags (less `ignore-same`, which msgcat drops; flags in code-point order), must equal them: msgcat's output with obsolete entries removed by GNU msgattrib, read by po-parser 2.2.0, never by this codec. It also records po-parser's `serialize` of 6 catalogs and `formatPo`'s output for 2 entry sets.
-- `../po-text.test.ts`: a round-trip property over documents `Arbitrary.schema` generates: written and read back, each
+- `../po-codec.test.ts`: a round-trip property over documents `Arbitrary.schema` generates: written and read back, each
   comes back unchanged (500 runs).
 
 The ported cases and the recorded outputs are po-parser's, used under its MIT license: see
@@ -24,16 +24,16 @@ The ported cases and the recorded outputs are po-parser's, used under its MIT li
 
 ## The mapping
 
-`po-parser-shape.ts` exposes `POParser.parse` and `POParser.serialize` over `PoText`:
+`po-parser-shape.ts` exposes `POParser.parse` and `POParser.serialize` over the codec:
 
-| po-parser                                                      | `PoDocument`                                                 |
-| -------------------------------------------------------------- | ------------------------------------------------------------ |
-| `meta` (absent when the file has none)                         | `header` (absent when the file has none)                     |
-| `messages` (absent when empty)                                 | `messages` (empty)                                           |
-| `msgctxt` / `msgid` / `msgstr`                                 | `context` / `id` / `translation`                             |
-| `references`, `extractedComments`, `flags` (absent when empty) | the same names (empty)                                       |
-| a `#,` line with no flags: `flags: []`                         | no flags                                                     |
-| a thrown `Error` with po-parser's message                      | a decode failure whose message contains it, after `line N: ` |
+| po-parser                                                      | `PoDocument`                                              |
+| -------------------------------------------------------------- | --------------------------------------------------------- |
+| `meta` (absent when the file has none)                         | `header` (absent when the file has none)                  |
+| `messages` (absent when empty)                                 | `messages` (empty)                                        |
+| `msgctxt` / `msgid` / `msgstr`                                 | `context` / `id` / `translation`                          |
+| `references`, `extractedComments`, `flags` (absent when empty) | the same names (empty)                                    |
+| a `#,` line with no flags: `flags: []`                         | no flags                                                  |
+| a thrown `Error` with po-parser's message                      | a read failure whose reason contains it, after `line N: ` |
 
 ## Ledger
 

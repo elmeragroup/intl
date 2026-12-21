@@ -1,11 +1,10 @@
 import * as Arbitrary from "effect/Arbitrary";
 import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { expect, it } from "vitest";
 
+import { readPoDocument, writePoDocument } from "../src/po-codec.ts";
 import { PoDocument } from "../src/po-document.ts";
-import { PoText } from "../src/po-text.ts";
 
 // The documents PO text writes on one line each and reads back as written. Outside them a value changes on the way:
 // a `#:` path loses its spaces at the ends and splits at `:`, a comment or flag is trimmed and split at `,`, an empty
@@ -44,22 +43,20 @@ const CanonicalDocument = Schema.Struct({
   ),
 });
 
-const decode = Schema.decodeResult(PoText);
-const encode = Schema.encodeSync(PoText);
 // Structural equality as the document schema defines it, independent of the codec.
 const equivalent = Schema.toEquivalence(PoDocument);
 const RUNS = 500;
 
-// Unit under test: the PoText codec. Oracle: the generated document itself: written and read back, it must come back
+// Unit under test: the PO codec, its reader of its writer's text. Oracle: the generated document itself: written and read back, it must come back
 // unchanged, escapes, unicode and every comment kind included.
 it("reads back every document it writes", async () => {
   const result = await Effect.runPromise(
     Arbitrary.checkEffect(
       Arbitrary.schema(CanonicalDocument),
       (document) => {
-        const decoded = decode(encode(document));
+        const read = readPoDocument(writePoDocument(document));
 
-        return Result.isSuccess(decoded) && equivalent(decoded.success, document);
+        return read._tag === "Ok" && equivalent(read.document, document);
       },
       { runs: RUNS }
     )
@@ -69,40 +66,23 @@ it("reads back every document it writes", async () => {
   expect(result._tag === "Passed" ? result.runs : 0).toBe(RUNS);
 });
 
-// Unit under test: the PoText writer. Oracle: the count the test states: one `#:` line per reference, however many.
+// Unit under test: the PO codec's writer. Oracle: the count the test states: one `#:` line per reference, however many.
 // A message used in more files than a call's argument limit (about 125,000 in V8) is still written.
 it("writes a message with 200,000 references", () => {
   const references = Array.from({ length: 200_000 }, (_, index) => ({ path: `src/page-${index}.tsx` }));
-  const text = encode({
+  const text = writePoDocument({
     messages: [{ id: "Hi", translation: "Hei", references, extractedComments: [], flags: [] }],
   });
 
   expect(text.split("\n").filter((line) => line.startsWith("#: "))).toHaveLength(200_000);
 });
 
-// Unit under test: the PoText reader. Oracle: Number.parseInt, which the ported reader read a line with: a line past
+// Unit under test: the PO codec's reader. Oracle: Number.parseInt, which the ported reader read a line with: a line past
 // Number's range is Infinity, kept as the reference's line rather than failing the file.
 it("reads a reference line past Number's range", () => {
-  const decoded = decode(`#: src/a.tsx:${"9".repeat(400)}\nmsgid "Hi"\nmsgstr "Hei"\n`);
+  const read = readPoDocument(`#: src/a.tsx:${"9".repeat(400)}\nmsgid "Hi"\nmsgstr "Hei"\n`);
 
-  expect(
-    Result.isSuccess(decoded) ? decoded.success.messages[0]?.references : decoded.failure.message
-  ).toEqual([{ path: "src/a.tsx", line: Number.POSITIVE_INFINITY }]);
-});
-
-// Unit under test: PoText's decode failure. Oracle: Schema's own contract for `reportInput: true`, under which every
-// issue keeps the input it rejected, and without which none does.
-it("keeps the rejected text on its issue only when asked to", () => {
-  const text = 'msgid "unclosed';
-  const reported = decode(text, { reportInput: true });
-  const plain = decode(text);
-  const issueOf = (result: typeof plain) =>
-    Result.isFailure(result) && result.failure.issue._tag === "Encoding"
-      ? result.failure.issue.issue
-      : undefined;
-
-  expect(Result.isFailure(reported) ? reported.failure.message : undefined).toContain("line 1: ");
-  expect(issueOf(reported)).toMatchObject({ _tag: "InvalidValue", input: text });
-  expect(issueOf(plain)).toMatchObject({ _tag: "InvalidValue" });
-  expect(Object.hasOwn(issueOf(plain) ?? {}, "input")).toBe(false);
+  expect(read._tag === "Ok" ? read.document.messages[0]?.references : read.reason).toEqual([
+    { path: "src/a.tsx", line: Number.POSITIVE_INFINITY },
+  ]);
 });

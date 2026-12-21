@@ -6,7 +6,7 @@ import recording from "./po-parser-2.2.0.json" with { type: "json" };
 import type { Catalog, Entry } from "./po-parser-shape.ts";
 import POParser from "./po-parser-shape.ts";
 
-// Unit under test: the PoText codec, and parsePo/formatPo over it. Oracle: po-parser-2.2.0.json, recorded with
+// Unit under test: the PO codec (po-codec.ts), and parsePo/formatPo over it. Oracle: po-parser-2.2.0.json, recorded with
 // po-parser 2.2.0 and GNU msgcat 1.0, per input:
 // - `parsed`/`throws` and `serialized`: po-parser 2.2.0 itself;
 // - `dialect`, only where it differs from `parsed`/`throws`: po-parser on the GNU msgcat entries `parsePo` rewrote its

@@ -394,4 +394,60 @@ describe("negotiateLocale", () => {
       expect(call).toThrow(`"${name}"`);
     }
   });
+
+  // Oracle: `negotiateLocale` validates aliases and reads locales freshly when objects mutate or use accessors.
+  it("revalidates aliases after enumerable key replacement and reads live accessors on frozen locales", () => {
+    const aliases = { no: "nb" } as const satisfies Record<string, "nb">;
+    expect(negotiateLocale("no", SHIPPED, { aliases })).toBe("nb");
+
+    Object.defineProperty(aliases, "no", { enumerable: false, value: "nb" });
+    Reflect.set(aliases, "*", "nb");
+    expect(() => negotiateLocale("no", SHIPPED, { aliases })).toThrow(RangeError);
+
+    let current = "sv";
+    const dynamicLocales: Array<string> = [];
+    Object.defineProperty(dynamicLocales, 0, {
+      enumerable: true,
+      configurable: false,
+      get: () => current,
+    });
+    Object.freeze(dynamicLocales);
+
+    const first = negotiateLocale("sv, fi;q=0.5", dynamicLocales);
+    current = "fi";
+    const second = negotiateLocale("sv, fi;q=0.5", dynamicLocales);
+
+    const nullAliasesOptions = { aliases: { no: "nb" as const } };
+    Reflect.set(nullAliasesOptions, "aliases", null);
+    const deletingAliases = {
+      get no(): "nb" {
+        Reflect.deleteProperty(this, "nn");
+
+        return "nb";
+      },
+      nn: "nb" as const,
+    };
+    const customIterLocales = ["fi"];
+    Object.defineProperty(customIterLocales, Symbol.iterator, {
+      *value() {
+        yield "sv";
+      },
+    });
+
+    // One list, then the same texts in the same order with two of them an alias instead of locales.
+    const shrinking = ["nb", "no", "nb"];
+    const asLocale = negotiateLocale("no", shrinking);
+    shrinking.length = 1;
+    const asAlias = negotiateLocale("no", shrinking, { aliases: { no: "nb" } });
+
+    expect([
+      first,
+      second,
+      asLocale,
+      asAlias,
+      negotiateLocale("sv", SHIPPED, nullAliasesOptions),
+      negotiateLocale("no", ["nb"], { aliases: deletingAliases }),
+      negotiateLocale("sv, fi;q=0.5", customIterLocales),
+    ]).toEqual(["sv", "fi", "no", "nb", "sv", "nb", "sv"]);
+  });
 });

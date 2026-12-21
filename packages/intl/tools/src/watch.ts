@@ -373,22 +373,31 @@ function syncStep(pipeline: Pipeline, catalogSync: CatalogSync["Service"]) {
 const catalogBaseline = /* @__PURE__ */ Effect.fnUntraced(function* (
   pipeline: Pipeline,
   path: string,
-  alias: boolean,
+  first: { readonly alias: boolean; readonly retried: boolean },
   refresh: Effect.Effect<void>
 ) {
   const compareRecord =
-    alias || Deferred.isDoneUnsafe(pipeline.readingCatalogs) || Deferred.isDoneUnsafe(pipeline.firstSynced);
+    first.alias ||
+    Deferred.isDoneUnsafe(pipeline.readingCatalogs) ||
+    Deferred.isDoneUnsafe(pipeline.firstSynced);
+  // Without a read or a record (for example after an I/O failure), the first stamp is our only evidence. Replacing it
+  // could swallow a repair made just after that sample. But a first sample that changed while it was taken settled on
+  // a revision no sync may have seen (a directory replaced by a valid PO between its stat and its link lookup), so
+  // adopting it could swallow that repair instead: compare, and let the sync tell.
+  const unrecorded = first.retried ? ("compare" as const) : ("sampled" as const);
   yield* Deferred.await(pipeline.firstSynced);
   const shouldRefresh = yield* pipeline.syncing.withPermit(
     Effect.gen(function* () {
+      // A retried first sample refreshes too: comparing admits a sync of the revision there now, so the follower's
+      // baseline must be that revision, not the first sample's. Refreshing on the path below keeps the pending entry,
+      // so a sync that reads the catalog while the refresh runs is its evidence, not reported again.
       if (
+        first.retried ||
         pipeline.pending.get(path) !== undefined ||
         (compareRecord && (yield* Ref.get(pipeline.record)) !== NO_RECORD)
       ) {
         return true;
       }
-      // Without a read or a record (for example after an I/O failure), the first stamp is
-      // our only evidence. Replacing it could swallow a repair made just after that sample.
       pipeline.pending.delete(path);
       return false;
     })
@@ -413,7 +422,7 @@ const catalogBaseline = /* @__PURE__ */ Effect.fnUntraced(function* (
         return "compare" as const;
       }
       if (observation === undefined) {
-        return "sampled" as const;
+        return unrecorded;
       }
       return observation.read?.missing === true ? ("missing" as const) : ("refreshed" as const);
     })
@@ -497,6 +506,15 @@ type Scopes = {
   readonly workers: Scope.Closeable;
 };
 
+// The watch's end as a waiter sees it, told apart from whatever else a `waiting` race may give.
+class WatchEnded {
+  readonly exit: Exit.Exit<void>;
+
+  constructor(exit: Exit.Exit<void>) {
+    this.exit = exit;
+  }
+}
+
 /**
  * A watch's outcome, `ended`, handed to whoever takes `done`, who then owns reporting it; `unclaimed` is what a scope's
  * close ends as: the outcome, unless a caller took it, so an interrupted caller never hides a defect. The outcome has
@@ -510,7 +528,7 @@ type Scopes = {
  * @param ended - Waits for the watch's end, and ends as it did.
  * @returns `done` and `claiming`, for the callers, and `unclaimed`, for the scope's close.
  */
-export function handOff(ended: Effect.Effect<void>) {
+export function handOff(ended: Effect.Effect<Exit.Exit<void>>) {
   // Whether a caller took the outcome, so the scope's close reports nothing; and whether the close reported it, so a
   // caller who takes it after the close takes nothing. Each is decided in one synchronous step.
   let delivered = false;
@@ -519,30 +537,34 @@ export function handOff(ended: Effect.Effect<void>) {
   const claims = new Set<Deferred.Deferred<void>>();
   const claiming = <A, E, R>(
     declines: () => boolean,
-    waiting: (end: Effect.Effect<void>) => Effect.Effect<A, E, R>
-  ) => {
-    const end = Effect.exit(ended).pipe(
-      Effect.flatMap((exit) =>
-        Effect.suspend(() => {
-          if (declines() || reported) {
-            return Effect.void;
-          }
-
-          delivered = true;
-
-          return exit;
-        }).pipe(Effect.uninterruptible)
-      )
-    );
-
-    // The claim and its release in one uninterruptible step, so no interruption lands between them and leaves a claim
-    // the scope's close would wait on for ever; only the wait itself is interruptible.
-    return Effect.uninterruptibleMask((restore) =>
+    waiting: (end: Effect.Effect<WatchEnded>) => Effect.Effect<A | WatchEnded, E, R>,
+    onCleanEnd: () => A
+  ) =>
+    // The claim, delivery commit, and release run uninterruptibly; only `waiting` itself is interruptible. `ended`
+    // succeeds with the watch's `Exit` value so an interrupted waiter never observes a failure before committing
+    // ownership; failure is replayed only after `delivered = true` commits uninterruptibly.
+    Effect.uninterruptibleMask((restore) =>
       Effect.suspend(() => {
         const claim = Deferred.makeUnsafe<void>();
         claims.add(claim);
+        const end: Effect.Effect<WatchEnded> = ended.pipe(Effect.map((exit) => new WatchEnded(exit)));
 
         return restore(waiting(end)).pipe(
+          Effect.flatMap((result): Effect.Effect<A> => {
+            if (!(result instanceof WatchEnded)) {
+              return Effect.succeed(result);
+            }
+
+            if (declines() || reported || delivered) {
+              return Effect.succeed(onCleanEnd());
+            }
+
+            delivered = true;
+
+            return Exit.isSuccess(result.exit)
+              ? Effect.succeed(onCleanEnd())
+              : Effect.failCause(result.exit.cause);
+          }),
           Effect.ensuring(
             Effect.sync(() => {
               claims.delete(claim);
@@ -552,15 +574,15 @@ export function handOff(ended: Effect.Effect<void>) {
         );
       })
     );
-  };
 
   return {
     done: claiming(
       () => false,
-      (end) => end
+      (end) => end,
+      () => undefined
     ),
     claiming,
-    unclaimed: Effect.exit(ended).pipe(
+    unclaimed: ended.pipe(
       Effect.flatMap((exit) =>
         Effect.forEach([...claims], Deferred.await, { discard: true }).pipe(
           Effect.andThen(
@@ -598,7 +620,7 @@ const ownedStop = /* @__PURE__ */ Effect.fnUntraced(function* <R>(
 ) {
   // A worker's defect: it halts the watch, and the stop ends with it.
   let defect: Cause.Cause<never> | undefined;
-  const finished = yield* Deferred.make<void>();
+  const finished = yield* Deferred.make<Exit.Exit<void>>();
   // The stop's outcome, for `done`'s caller or a start that failed with it.
   const outcome = handOff(Deferred.await(finished));
   const shutdown = Effect.fnUntraced(
@@ -614,8 +636,11 @@ const ownedStop = /* @__PURE__ */ Effect.fnUntraced(function* <R>(
 
       return yield* closed;
     },
-    Deferred.into(finished),
-    Effect.uninterruptible
+    (effect) =>
+      Effect.exit(effect).pipe(
+        Effect.flatMap((exit) => Deferred.succeed(finished, exit)),
+        Effect.uninterruptible
+      )
   );
   const fibers = yield* Effect.acquireRelease(
     Effect.gen(function* () {
@@ -636,6 +661,8 @@ const ownedStop = /* @__PURE__ */ Effect.fnUntraced(function* <R>(
     writing: fibers.writing,
     // Waits for the stop, then hands its outcome to the caller.
     done: outcome.done,
+    // Races startup against the stop without losing the outcome when the other branch wins.
+    claiming: outcome.claiming,
     // A worker whose defect halts the watch, the stop then ending with it.
     supervised: <A>(worker: Effect.Effect<void, never, A>) =>
       worker.pipe(
@@ -724,6 +751,11 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
 
     for (const change of item.changes) {
       const queue = change.path === null ? undefined : notifications.get(change.path);
+      // The catalog's one slot keeps a genuine edit over a pending `rename`: the follow may suppress that `rename` as
+      // a delayed duplicate of a transition already delivered, and a dropped `change` would be lost with it.
+      if (queue !== undefined && change.event === "change" && Queue.isFullUnsafe(queue)) {
+        Queue.takeUnsafe(queue);
+      }
       Queue.offerUnsafe(queue ?? pipeline.intake, change);
     }
   };
@@ -745,6 +777,7 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
           followCatalogPath(
             path,
             mode._tag === "poll" ? mode.intervalMs : 250,
+            mode._tag,
             events,
             (change) => {
               if (!isHalted()) {
@@ -805,7 +838,11 @@ export const watchCatalogs = /* @__PURE__ */ Effect.fn("elmera-intl.watch.start"
     yield* owned.supervised(worker).pipe(Effect.forkIn(workers));
   }
   // Until the first sync is queued, or the stop has run: then the start ends as the stop did.
-  yield* Effect.raceFirst(Deferred.await(pipeline.firstSynced), owned.done);
+  yield* owned.claiming(
+    () => false,
+    (end) => Effect.raceFirst(Deferred.await(pipeline.firstSynced), end),
+    () => undefined
+  );
 
   return {
     done: owned.done,

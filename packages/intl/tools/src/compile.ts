@@ -3,9 +3,9 @@
 // alike, and nothing is written to disk: the PO is the only checked-in catalog, so no task needs a generate step
 // ordered first.
 //
-// The artifact is validated, not the parse: every emitted entry goes through `compileMessage` (compile-message.ts),
-// which round-trips it through JSON as it ships and dry-formats it through the runtime's own evaluator, so a
-// translation that would throw at runtime fails the compile instead.
+// The artifact is validated, not the parse: a plain literal statically, every other emitted entry through
+// `compileMessage` (compile-message.ts), which checks it ships through JSON unchanged and dry-formats it through the
+// runtime's own evaluator, so a translation that would throw at runtime fails the compile instead.
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
@@ -21,7 +21,7 @@ import { hashKey, keyOf } from "@elmeragroup/intl/internal/message";
 import { createStyleTable } from "./compile-ir";
 import type { UnreachableReason } from "./compile-message";
 import { compileMessage } from "./compile-message";
-import { parseIcu } from "./icu-parse";
+import { isValidIcuLocale, parseIcu } from "./icu-parse";
 import { parsePo } from "./po";
 import { decodeUtf8, notUtf8Problem } from "./utf8";
 
@@ -69,7 +69,7 @@ export type Compiled = {
   readonly omitted: number;
   /** Plural and select arms the branch pass does not reach, each with why. The node pass still formats their nodes. */
   readonly unreachable: ReadonlyArray<UnreachableArm>;
-  /** Dry-format calls made. */
+  /** Validation samples: dry-format calls made, and one for each plain literal validated statically without one. */
   readonly formatted: number;
 };
 
@@ -130,6 +130,7 @@ export function compileCatalog(
   const unreachable: Array<UnreachableArm> = [];
   const styleTable = createStyleTable();
   const resolvedFormats = resolveFormats(options.formats);
+  const localeValid = isValidIcuLocale(locale);
   let omitted = 0;
   let formatted = 0;
   for (const entry of parsed.file.entries) {
@@ -151,6 +152,19 @@ export function compileCatalog(
     const isEnglish = locale !== SOURCE_LOCALE && entry.translation === "";
     const text = locale === SOURCE_LOCALE || isEnglish ? entry.source : entry.translation;
     const formatLocale = isEnglish ? SOURCE_LOCALE : locale;
+    // A well-formed literal (no ICU syntax) in a locale ICU accepts parses to itself, ships through JSON as it is and
+    // formats once with no failure or arm, so it skips the parse. An English fallback's is its source, left out.
+    if ((isEnglish || localeValid) && isLiteralSource(text) && text.isWellFormed()) {
+      formatted += 1;
+
+      if (text === entry.source) {
+        omitted += 1;
+      } else {
+        entries.push([hash, text]);
+      }
+
+      continue;
+    }
     const problem = (pass: CompilePass, reason: string) => {
       problems.push({ key, pass, reason, english: isEnglish || locale === SOURCE_LOCALE });
     };

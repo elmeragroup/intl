@@ -1,11 +1,8 @@
-// po-parser 2.2.0's API over `PoText`, so its tests and recorded outputs run against our codec unchanged. The mapping
+// po-parser 2.2.0's API over the PO codec (po-codec.ts), so its tests and recorded outputs run against our codec unchanged. The mapping
 // (README.md): `msgctxt`/`msgid`/`msgstr` are `context`/`id`/`translation`; `meta` is `header`; an array or `meta`
 // po-parser leaves out is an empty one here; a failure is thrown with our message, which contains po-parser's.
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
-
+import { readPoDocument, writePoDocument } from "../../src/po-codec.ts";
 import type { PoDocument } from "../../src/po-document.ts";
-import { PoText } from "../../src/po-text.ts";
 
 /** One message as po-parser shapes it. */
 export type Entry = {
@@ -19,9 +16,6 @@ export type Entry = {
 
 /** A file as po-parser shapes it. */
 export type Catalog = { meta?: Record<string, string>; messages?: Array<Entry> };
-
-const decode = Schema.decodeResult(PoText);
-const encode = Schema.encodeSync(PoText);
 
 type Document = typeof PoDocument.Type;
 
@@ -77,33 +71,33 @@ function documentOf(catalog: Catalog): Document {
 }
 
 /**
- * Decode PO text and shape it as po-parser does.
+ * Read PO text and shape it as po-parser does.
  *
  * @param content - PO text.
  * @returns The catalog.
  * @throws The codec's failure, as po-parser throws.
  */
 function parse(content: string): Catalog {
-  const decoded = decode(content);
+  const read = readPoDocument(content);
 
-  if (Result.isFailure(decoded)) {
-    throw new Error(decoded.failure.message);
+  if (read._tag === "Err") {
+    throw new Error(read.reason);
   }
 
-  return catalogOf(decoded.success);
+  return catalogOf(read.document);
 }
 
 /**
- * Encode a catalog shaped as po-parser shapes it.
+ * Write a catalog shaped as po-parser shapes it.
  *
  * @param catalog - The catalog.
  * @returns PO text.
  */
 function serialize(catalog: Catalog): string {
-  return encode(documentOf(catalog));
+  return writePoDocument(documentOf(catalog));
 }
 
-/** po-parser's default export, over `PoText`. */
+/** po-parser's default export, over the PO codec. */
 const POParser = { parse, serialize };
 
 export default POParser;

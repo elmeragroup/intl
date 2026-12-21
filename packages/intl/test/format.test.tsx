@@ -93,8 +93,8 @@ describe("format", () => {
     expect(reports).toEqual([]);
   });
 
-  // Oracle: Intl.NumberFormat reads `maximumFractionDigits: null` as 0 and rejects `Infinity` (a RangeError), so a
-  // formatter one made must never serve the other, whichever the process built first.
+  // Oracle: Intl.NumberFormat reads `maximumFractionDigits: null` as 0 and `true` as 1, and rejects `Infinity` and the
+  // text "true" (a RangeError), so a formatter one made must never serve another, whichever the process built first.
   it("never serves a formatter built for options Intl tells apart", () => {
     const reports: Array<string> = [];
     const intl = createIntl({
@@ -115,6 +115,17 @@ describe("format", () => {
     );
     expect(intl.format.number(1.5, "unbounded")).toBe("1.5");
     expect(reports).toHaveLength(1);
+
+    // @ts-expect-error a boolean is no digit count; an untyped caller passes it anyway
+    expect(intl.format.number(1.25, { maximumFractionDigits: true })).toBe(
+      // @ts-expect-error as above, for the oracle
+      new Intl.NumberFormat("en", { maximumFractionDigits: true }).format(1.25)
+    );
+    // @ts-expect-error text is no digit count; an untyped caller passes it anyway
+    expect(() => new Intl.NumberFormat("en", { maximumFractionDigits: "true" })).toThrow(RangeError);
+    // @ts-expect-error as above
+    expect(intl.format.number(1.25, { maximumFractionDigits: "true" })).toBe("1.25");
+    expect(reports).toHaveLength(2);
   });
 
   // Oracle: Intl.NumberFormat on each options object as given. Intl converts a boxed string to its text and an array
@@ -286,7 +297,8 @@ describe("format", () => {
     expect([format.number(0.25, Percent), format.number(0.25, "share")]).toEqual([own, own]);
   });
 
-  it("falls back to String(values) for a list with a missing format", () => {
+  // `toString` is a name on every object's prototype, so it is missing too.
+  it("falls back to String(value) for a missing format", () => {
     const { format } = createIntl({
       locale: "en",
       catalog: english(),
@@ -294,10 +306,76 @@ describe("format", () => {
       onError: () => undefined,
     });
 
-    expect([format.list("ab", "missing"), format.list(new Set(["apple", "banana"]), "missing")]).toEqual([
-      "ab",
-      "[object Set]",
+    expect([
+      format.list("ab", "missing"),
+      format.list(new Set(["apple", "banana"]), "missing"),
+      format.number(1234.5, "toString"),
+    ]).toEqual(["ab", "[object Set]", "1234.5"]);
+  });
+
+  // Oracle: format.list reports any formatting error (including non-iterable values from untyped callers and throwing
+  // iterables) as FormatFailed and falls back to String(values) rather than throwing uncaught.
+  it("reports FormatFailed and falls back to String(values) for non-iterable or throwing list inputs", () => {
+    const reported: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, key) => {
+        reported.push({ tag: "_tag" in error ? String(error._tag) : undefined, key });
+      },
+    });
+    const badIterable: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw new Error("iterator boom");
+      },
+    };
+
+    // @ts-expect-error untyped non-iterable input reaches format.list at runtime
+    expect(format.list(42)).toBe("42");
+    expect(format.list(badIterable)).toBe("[object Object]");
+    expect(reported).toEqual([
+      { tag: "FormatFailed", key: "format.list" },
+      { tag: "FormatFailed", key: "format.list" },
     ]);
+  });
+
+  // Oracle: the error boundary's contract, that format.list never throws past it: an array whose element getter
+  // throws fails its read once (reported as FormatFailed), and its `String(values)` fallback, whose `join` reads the
+  // element again, throws too, so the fallback is empty. A throwing onError still propagates, as for every input.
+  it("falls back to empty text when String(values) throws too, and lets a throwing onError through", () => {
+    const failing = (): Array<string> => {
+      const values = ["a", "b"];
+      Object.defineProperty(values, 1, {
+        get() {
+          throw new Error("element boom");
+        },
+      });
+
+      return values;
+    };
+    const reported: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, key) => {
+        reported.push({ tag: "_tag" in error ? String(error._tag) : undefined, key });
+      },
+    });
+    const throwingIntl = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error) => {
+        throw error;
+      },
+    });
+
+    expect([format.list(failing()), reported]).toEqual(["", [{ tag: "FormatFailed", key: "format.list" }]]);
+    expect(() => throwingIntl.format.list(failing())).toThrow(
+      expect.objectContaining({ _tag: "FormatFailed" })
+    );
   });
 
   // Oracle: a throwing onError on a missing named format propagates once as FormatNotFound, never caught and
@@ -369,5 +447,75 @@ describe("format", () => {
       client: ["5. mars 2026 kl. 00:30:00", "00:30", "1\u00A0234,567891", "a, b og c", "for 2 timer siden"],
       server: client,
     });
+  });
+
+  // Oracle: `@elmeragroup/intl`'s `FormatFailed` error-boundary contract (caught and reported via `onError` with
+  // `String(values)` fallback for non-iterables, `undefined`, null-prototype throws, and errors whose `message`
+  // getter throws), plus `next-intl` v4.14.9's evaluation order consuming the iterable before reading options.
+  it("reports FormatFailed for invalid/throwing list inputs and consumes valid iterables before reading options", () => {
+    const reported: Array<{ readonly tag: string | undefined; readonly key: string }> = [];
+    const { format } = createIntl({
+      locale: "en",
+      catalog: english(),
+      timeZone: OSLO,
+      onError: (error, key) => {
+        reported.push({ tag: "_tag" in error ? String(error._tag) : undefined, key });
+      },
+    });
+
+    const untyped = { values: ["a"] };
+    Reflect.set(untyped, "values", undefined);
+    const undefinedResult = format.list(untyped.values);
+    const nullProtoThrowing: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw Object.create(null);
+      },
+    };
+    const badMessageError = new Error("ignored");
+    Object.defineProperty(badMessageError, "message", {
+      get() {
+        throw new Error("message getter exploded");
+      },
+    });
+    const getterThrowing: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw badMessageError;
+      },
+    };
+    const symbolMessageError = new Error("ignored");
+    Reflect.set(symbolMessageError, "message", Symbol("boom"));
+    const symbolThrowing: Iterable<string> = {
+      [Symbol.iterator]() {
+        throw symbolMessageError;
+      },
+    };
+
+    const options: Intl.ListFormatOptions = { type: "conjunction" };
+    function* mutating() {
+      options.type = "disjunction";
+      yield "a";
+      yield "b";
+    }
+
+    expect([
+      undefinedResult,
+      format.list(nullProtoThrowing),
+      format.list(getterThrowing),
+      format.list(symbolThrowing),
+      format.list(mutating(), options),
+      reported,
+    ]).toEqual([
+      "undefined",
+      "[object Object]",
+      "[object Object]",
+      "[object Object]",
+      "a or b",
+      [
+        { tag: "FormatFailed", key: "format.list" },
+        { tag: "FormatFailed", key: "format.list" },
+        { tag: "FormatFailed", key: "format.list" },
+        { tag: "FormatFailed", key: "format.list" },
+      ],
+    ]);
   });
 });

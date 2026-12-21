@@ -6,7 +6,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PathFilter from "effect/PathFilter";
 import * as PlatformError from "effect/PlatformError";
-import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 
 import { nodeSyncError, platformFailed } from "../src/catalog-files";
@@ -180,22 +182,26 @@ it.for([
   }
 );
 
+// `moneyIn` with its currency declared before the export: outside the subset read without Node, so Node evaluates it.
+const evaluatedMoneyIn = (currency: string) =>
+  `const currency = "${currency}";\nexport const formats = { number: { money: { style: "currency", currency } } };\n`;
+
 // Unit under test: `ProjectFormats.load`, as above, while something else writes to the evaluating Node's stderr first
 // (NODE_DEBUG=esm logs the loader's work there). The refusal is carried on the exit code and stdout, never stderr.
 // Oracle: the contract by hand: the edit is refused and read again, so both loads return NOK.
 it("refuses an edit while Node writes to stderr first", async ({ project }) => {
   vi.stubEnv("NODE_DEBUG", "esm");
-  project.write("intl-formats.ts", moneyIn("NOK"));
+  project.write("intl-formats.ts", evaluatedMoneyIn("NOK"));
   const module = project.path("intl-formats.ts");
   const reads = stagedReads(module, {
     before: (read) => {
       if (read > 1) {
-        writeFileSync(module, moneyIn("NOK"));
+        writeFileSync(module, evaluatedMoneyIn("NOK"));
       }
     },
     after: (read) => {
       if (read === 1) {
-        writeFileSync(module, moneyIn("SEK"));
+        writeFileSync(module, evaluatedMoneyIn("SEK"));
       }
     },
   });
@@ -611,3 +617,175 @@ it("keys the parse cache on whether the scan asked for sites", async ({ project 
     [undefined],
   ]);
 });
+
+// Unit under test: `loadFormats` static fast-path fallback parity with Node. Oracle: Node's own TypeScript/ESM/CJS
+// evaluation rules — comments inside `import type { ... }` work, a newline before `satisfies Formats` is a syntax
+// error, strict-mode restricted bindings (`eval`) and unary TS type operators (`keyof`) are rejected, `.ts` under
+// `node_modules` or an array `package.json` fails, a `package.json` repeating an invalid `name` or `type` before a
+// valid one fails (Node validates the field `JSON.parse` discards), U+2028 ends a `//` line comment, `.ts` under `"type": "commonjs"`
+// follows CommonJS rules, and a dotfile named `.ts` or `.mts` has no extension (`extname`), so runs as JavaScript.
+it.for([
+  [
+    "comment-in-import.ts",
+    `import type { /* } */ Foo } from "./missing.ts";\nexport const formats = { number: { money: { style: "currency", currency: "NOK" } } };\n`,
+    true,
+  ],
+  [
+    "newline-satisfies.ts",
+    `export const formats = { number: { money: { style: "currency", currency: "NOK" } } }\nsatisfies Formats;\n`,
+    false,
+  ],
+  ["eval-binding.ts", `import type { X as eval } from "./types.ts";\nexport const formats = {};\n`, false],
+  ["keyof-satisfies.ts", `export const formats = {} satisfies keyof;\n`, false],
+  ["node_modules/pkg/intl-formats.ts", `export const formats = {};\n`, false],
+  ["bad-pkg/intl-formats.ts", `export const formats = {};\n`, false],
+  ["null-name-pkg/intl-formats.ts", `export const formats = {};\n`, false],
+  ["escaped-type-pkg/intl-formats.ts", `export const formats = {};\n`, false],
+  ["duplicate-name-pkg/intl-formats.ts", `export const formats = {};\n`, false],
+  ["duplicate-type-pkg/intl-formats.ts", `export const formats = {};\n`, false],
+  ["u2028-comment.ts", `// comment\u2028throw new Error("ran");\nexport const formats = {};\n`, false],
+  [
+    "cjs-ts/intl-formats.ts",
+    `export const formats = { number: { money: { style: "currency", currency: "NOK" } } };\n`,
+    false,
+  ],
+  ["dotfile/.ts", `export const formats = {} satisfies Formats;\n`, false],
+  ["dotfile/.mts", `export const formats = {} satisfies Formats;\n`, false],
+] as const)("matches Node evaluation for static-path edge case %s", ([file, content, ok], { project }) => {
+  if (file.startsWith("cjs-ts/")) {
+    project.write("cjs-ts/package.json", `{ "type": "commonjs" }\n`);
+  } else if (file.startsWith("bad-pkg/")) {
+    project.write("bad-pkg/package.json", `[]\n`);
+  } else if (file.startsWith("null-name-pkg/")) {
+    project.write("null-name-pkg/package.json", `{"type":"module","name":null}\n`);
+  } else if (file.startsWith("escaped-type-pkg/")) {
+    project.write("escaped-type-pkg/package.json", `{"type":"commonjs","\\u0074ype":"module"}\n`);
+  } else if (file.startsWith("duplicate-name-pkg/")) {
+    project.write("duplicate-name-pkg/package.json", `{"name":null,"name":"valid"}\n`);
+  } else if (file.startsWith("duplicate-type-pkg/")) {
+    project.write("duplicate-type-pkg/package.json", `{"type":false,"type":"module"}\n`);
+  }
+  project.write(file, content);
+
+  const loaded = loadFormats({
+    root: project.root,
+    include: ["src/**"],
+    exclude: [],
+    catalogs: "messages/{locale}.po",
+    locales: ["nb"],
+    formats: project.path(file),
+  });
+
+  if (ok) {
+    expect(loaded).toEqual({
+      _tag: "Formats",
+      formats: { number: { money: { style: "currency", currency: "NOK" } } },
+    });
+  } else {
+    expect(loaded._tag).toBe("ConfigInvalid");
+  }
+});
+
+// Unit under test: `loadFormats` on a module in the static subset whose printed formats pass the child's 1 MiB output
+// cap: 180,000 raw control characters in a key exceed `MAX_STATIC_FORMATS_LENGTH` (131,072 units), so the static
+// evaluator leaves the module to Node, and JSON escapes each as six bytes (`\u0000`), past the cap had it been read
+// statically. Oracle: Node's evaluation, whose `spawnSync` refuses the output with ENOBUFS.
+it("leaves a static module whose printed formats pass the 1 MiB cap to Node", ({ project }) => {
+  project.write(
+    "intl-formats.mts",
+    `export const formats = { number: { "${"\0".repeat(180_000)}": {} } };\n`
+  );
+
+  expect(problemOf(loadFormats(configFor(project.root, project.path("intl-formats.mts"))))).toBe(
+    `cannot load: spawnSync ${process.execPath} ENOBUFS`
+  );
+});
+
+// Unit under test: `loadFormats` in a Node whose permission model reads only the workspace and the formats module's own
+// directory, so looking for the `package.json` above that directory throws `ERR_ACCESS_DENIED`. A child runs it from
+// source, resolving its relative imports to their `.ts` files. Oracle: Node's own evaluation of the module, which
+// loads its formats (NOK); a static reader that cannot tell the module's type leaves it to Node rather than failing.
+it("leaves a module to Node when the permission model denies the package.json above it", ({ project }) => {
+  project.write("package.json", `{ "type": "module" }\n`);
+  project.write("app/intl-formats.ts", moneyIn("NOK"));
+  const probe = `
+    import { registerHooks } from "node:module";
+    registerHooks({
+      resolve: (specifier, context, next) => {
+        try {
+          return next(specifier, context);
+        } catch (error) {
+          if (specifier.startsWith(".")) return next(specifier + ".ts", context);
+          throw error;
+        }
+      },
+    });
+    const [loader, root, formats] = process.argv.slice(1);
+    const { loadFormats } = await import(loader);
+    const config = { root, include: ["src/**"], exclude: [], catalogs: "messages/{locale}.po", locales: ["nb"], formats };
+    process.stdout.write(JSON.stringify(loadFormats(config)));
+  `;
+  const ran = spawnSync(
+    process.execPath,
+    [
+      "--no-warnings",
+      "--conditions=elmera-source",
+      "--permission",
+      `--allow-fs-read=${fileURLToPath(new URL("../../../..", import.meta.url))}`,
+      `--allow-fs-read=${project.path("app")}`,
+      "--allow-child-process",
+      "--input-type=module",
+      "--eval",
+      probe,
+      new URL("../src/project-formats.ts", import.meta.url).href,
+      project.root,
+      project.path("app/intl-formats.ts"),
+    ],
+    { encoding: "utf8", ...project.spawnGuard() }
+  );
+
+  expect({ stderr: ran.stderr, loaded: ran.stdout }).toEqual({ stderr: "", loaded: JSON.stringify(NOK) });
+});
+
+// Unit under test: `loadFormats` on a formats module reached through a symlink whose target climbs out of a symlinked
+// directory (`current -> target/sub`): the module itself (`formats.ts -> current/../actual.ts`), or a directory above
+// it (`linked -> current/../real`). The file system follows `current` before `..`, so the text read is the one under
+// `target` (NOK). Oracle: Node's own import, which loads the file Node's `realpathSync` names (finalizeResolution):
+// Node 24 and 25 resolve the target lexically, to the one outside `target` (USD), other bytes than the text read, so
+// the load is refused on every attempt (REFUSED); Node 26 follows the file system, so it loads NOK.
+it.for([
+  ["formats.ts", "target/actual.ts"],
+  ["linked/formats.ts", "target/real/formats.ts"],
+] as const)(
+  "loads %s, through a symlink climbing out of a symlinked directory, as Node does",
+  ([file, read], { project }) => {
+    project.write("actual.ts", moneyIn("USD"));
+    project.write("target/actual.ts", moneyIn("NOK"));
+    project.write("real/formats.ts", moneyIn("USD"));
+    project.write("target/real/formats.ts", moneyIn("NOK"));
+    project.write("target/sub/.keep", "");
+    symlinkSync("target/sub", project.path("current"));
+    symlinkSync("current/../actual.ts", project.path("formats.ts"));
+    symlinkSync("current/../real", project.path("linked"));
+
+    const loaded = loadFormats(configFor(project.root, project.path(file)));
+
+    if (realpathSync(project.path(file)) === project.path(read)) {
+      expect(loaded).toEqual(NOK);
+    } else {
+      expect(problemOf(loaded)).toBe(REFUSED);
+    }
+  }
+);
+
+// Unit under test: `loadFormats` on a POSIX file name holding a backslash, in each extension the static path reads.
+// Oracle: Node's import, which percent-encodes the backslash in the module's URL and refuses it
+// (`ERR_INVALID_MODULE_SPECIFIER`). On Windows the backslash separates directories, so the case does not exist there.
+it.skipIf(process.platform === "win32").for(["x\\formats.ts", "x\\formats.mts", "x\\formats.mjs"])(
+  "refuses a module whose POSIX file name holds a backslash, as Node does: %s",
+  (file, { project }) => {
+    project.write(file, moneyIn("NOK"));
+
+    expect(loadFormats(configFor(project.root, project.path(file)))._tag).toBe("ConfigInvalid");
+  }
+);

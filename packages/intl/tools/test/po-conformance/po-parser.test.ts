@@ -1,5 +1,5 @@
 // po-parser 2.2.0's test suite (src/POParser.test.ts, MIT, Copyright Jan Amann: LICENSE-po-parser), ported verbatim
-// onto `PoText` through po-parser-shape.ts. Unit under test: the PoText codec. Oracle: po-parser's expected output as its
+// onto the PO codec through po-parser-shape.ts. Unit under test: the PO codec (po-codec.ts). Oracle: po-parser's expected output as its
 // author wrote it; its inline snapshots are the exact strings here. README.md's ledger counts every case.
 import { describe, expect, it } from "vitest";
 

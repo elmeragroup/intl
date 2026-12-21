@@ -3,10 +3,12 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { Change } from "../src/watch-trees";
-import { startPolling } from "../src/watch-trees";
+import { followCatalogPath, SampleCatalog, startPolling } from "../src/watch-trees";
 import type { Project } from "./project-fixture";
 import { it, woken } from "./watch-project";
 
@@ -205,6 +207,358 @@ describe("startPolling on the test clock", () => {
           starts: [0, 50, 180],
           deliveries: [{ at: 260, changes: [{ event: "rename", path: project.path("tree/new.txt") }] }],
         });
+      })
+  );
+});
+
+// Unit under test: `followCatalogPath` (watch-trees.ts). Oracle: the contract by hand: replacing a symlinked catalog
+// with a plain file of the same stat stamp must be recognized as a transition (alias changed), and once the
+// transition's own OS event has been delivered, a subsequent native `change` with the same stamp is never swallowed.
+describe("followCatalogPath transitions", () => {
+  it.effect(
+    "admits a link-to-plain transition event and a subsequent plain-file event with the same stamp",
+    () =>
+      Effect.gen(function* () {
+        const path = "/virtual/messages/nb.po";
+        let current = { alias: true, stamp: "same-stamp" };
+        const events = yield* Queue.unbounded<Change>();
+        const admitted: Array<Change> = [];
+        const established = yield* Deferred.make<void>();
+        const firstAdmitted = yield* Deferred.make<void>();
+        const secondAdmitted = yield* Deferred.make<void>();
+
+        const fiber = yield* followCatalogPath(
+          path,
+          1_000,
+          "native",
+          events,
+          (change) => {
+            admitted.push(change);
+            if (admitted.length === 1) {
+              Deferred.doneUnsafe(firstAdmitted, Effect.void);
+            } else if (admitted.length === 2) {
+              Deferred.doneUnsafe(secondAdmitted, Effect.void);
+            }
+          },
+          () => Deferred.succeed(established, undefined).pipe(Effect.as("sampled"))
+        ).pipe(
+          Effect.provideService(SampleCatalog, () => Effect.sync(() => current)),
+          Effect.forkChild
+        );
+
+        yield* Deferred.await(established);
+
+        // Step 1: symlink replaced by a plain file whose stat stamp matches the previous target, with an OS event.
+        current = { alias: false, stamp: "same-stamp" };
+        yield* Queue.offer(events, { event: "rename", path });
+        yield* Deferred.await(firstAdmitted);
+
+        // Step 2: a subsequent plain-file save arrives with the same stat stamp (e.g. coarse mtime granularity).
+        yield* Queue.offer(events, { event: "change", path });
+        yield* Deferred.await(secondAdmitted);
+
+        yield* Fiber.interrupt(fiber);
+
+        expect(admitted).toEqual([
+          { event: "rename", path },
+          { event: "change", path },
+        ]);
+      })
+  );
+
+  // Oracle: the contract by hand (watch-catalog-links.test.ts): after a poll discovers a link replaced by a plain
+  // file, any number of delayed duplicate `rename` notifications for that same unchanged revision stay suppressed,
+  // while a genuine same-stamp `change` edit still passes.
+  it.effect(
+    "suppresses multiple delayed renames for an unchanged poll-detected link replacement while admitting change edits",
+    () =>
+      Effect.gen(function* () {
+        const path = "/virtual/messages/nb.po";
+        let current = { alias: true, stamp: "v1" };
+        const events = yield* Queue.unbounded<Change>();
+        const admitted: Array<Change> = [];
+        const established = yield* Deferred.make<void>();
+        const pollAdmitted = yield* Deferred.make<void>();
+        const changeAdmitted = yield* Deferred.make<void>();
+
+        const fiber = yield* followCatalogPath(
+          path,
+          250,
+          "native",
+          events,
+          (change) => {
+            admitted.push(change);
+            if (admitted.length === 1) {
+              Deferred.doneUnsafe(pollAdmitted, Effect.void);
+            } else if (admitted.length === 2) {
+              Deferred.doneUnsafe(changeAdmitted, Effect.void);
+            }
+          },
+          () => Deferred.succeed(established, undefined).pipe(Effect.as("sampled"))
+        ).pipe(
+          Effect.provideService(SampleCatalog, () => Effect.sync(() => current)),
+          Effect.forkChild
+        );
+
+        yield* Deferred.await(established);
+
+        // Poll observes replacement first (no tree event yet).
+        current = { alias: false, stamp: "v2" };
+        yield* TestClock.adjust("250 millis");
+        yield* Deferred.await(pollAdmitted);
+
+        // Two delayed duplicate `rename` events arrive while the file's revision is unchanged.
+        yield* Queue.offer(events, { event: "rename", path });
+        yield* TestClock.adjust("250 millis");
+        yield* Queue.offer(events, { event: "rename", path });
+        yield* TestClock.adjust("250 millis");
+
+        // A genuine `change` edit with the same coarse stat stamp still gets through.
+        yield* Queue.offer(events, { event: "change", path });
+        yield* Deferred.await(changeAdmitted);
+
+        yield* Fiber.interrupt(fiber);
+
+        expect(admitted).toEqual([
+          { event: "change", path },
+          { event: "change", path },
+        ]);
+      })
+  );
+  // Oracle: the contract by hand: a poll walk reports each revision once, so once a link's replacement by a plain file
+  // is delivered, a later walk's event for that same unchanged revision is a duplicate, whether the sample that found
+  // the replacement ran on its interval or was woken by an earlier walk's event.
+  it.effect(
+    "suppresses a walk's event for a link replacement delivered by a sample an earlier walk woke",
+    () =>
+      Effect.gen(function* () {
+        const path = "/virtual/messages/nb.po";
+        let current = { alias: true, stamp: "v1" };
+        // Set before the duplicate is delivered: the next sample signals it reached the duplicate.
+        let awaitingDuplicate = false;
+        const events = yield* Queue.unbounded<Change>();
+        const admitted: Array<Change> = [];
+        const established = yield* Deferred.make<void>();
+        const firstAdmitted = yield* Deferred.make<void>();
+        const duplicateSampled = yield* Deferred.make<void>();
+        const secondAdmitted = yield* Deferred.make<void>();
+
+        const fiber = yield* followCatalogPath(
+          path,
+          1_000,
+          "poll",
+          events,
+          (change) => {
+            admitted.push(change);
+            Deferred.doneUnsafe(admitted.length === 1 ? firstAdmitted : secondAdmitted, Effect.void);
+          },
+          () => Deferred.succeed(established, undefined).pipe(Effect.as("sampled"))
+        ).pipe(
+          Effect.provideService(SampleCatalog, () =>
+            Effect.sync(() => {
+              // Read before the signal, which may resume the test at once.
+              const sampled = current;
+              if (awaitingDuplicate) {
+                Deferred.doneUnsafe(duplicateSampled, Effect.void);
+              }
+              return sampled;
+            })
+          ),
+          Effect.forkChild
+        );
+
+        yield* Deferred.await(established);
+
+        // A walk reports an earlier write through the link, which a plain file has replaced by the time the woken
+        // sampler reads its metadata: the sample (the second) delivers the replacement with the walk's event.
+        current = { alias: false, stamp: "v2" };
+        yield* Queue.offer(events, { event: "change", path });
+        yield* Deferred.await(firstAdmitted);
+
+        // The next walk reports the replacement, the same revision, sampled before an edit changes it, which a later
+        // walk reports as a `rename`.
+        awaitingDuplicate = true;
+        yield* Queue.offer(events, { event: "change", path });
+        yield* Deferred.await(duplicateSampled);
+        current = { alias: false, stamp: "v3" };
+        yield* Queue.offer(events, { event: "rename", path });
+        yield* Deferred.await(secondAdmitted);
+
+        yield* Fiber.interrupt(fiber);
+
+        expect(admitted).toEqual([
+          { event: "change", path },
+          { event: "rename", path },
+        ]);
+      })
+  );
+
+  // Unit under test: `followCatalogPath` with a sampler whose metadata and link lookup straddle a replacement. Oracle:
+  // the contract by hand: a sample that pairs the old revision's stamp with the new path's link state is torn, not a
+  // revision of its own, so the replacement it caught is admitted once, and a later event or sample of the settled
+  // revision duplicates it, whether the torn sample is the startup refresh or a later one, and whether or not the old
+  // revision's stamp had changed before the replacement. Each test then makes a genuine edit (a new stamp), its event
+  // the last admission.
+  type Sampled = { readonly alias: boolean; readonly stamp: string };
+  type Sampler = {
+    current: Sampled;
+    // Answered once, by the next sample, in place of `current`.
+    torn: Sampled | undefined;
+    // Set before the duplicate is delivered: the next sample signals it reached the duplicate.
+    awaitingDuplicate: boolean;
+  };
+  const follow = Effect.fnUntraced(function* (
+    delivery: "native" | "poll",
+    initial: Sampled,
+    // When given, the startup baseline refreshes after this changes the sampler, and compares against the record.
+    refreshing?: (state: Sampler) => void
+  ) {
+    const path = "/virtual/messages/nb.po";
+    const state: Sampler = { current: initial, torn: undefined, awaitingDuplicate: false };
+    const events = yield* Queue.unbounded<Change>();
+    const admitted: Array<Change> = [];
+    const established = yield* Deferred.make<void>();
+    const firstAdmitted = yield* Deferred.make<void>();
+    const duplicateSampled = yield* Deferred.make<void>();
+    const sentinel: Change = { event: delivery === "native" ? "change" : "rename", path };
+    const sentinelAdmitted = yield* Deferred.make<void>();
+    const fiber = yield* followCatalogPath(
+      path,
+      1_000,
+      delivery,
+      events,
+      (change) => {
+        admitted.push(change);
+        Deferred.doneUnsafe(firstAdmitted, Effect.void);
+        if (change === sentinel) {
+          Deferred.doneUnsafe(sentinelAdmitted, Effect.void);
+        }
+      },
+      (_alias, refresh) =>
+        refreshing === undefined
+          ? Deferred.succeed(established, undefined).pipe(Effect.as("sampled"))
+          : Effect.sync(() => {
+              refreshing(state);
+            }).pipe(
+              Effect.andThen(refresh),
+              Effect.andThen(Deferred.succeed(established, undefined)),
+              Effect.as("compare")
+            )
+    ).pipe(
+      Effect.provideService(SampleCatalog, () =>
+        Effect.sync(() => {
+          // Read before the signal, which may resume the test at once.
+          const sampled = state.torn ?? state.current;
+          state.torn = undefined;
+          if (state.awaitingDuplicate) {
+            Deferred.doneUnsafe(duplicateSampled, Effect.void);
+          }
+          return sampled;
+        })
+      ),
+      Effect.forkChild
+    );
+    yield* Deferred.await(established);
+    return {
+      path,
+      state,
+      events,
+      admitted,
+      firstAdmitted,
+      duplicateSampled,
+      sentinel,
+      sentinelAdmitted,
+      fiber,
+    };
+  });
+
+  const LINK_TO_PLAIN = (["native", "poll"] as const).flatMap((delivery) => [
+    { delivery, target: "unchanged" },
+    { delivery, target: "edited" },
+  ]);
+  it.effect.each(LINK_TO_PLAIN)(
+    "admits a link's replacement by a plain file once after a torn $delivery sample (target $target)",
+    ({ delivery, target }) =>
+      Effect.gen(function* () {
+        const run = yield* follow(delivery, { alias: true, stamp: "v1" });
+
+        // The interval's sample stats the link's target (edited just before, a stamp of its own), then resolves the
+        // plain file that replaced it.
+        run.state.current = { alias: false, stamp: "v2" };
+        run.state.torn = { alias: false, stamp: target === "edited" ? "v1 edited" : "v1" };
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(run.firstAdmitted);
+
+        // The replacement's own tree event arrives late: a native `rename`, or the next walk's `change`.
+        run.state.awaitingDuplicate = true;
+        yield* Queue.offer(run.events, {
+          event: delivery === "native" ? "rename" : "change",
+          path: run.path,
+        });
+        yield* Deferred.await(run.duplicateSampled);
+
+        run.state.current = { alias: false, stamp: "v3" };
+        yield* Queue.offer(run.events, run.sentinel);
+        yield* Deferred.await(run.sentinelAdmitted);
+        yield* Fiber.interrupt(run.fiber);
+
+        expect(run.admitted).toEqual([{ event: "change", path: run.path }, run.sentinel]);
+      })
+  );
+
+  it.effect.each(["native", "poll"] as const)(
+    "admits a link's replacement by a plain file once after a torn startup refresh (%s)",
+    (delivery) =>
+      Effect.gen(function* () {
+        // The startup refresh stats the link's target, then resolves the plain file that replaced it; the baseline
+        // then delivers the replacement.
+        const run = yield* follow(delivery, { alias: true, stamp: "v1" }, (state) => {
+          state.current = { alias: false, stamp: "v2" };
+          state.torn = { alias: false, stamp: "v1" };
+        });
+        yield* Deferred.await(run.firstAdmitted);
+
+        // The replacement's own tree event arrives late: a native `rename`, or the next walk's `change`.
+        run.state.awaitingDuplicate = true;
+        yield* Queue.offer(run.events, {
+          event: delivery === "native" ? "rename" : "change",
+          path: run.path,
+        });
+        yield* Deferred.await(run.duplicateSampled);
+
+        run.state.current = { alias: false, stamp: "v3" };
+        yield* Queue.offer(run.events, run.sentinel);
+        yield* Deferred.await(run.sentinelAdmitted);
+        yield* Fiber.interrupt(run.fiber);
+
+        expect(run.admitted).toEqual([{ event: "change", path: run.path }, run.sentinel]);
+      })
+  );
+
+  it.effect.each(["unchanged", "edited"])(
+    "admits a plain file's replacement by a link once after a torn sample with no tree event (file %s)",
+    (file) =>
+      Effect.gen(function* () {
+        const run = yield* follow("native", { alias: false, stamp: "v1" });
+
+        // The interval's sample stats the plain file (edited just before, a stamp of its own), then resolves the link
+        // that replaced it.
+        run.state.current = { alias: true, stamp: "v2" };
+        run.state.torn = { alias: true, stamp: file === "edited" ? "v1 edited" : "v1" };
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(run.firstAdmitted);
+
+        // The next interval samples the settled link, the same revision.
+        run.state.awaitingDuplicate = true;
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(run.duplicateSampled);
+
+        run.state.current = { alias: true, stamp: "v3" };
+        yield* Queue.offer(run.events, run.sentinel);
+        yield* Deferred.await(run.sentinelAdmitted);
+        yield* Fiber.interrupt(run.fiber);
+
+        expect(run.admitted).toEqual([{ event: "change", path: run.path }, run.sentinel]);
       })
   );
 });

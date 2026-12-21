@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { SwitchOutcome } from "@elmeragroup/intl/core";
 import { createLocaleSwitcher } from "@elmeragroup/intl/core";
 
+import { createSwitchQueue } from "../src/locale-switch";
 import { fakeServer, sweepSettlement } from "./switch-settlement";
 
 const tags = (outcomes: ReadonlyArray<SwitchOutcome>): ReadonlyArray<string> =>
@@ -209,5 +210,41 @@ describe("locale switch", () => {
     const done = createLocaleSwitcher(port)("nb");
     (await server.request(0)).arrive();
     expect([(await done)._tag, server.rendered]).toEqual(["Switched", ["nb"]]);
+  });
+
+  // Unit under test: `createSwitchQueue`, when a queued switch's `start()` throws synchronously. Oracle: the queue's
+  // contract: `switchLocale` never rejects, recovers an unrendered locale persisted by an earlier switch, and keeps
+  // accepting subsequent switches without poisoning the chain.
+  it("recovers and never poisons the queue when a queued switch start throws", async () => {
+    const queue = createSwitchQueue();
+    const server = fakeServer(["fail", "render", "render"]);
+    const boom = new Error("start exploded");
+
+    const first = queue.switch("nb", () => ({
+      persist: server.persist,
+      refreshServer: server.refreshServer,
+      rendersOnPersist: false,
+    }));
+    (await server.request(0)).arrive();
+    expect((await first)._tag).toBe("RefreshFailed");
+    expect(server.rendered).toEqual([]);
+
+    const second = await queue.switch("sv", () => {
+      throw boom;
+    });
+    expect(second).toEqual({ _tag: "PersistFailed", locale: "sv", cause: boom });
+    // Recovery refreshed the earlier unrendered "nb" persist even though the failing switch threw before returning a
+    // refresh of its own.
+    expect(server.rendered).toEqual(["nb"]);
+    expect(queue.isPending()).toBe(false);
+
+    const third = queue.switch("fi", () => ({
+      persist: server.persist,
+      refreshServer: server.refreshServer,
+      rendersOnPersist: false,
+    }));
+    (await server.request(1)).arrive();
+    expect(await third).toEqual({ _tag: "Switched", locale: "fi" });
+    expect([server.cookie(), server.rendered, queue.isPending()]).toEqual(["fi", ["nb", "fi"], false]);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Formats } from "@elmeragroup/intl/core";
+import type { Formats, NumberStyle } from "@elmeragroup/intl/core";
 import { createIntl } from "@elmeragroup/intl/core";
 
 import { APP_FORMATS } from "./app-formats";
@@ -113,5 +113,111 @@ describe("formats", () => {
 
   it("renders the default format for a style no one configured, as next-intl does", () => {
     expect(translator("en", APP_FORMATS).t("On {minimum, date, nope}", { minimum })).toBe("On 3/5/2026");
+  });
+
+  // Oracle: next-intl resolves `formats` fresh on each translator creation without assuming key-count equality means
+  // key-name equality, and reads each property once even when a caller installs an accessor.
+  it("detects same-length key replacement in a style and reads a newly installed getter once", () => {
+    const fullStyle: Intl.DateTimeFormatOptions = { weekday: undefined };
+    const mutableFormats: Formats = {
+      dateTime: { full: fullStyle },
+    };
+    const message = "On {minimum, date, full}";
+    const catalog = compiled("en", { [message]: "" });
+    const firstIntl = createIntl({ locale: "en", catalog, timeZone: OSLO, formats: mutableFormats });
+    expect(firstIntl.t(message, { minimum })).toBe("On March 5, 2026");
+
+    delete fullStyle.weekday;
+    fullStyle.year = "2-digit";
+    const secondIntl = createIntl({ locale: "en", catalog, timeZone: OSLO, formats: mutableFormats });
+    expect(secondIntl.t(message, { minimum })).toBe("On Thursday, March 5, 26");
+
+    let reads = 0;
+    Object.defineProperty(mutableFormats, "dateTime", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        reads += 1;
+
+        return { full: { year: "numeric" } };
+      },
+    });
+    const thirdIntl = createIntl({ locale: "en", catalog, timeZone: OSLO, formats: mutableFormats });
+    expect([reads, thirdIntl.t(message, { minimum })]).toEqual([1, "On Thursday, March 5, 2026"]);
+
+    // Style getter deleting a sibling style must not crash, and an option getter deleting a sibling option must not
+    // leak inherited prototype options (ES262 Object.entries semantics).
+    const deletingStyles = {
+      get a() {
+        Reflect.deleteProperty(this, "b");
+
+        return { maximumFractionDigits: 0 };
+      },
+      b: { maximumFractionDigits: 2 },
+    };
+    const proto = { style: "currency", currency: "USD" };
+    // SAFETY: `Object.create(proto)` returns an object populated with `NumberStyle` properties below.
+    const deletingOpts = Object.create(proto) as NumberStyle;
+    Object.defineProperties(deletingOpts, {
+      maximumFractionDigits: {
+        enumerable: true,
+        configurable: true,
+        get() {
+          Reflect.deleteProperty(deletingOpts, "style");
+          Reflect.deleteProperty(deletingOpts, "currency");
+
+          return 2;
+        },
+      },
+      style: { value: "decimal", enumerable: true, configurable: true },
+      currency: { value: "NOK", enumerable: true, configurable: true },
+    });
+    const deletingIntl = createIntl({
+      locale: "en",
+      catalog,
+      timeZone: OSLO,
+      formats: { number: deletingStyles },
+    });
+    expect([deletingIntl.format.number(1.25, "a"), deletingIntl.format.number(42, deletingOpts)]).toEqual([
+      "1",
+      "42",
+    ]);
+  });
+
+  // Oracle: `IntlMessageFormat` only constructs formatters for branches actually taken during evaluation, and
+  // unkeyed styles (whose option values can mutate between calls, e.g. arrays) rebuild on every `{t, time}` call.
+  it("does not construct formatters in untaken plural branches and rebuilds unkeyed default time styles", () => {
+    const pluralMessage = "{n, plural, =0 {none} other {{d, date, broken}}}";
+    const pluralCatalog = compiled("en", { [pluralMessage]: "" });
+    const brokenFormats: Formats = { dateTime: { broken: { timeZone: "Invalid/Zone" } } };
+    const intl = createIntl({
+      locale: "en",
+      catalog: pluralCatalog,
+      timeZone: OSLO,
+      formats: brokenFormats,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    expect(intl.t(pluralMessage, { n: 0, d: minimum })).toBe("none");
+
+    const timeMessage = "At {d, time}";
+    const timeCatalog = compiled("en", { [timeMessage]: "" });
+    const hourCycle = ["h23"];
+    const cycleOpts: Intl.DateTimeFormatOptions = {};
+    Reflect.set(cycleOpts, "hourCycle", hourCycle);
+    const cycleIntl = createIntl({
+      locale: "en",
+      catalog: timeCatalog,
+      timeZone: OSLO,
+      formats: { dateTime: { medium: cycleOpts } },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const before = cycleIntl.t(timeMessage, { d: minimum });
+    hourCycle[0] = "h12";
+    const after = cycleIntl.t(timeMessage, { d: minimum });
+    expect([before, after]).toEqual(["At 00:30:00", "At 12:30:00 AM"]);
   });
 });

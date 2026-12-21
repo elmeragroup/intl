@@ -2,9 +2,10 @@ import { describe, expect } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
-import { mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 
 import type { WatchMode } from "../src/watch";
+import { catalogSample } from "../src/watch-trees";
 import { component, CONFIG, deliveredEvents, it, POLLING, startWatch, wrapped } from "./watch-project";
 
 describe("extract --watch on linked catalogs", () => {
@@ -14,14 +15,17 @@ describe("extract --watch on linked catalogs", () => {
   const malformed = 'msgid "unterminated';
   const stale = 'msgid ""\nmsgstr ""\n"X-Elmera-Serializer: 0\\n"\n';
   const repaired = 'msgid ""\nmsgstr ""\n"X-Elmera-Serializer: 1\\n"\n';
+  // A first sample retried across a save may have started on an older revision, but the failed read
+  // of the one it settled on is recorded: it is the baseline, and no second failure is reported.
   it.effect.each([
-    { code: "CatalogUnreadable", initial: malformed, edit: "repair", mode: NATIVE },
-    { code: "CatalogUnreadable", initial: malformed, edit: "unchanged", mode: NATIVE },
-    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: NATIVE },
-    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: POLLING },
+    { code: "CatalogUnreadable", initial: malformed, edit: "repair", mode: NATIVE, retried: false },
+    { code: "CatalogUnreadable", initial: malformed, edit: "unchanged", mode: NATIVE, retried: false },
+    { code: "CatalogUnreadable", initial: malformed, edit: "unchanged", mode: NATIVE, retried: true },
+    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: NATIVE, retried: false },
+    { code: "SerializerMismatch", initial: stale, edit: "repair", mode: POLLING, retried: false },
   ])(
-    "checks a late first sample after $code ($edit, $mode._tag)",
-    ({ code, initial, edit, mode }, { project }) =>
+    "checks a late first sample after $code ($edit, $mode._tag, retried $retried)",
+    ({ code, initial, edit, mode, retried }, { project }) =>
       Effect.gen(function* () {
         const gate = yield* Deferred.make<void>();
         project.write("shared/nb.po", initial);
@@ -31,6 +35,7 @@ describe("extract --watch on linked catalogs", () => {
           mode,
           events: deliveredEvents().layer,
           beforeSample: Deferred.await(gate),
+          retried: () => retried,
         });
         const first = results[0];
         expect(first).toEqual({
@@ -133,6 +138,179 @@ describe("extract --watch on linked catalogs", () => {
       expect(reports).toEqual(["Failed", "Written"]);
       expect(project.read("shared/nb.po")).toContain('msgid "Hello"');
     })
+  );
+
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
+  // by hand: a repair the failed sync never saw syncs once. The directory gives no read to compare against, and the first
+  // sample settles on the repair after the sampler saw the path change under it and took it again.
+  it.effect("syncs a repair the first sample settled on after an I/O failure", ({ project }) =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const target = project.path("shared/nb.po");
+      mkdirSync(target, { recursive: true });
+      mkdirSync(project.path("messages"));
+      symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+      const { reports, results } = yield* startWatch(project, {
+        mode: NATIVE,
+        events: deliveredEvents().layer,
+        beforeSample: Deferred.await(gate),
+        retried: () => true,
+      });
+      expect(results[0]).toEqual({
+        _tag: "Failed",
+        problems: [expect.objectContaining({ code: "SyncFailed" })],
+      });
+      rmSync(target, { recursive: true });
+      project.write("shared/nb.po", repaired);
+      yield* Deferred.succeed(gate, undefined);
+      yield* TestClock.adjust("1 second");
+      expect(reports).toEqual(["Failed", "Written"]);
+      expect(project.read("shared/nb.po")).toContain('msgid "Hello"');
+      yield* TestClock.adjust("1 second");
+      expect(reports).toEqual(["Failed", "Written"]);
+    })
+  );
+
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
+  // by hand: a catalog removed while the first sample was taken again is missing, so the watch writes it once. The first
+  // sample keeps the directory's revision, marked retried, as the Node sampler does when the path is gone by its retried
+  // lookup, and the directory is removed before any later sample.
+  it.effect(
+    "writes the catalog removed while the first sample was taken again after an I/O failure",
+    ({ project }) =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        const target = project.path("shared/nb.po");
+        mkdirSync(target, { recursive: true });
+        mkdirSync(project.path("messages"));
+        symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+        let removed = false;
+        const { reports, results } = yield* startWatch(project, {
+          mode: NATIVE,
+          events: deliveredEvents().layer,
+          beforeSample: Deferred.await(gate),
+          retried: () => !removed,
+          afterSample: Effect.sync(() => {
+            if (!removed) {
+              removed = true;
+              rmSync(target, { recursive: true });
+            }
+          }),
+        });
+        expect(results[0]).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "SyncFailed" })],
+        });
+        yield* Deferred.succeed(gate, undefined);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Written"]);
+        expect(project.read("shared/nb.po")).toContain('msgid "Hello"');
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Written"]);
+      })
+  );
+
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
+  // by hand: one revision reports one failure. The first sample keeps the directory's revision, marked retried, and a
+  // malformed PO replaces the directory before any later sample: the sync the baseline starts reports it, and the next
+  // sample, seeing the same malformed revision, reports nothing again until the PO changes.
+  it.effect(
+    "reports a malformed catalog that replaced the directory once after a retried first sample",
+    ({ project }) =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        const target = project.path("shared/nb.po");
+        mkdirSync(target, { recursive: true });
+        mkdirSync(project.path("messages"));
+        symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+        let replaced = false;
+        const { reports, results } = yield* startWatch(project, {
+          mode: NATIVE,
+          events: deliveredEvents().layer,
+          beforeSample: Deferred.await(gate),
+          retried: () => !replaced,
+          afterSample: Effect.sync(() => {
+            if (!replaced) {
+              replaced = true;
+              rmSync(target, { recursive: true });
+              project.write("shared/nb.po", malformed);
+            }
+          }),
+        });
+        expect(results[0]).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "SyncFailed" })],
+        });
+        yield* Deferred.succeed(gate, undefined);
+        yield* TestClock.adjust("1 second");
+        expect(results[1]).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "CatalogUnreadable", file: "messages/nb.po" })],
+        });
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Failed"]);
+        project.write("shared/nb.po", repaired);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Failed", "Written"]);
+        expect(project.read("shared/nb.po")).toContain('msgid "Hello"');
+      })
+  );
+
+  // Unit under test: `watchCatalogs`' startup baseline (`catalogBaseline` with `followCatalogPath`). Oracle: the contract
+  // by hand: one revision reports one failure. The retried first sample settles on a malformed PO that replaced the
+  // directory, and while the baseline's refresh is held a source edit starts a sync that reports it. The PO is unchanged
+  // when the refresh returns, so that sync's read is the baseline and no second report follows; a repair still syncs.
+  it.effect(
+    "reports a malformed catalog once when a source sync reads it during a retried first sample's refresh",
+    ({ project }) =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        const refreshing = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const target = project.path("shared/nb.po");
+        mkdirSync(target, { recursive: true });
+        mkdirSync(project.path("messages"));
+        symlinkSync("../shared/nb.po", project.path("messages/nb.po"));
+        const events = deliveredEvents();
+        // The first sample waits for the gate, the second (the baseline's refresh) for the release.
+        let samples = 0;
+        const { reports, results } = yield* startWatch(project, {
+          mode: NATIVE,
+          events: events.layer,
+          beforeSample: Effect.suspend(() => {
+            samples += 1;
+            if (samples === 1) {
+              return Deferred.await(gate);
+            }
+            return samples === 2
+              ? Deferred.succeed(refreshing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void;
+          }),
+          retried: () => samples === 1,
+        });
+        expect(results[0]).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "SyncFailed" })],
+        });
+        rmSync(target, { recursive: true });
+        project.write("shared/nb.po", malformed);
+        yield* Deferred.succeed(gate, undefined);
+        yield* Deferred.await(refreshing);
+        project.write("src/later.tsx", component("Later"));
+        events.listener(project.path("src")).change("rename", "later.tsx");
+        yield* TestClock.adjust("1 second");
+        expect(results[1]).toEqual({
+          _tag: "Failed",
+          problems: [expect.objectContaining({ code: "CatalogUnreadable", file: "messages/nb.po" })],
+        });
+        yield* Deferred.succeed(release, undefined);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Failed"]);
+        project.write("shared/nb.po", repaired);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Failed", "Failed", "Written"]);
+        expect(project.read("shared/nb.po")).toContain('msgid "Later"');
+      })
   );
 
   // A source event can start another sync before metadata arrives. A malformed save replaces
@@ -341,5 +519,105 @@ describe("extract --watch on linked catalogs", () => {
       yield* TestClock.adjust("1 second");
       expect(reports).toEqual(["Written", "Failed", "Failed", "Failed"]);
     })
+  );
+
+  // Unit under test: `watchCatalogs` polling a linked catalog with `followCatalogPath`. Oracle: the contract by hand:
+  // one malformed revision gives one failure. When the sample sees a link replaced by a plain file before the walk
+  // does, the walk's `change` for that same unchanged revision is a duplicate.
+  it.effect("reports a link's replacement once when a sample sees it before the poll walk", ({ project }) =>
+    Effect.gen(function* () {
+      const catalog = project.path("messages/nb.po");
+      project.write("shared/nb.po", "");
+      mkdirSync(project.path("messages"));
+      symlinkSync("../shared/nb.po", catalog);
+      const gate = yield* Deferred.make<void>();
+      let hold = false;
+      const { reports } = yield* startWatch(project, {
+        mode: { _tag: "poll", intervalMs: 1_000 },
+        // The one sample started while `hold` is set waits for the gate: the sampler's next one runs 1 s after it.
+        beforeSample: Effect.suspend(() => {
+          const held = hold;
+          hold = false;
+          return held ? Deferred.await(gate) : Effect.void;
+        }),
+      });
+      // The walk at 1 s sees the first sync's write through the link and wakes the sampler with it.
+      yield* TestClock.adjust("1100 millis");
+      expect(reports).toEqual(["Written"]);
+      hold = true;
+      // The sample at 2 s waits; the replacement lands after the walk at 2 s, and that sample sees it first.
+      yield* TestClock.adjust("1 second");
+      project.write("messages/plain", malformed);
+      renameSync(project.path("messages/plain"), catalog);
+      yield* Deferred.succeed(gate, undefined);
+      yield* TestClock.adjust("500 millis");
+      expect(reports).toEqual(["Written", "Failed"]);
+      // The walk at 3 s sees the same revision.
+      yield* TestClock.adjust("2 seconds");
+      expect(reports).toEqual(["Written", "Failed"]);
+    })
+  );
+
+  // Unit under test: `watchCatalogs` following a linked catalog with `followCatalogPath`. Oracle: the contract by hand:
+  // one malformed revision gives one failure. When the tree's own `rename` delivers a link's replacement by a plain
+  // file, a repeat of that `rename` for the same unchanged revision is a duplicate.
+  it.effect("reports a link's replacement once when its rename arrives twice", ({ project }) =>
+    Effect.gen(function* () {
+      const catalog = project.path("messages/nb.po");
+      project.write("shared/nb.po", "");
+      mkdirSync(project.path("messages"));
+      symlinkSync("../shared/nb.po", catalog);
+      const events = deliveredEvents();
+      const { reports } = yield* startWatch(project, { mode: NATIVE, events: events.layer });
+      expect(reports).toEqual(["Written"]);
+      project.write("messages/plain", malformed);
+      renameSync(project.path("messages/plain"), catalog);
+      events.listener(project.path("messages")).change("rename", "nb.po");
+      yield* TestClock.adjust("1 second");
+      expect(reports).toEqual(["Written", "Failed"]);
+      events.listener(project.path("messages")).change("rename", "nb.po");
+      yield* TestClock.adjust("1 second");
+      expect(reports).toEqual(["Written", "Failed"]);
+    })
+  );
+
+  // Unit under test: `watchCatalogs`' per-catalog slot with `followCatalogPath`. Oracle: the contract by hand: once a
+  // sample delivered a link's replacement by a plain file, a lone delayed `rename` for that unchanged revision is a
+  // duplicate and syncs nothing, but a save whose stamp the file system cannot tell apart (coarse timestamps), delivered
+  // with that `rename` in one burst, is still an edit, so the repair syncs.
+  it.effect(
+    "syncs a same-stamp repair delivered behind a delayed rename for a sampled link replacement",
+    ({ project }) =>
+      Effect.gen(function* () {
+        let frozen: string | undefined;
+        const catalog = project.path("messages/nb.po");
+        project.write("shared/nb.po", "");
+        mkdirSync(project.path("messages"));
+        symlinkSync("../shared/nb.po", catalog);
+        const events = deliveredEvents();
+        const { reports } = yield* startWatch(project, {
+          mode: NATIVE,
+          events: events.layer,
+          stamp: () => frozen,
+        });
+        expect(reports).toEqual(["Written"]);
+        // No tree event: only the 250 ms sample sees the link replaced by a malformed plain file.
+        project.write("messages/plain", malformed);
+        renameSync(project.path("messages/plain"), catalog);
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Written", "Failed"]);
+        // The tree's delayed notification of that replacement duplicates it.
+        events.listener(project.path("messages")).change("rename", "nb.po");
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Written", "Failed"]);
+        // The repair keeps the replacement's stamp, and its `change` arrives behind another delayed `rename`.
+        frozen = catalogSample(statSync(catalog, { bigint: true }), false).stamp;
+        project.write("messages/nb.po", repaired);
+        events.listener(project.path("messages")).change("rename", "nb.po");
+        events.listener(project.path("messages")).change("change", "nb.po");
+        yield* TestClock.adjust("1 second");
+        expect(reports).toEqual(["Written", "Failed", "Written"]);
+        expect(project.read("messages/nb.po")).toContain('msgid "Hello"');
+      })
   );
 });

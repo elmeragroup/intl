@@ -1,12 +1,9 @@
 // AST-to-IR lowering and deduplicated typed style tables for `compileCatalog`.
-import { isDeepStrictEqual } from "node:util";
-
 import type {
   IrBranchMap,
   IrDateTimeStyle,
   IrEntry,
   IrExpr,
-  IrNumberOptions,
   IrNumberStyle,
   IrPart,
 } from "@elmeragroup/intl/internal/catalog";
@@ -28,7 +25,7 @@ import {
 import type { MessageFormatElement } from "./icu-parse";
 import { compareText } from "./po";
 
-/** Deduplicated, already JSON-round-tripped typed style pools for a catalog compilation. */
+/** Deduplicated typed style pools for a catalog compilation, each style checked to ship through JSON unchanged. */
 export type StyleTable = {
   /** Number styles indexed by `OP_NUM`. */
   readonly ns: Array<IrNumberStyle>;
@@ -39,7 +36,7 @@ export type StyleTable = {
   readonly nsIndex: Map<string, number>;
   readonly dsIndex: Map<string, number>;
   readonly tsIndex: Map<string, number>;
-  /** Count of style candidates that failed JSON round-trip equality (each is kept out of the pools). */
+  /** Count of style candidates JSON would change (each is kept out of the pools). */
   codecFailures: number;
 };
 
@@ -60,17 +57,44 @@ export function createStyleTable(): StyleTable {
   };
 }
 
-/**
- * Ship a value through JSON as the compiled catalog does on the wire: drops `undefined` fields and turns `-0` into `0`.
- *
- * @template T - The value type.
- * @param value - The value to round-trip.
- * @returns The parsed JSON copy.
- */
-function jsonRoundTrip<T>(value: T): T {
-  // SAFETY: JSON.stringify of IR (strings, numbers, arrays and plain objects of them) parses back to the same type;
-  // any value JSON changes is exactly what the deep-equal check is there to catch.
-  return JSON.parse(JSON.stringify(value)) as T;
+// What the IR and its styles are made of, before JSON has shipped it: an option may still be `undefined`.
+type Shippable =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | ReadonlyArray<Shippable>
+  | { readonly [key: string]: Shippable };
+
+// Whether JSON gives `value` back as it is, so the compiled catalog can carry it: strings (a lone surrogate included,
+// which JSON escapes and parses back), finite numbers other than `-0`, booleans, `null`, and dense arrays and plain
+// objects of them. JSON drops an `undefined` field and turns `-0` into `0`. Read, not round-tripped: it runs for every
+// entry and style of a catalog.
+function isJsonExact(value: Shippable): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IR and style values are unions of primitives, arrays and option objects
+  switch (typeof value) {
+    case "string":
+    case "boolean":
+      return true;
+    case "number":
+      return Number.isFinite(value) && !Object.is(value, -0);
+    case "object":
+      return value === null || isJsonExactObject(value);
+    default:
+      return false;
+  }
+}
+
+function isJsonExactObject(value: Extract<Shippable, object>): boolean {
+  const entries = Object.entries<Shippable>(value);
+
+  return (
+    // A list with a hole has fewer entries than its length.
+    (Array.isArray(value)
+      ? entries.length === value.length
+      : Object.getPrototypeOf(value) === Object.prototype) && entries.every(([, inner]) => isJsonExact(inner))
+  );
 }
 
 function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
@@ -81,10 +105,8 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
 ): number {
   // Every candidate is checked before the lookup, not only a pool's first: a style JSON changes (a `-0` scale) shares
   // its JSON key with the one it becomes, so checking on insertion alone would pass or fail it by catalog order. The
-  // check is one style's round-trip, never the pool's. A failed style stays out of the pools; its entry is dropped.
-  const shipped = jsonRoundTrip(style);
-
-  if (!isDeepStrictEqual(shipped, style)) {
+  // check is one style's, never the pool's. A failed style stays out of the pools; its entry is dropped.
+  if (!isJsonExact(style)) {
     table.codecFailures += 1;
 
     return -1;
@@ -98,7 +120,7 @@ function internStyle<T extends IrNumberStyle | IrDateTimeStyle>(
   }
 
   const index = pool.length;
-  pool.push(shipped);
+  pool.push(style);
   indices.set(key, index);
 
   return index;
@@ -129,10 +151,7 @@ export function numberStyle(
   style: NonNullable<Extract<MessageFormatElement, { type: 2 }>["style"]>
 ): IrNumberStyle {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- FormatJS represents a named style as string and a skeleton as an object
-  return typeof style === "string"
-    ? style
-    : // SAFETY: FormatJS NumberSkeleton.parsedOptions holds Intl.NumberFormatOptions plus optional `scale`.
-      cleanOptions(style.parsedOptions as IrNumberOptions);
+  return typeof style === "string" ? style : cleanOptions(style.parsedOptions);
 }
 
 /**
@@ -150,10 +169,15 @@ export function dateTimeStyle(
 }
 
 function cleanOptions<T extends object>(options: T): Readonly<T> {
-  // SAFETY: filtering out undefined keys preserves the options shape while ensuring JSON round-trip equality.
-  return Object.fromEntries(
-    Object.entries(options).filter(([, value]) => value !== undefined)
-  ) as Readonly<T>;
+  const clean = { ...options };
+
+  for (const key in clean) {
+    if (clean[key] === undefined) {
+      delete clean[key];
+    }
+  }
+
+  return clean;
 }
 
 const POSITIONAL_TAG = /^x(?:0|[1-9]\d*)$/u;
@@ -237,7 +261,7 @@ function trySpecialize(merged: ReadonlyArray<MessageFormatElement>): IrExpr | un
  *
  * @param elements - Parsed ICU AST elements.
  * @param table - Style table receiving deduplicated number/date/time styles.
- * @returns The JSON-round-tripped IR, or `undefined` when a style or the entry does not survive JSON serialization.
+ * @returns The IR as it ships through JSON, or `undefined` when a style or the entry does not survive JSON.
  */
 export function compileEntry(
   elements: ReadonlyArray<MessageFormatElement>,
@@ -245,9 +269,8 @@ export function compileEntry(
 ): IrEntry | undefined {
   const failuresBefore = table.codecFailures;
   const ir = compileNodes(elements, table);
-  const shipped = jsonRoundTrip(ir);
 
-  return table.codecFailures === failuresBefore && isDeepStrictEqual(shipped, ir) ? shipped : undefined;
+  return table.codecFailures === failuresBefore && isJsonExact(ir) ? ir : undefined;
 }
 
 /**

@@ -4,12 +4,13 @@
 // Its evaluation, retry and memo (`loadSnapshot`) are shared with `ProjectFormats` (project-formats-service.ts), which
 // reads the module through `FileSystem` for the hosts' Effect runtimes; each owns only its read and how it runs.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, extname, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { Formats } from "@elmeragroup/intl/internal/icu";
 
+import { scanJsonMembers } from "./json-members";
 import type { Problem } from "./problem";
 import type { ProjectConfig } from "./project-config";
 
@@ -293,6 +294,362 @@ function readContent(
   }
 }
 
+type StaticJsonValue = string | number | boolean | null | ReadonlyArray<StaticJsonValue> | StaticJsonObject;
+type StaticJsonObject = { [key: string]: StaticJsonValue };
+
+// The longest text, in UTF-16 code units, read statically: JSON prints any one unit in at most six bytes (a control
+// character or lone surrogate as `\u0000`), so 6 × 131,072 bytes and the `{"formats":}` envelope stay under the
+// evaluating child's 1 MiB output cap. Longer text goes to Node, which reports that cap itself (ENOBUFS).
+const MAX_STATIC_FORMATS_LENGTH = 131_072;
+const MAX_STATIC_DEPTH = 32;
+// Reserved words, strict-mode restricted bindings, and unary TS type operators that must fall back to Node.
+const RESERVED_WORDS = /* @__PURE__ */ new Set(
+  /* @__PURE__ */ (
+    "arguments await break case catch class const continue debugger default delete do else enum eval export extends " +
+    "false finally for function if implements import in infer instanceof interface keyof let new null package private " +
+    "protected public readonly return static super switch this throw true try typeof unique var void while with yield"
+  ).split(" ")
+);
+// One token of the static subset (group 2), after its whitespace and comments (group 1): a punctuator, a string with
+// JSON's escapes and `\'`, a decimal number, an ASCII word, or the end (`""`). Each part matches a text one way only, so
+// no backtracking can reread a comment or a string as code: a line comment runs to its line's end, a block comment to
+// its first `*/`.
+const STATIC_TOKEN =
+  /((?:[\t\n\r \u2028\u2029]|\/\/[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029])|\/\*(?:[^*]|\*(?!\/))*\*\/)*)([{}[\]:,;=]|"(?:[^\n\r"\\]|\\["'\\bfnrt]|\\u[\dA-Fa-f]{4})*"|'(?:[^\n\r'\\]|\\["'\\bfnrt]|\\u[\dA-Fa-f]{4})*'|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?|[$A-Z_a-z][\w$]*|$)/uy;
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/u;
+const STRING_ESCAPE = /\\(?:u([\dA-Fa-f]{4})|(.))/gu;
+const ESCAPED: ReadonlyMap<string, string> = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ["\\", "\\"],
+  ["b", "\b"],
+  ["f", "\f"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+]);
+
+const isWord = (token: string | undefined): token is string =>
+  token !== undefined && /^[$A-Z_a-z]/u.test(token);
+const isBinding = (token: string | undefined): boolean => isWord(token) && !RESERVED_WORDS.has(token);
+const isString = (token: string | undefined): token is string =>
+  token?.startsWith('"') === true || token?.startsWith("'") === true;
+
+function decodeString(token: string): string {
+  return token
+    .slice(1, -1)
+    .replaceAll(STRING_ESCAPE, (_, hex: string | undefined, escaped: string) =>
+      hex === undefined ? (ESCAPED.get(escaped) ?? escaped) : String.fromCodePoint(Number.parseInt(hex, 16))
+    );
+}
+
+// A module's `formats` read without running it: a pure module exporting a JSON-like object literal (with optional
+// type-only imports, a type annotation, and a same-line `as const` or `satisfies`), in microseconds and with no Node
+// child, which keeps `po-loader` and `./compile` free of oxc and Effect. `undefined` for anything outside that subset,
+// which `evaluateModule` evaluates in Node.
+function tryParseStaticFormats(content: string, allowTs: boolean): StaticJsonObject | undefined {
+  let pos = content.startsWith("﻿") ? 1 : 0;
+  let newline = false;
+  // Whether a line terminator precedes the last token read.
+  const onNewLine = (): boolean => newline;
+
+  // The next token, `""` at the end, `undefined` (for good: the position stays) at text outside the subset.
+  const next = (): string | undefined => {
+    STATIC_TOKEN.lastIndex = pos;
+    const match = STATIC_TOKEN.exec(content);
+
+    if (match === null) {
+      return undefined;
+    }
+
+    pos = STATIC_TOKEN.lastIndex;
+    newline = LINE_TERMINATOR.test(match[1] ?? "");
+
+    return match[2];
+  };
+
+  const readValue = (token: string | undefined, depth: number): StaticJsonValue | undefined => {
+    if (token === undefined || depth > MAX_STATIC_DEPTH) {
+      return undefined;
+    }
+
+    if (token === "{") {
+      return readObject(depth);
+    }
+
+    if (token === "[") {
+      return readArray(depth);
+    }
+
+    if (isString(token)) {
+      return decodeString(token);
+    }
+
+    if (/^-?\d/u.test(token)) {
+      const number = Number(token);
+
+      // JSON.stringify turns `-0` into `0`, matching PRINT_FORMATS.
+      return Number.isFinite(number) ? (Object.is(number, -0) ? 0 : number) : undefined;
+    }
+
+    return token === "true" ? true : token === "false" ? false : token === "null" ? null : undefined;
+  };
+
+  const readArray = (depth: number): Array<StaticJsonValue> | undefined => {
+    const array: Array<StaticJsonValue> = [];
+
+    for (let token = next(); token !== "]";) {
+      const item = readValue(token, depth + 1);
+
+      if (item === undefined) {
+        return undefined;
+      }
+
+      array.push(item);
+      token = next();
+
+      if (token === ",") {
+        token = next();
+      } else if (token !== "]") {
+        return undefined;
+      }
+    }
+
+    return array;
+  };
+
+  const readObject = (depth: number): StaticJsonObject | undefined => {
+    const object: StaticJsonObject = {};
+
+    for (let token = next(); token !== "}";) {
+      const key = isString(token) ? decodeString(token) : isWord(token) ? token : undefined;
+
+      if (key === undefined || key === "__proto__" || next() !== ":") {
+        return undefined;
+      }
+
+      const value = readValue(next(), depth + 1);
+
+      if (value === undefined) {
+        return undefined;
+      }
+
+      // Defined, not assigned, as the literal defines it.
+      Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
+      token = next();
+
+      if (token === ",") {
+        token = next();
+      } else if (token !== "}") {
+        return undefined;
+      }
+    }
+
+    return object;
+  };
+
+  // `{ a, b as c }`, after its `{`.
+  const readNamedImports = (): boolean => {
+    for (let token = next(); token !== "}";) {
+      if (!isBinding(token)) {
+        return false;
+      }
+
+      token = next();
+
+      if (token === "as") {
+        if (!isBinding(next())) {
+          return false;
+        }
+
+        token = next();
+      }
+
+      if (token === ",") {
+        token = next();
+      } else if (token !== "}") {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  let token = next();
+
+  // `import type … from "…"`, each ended by `;` or a line terminator, as Node's ASI requires.
+  while (token === "import") {
+    if (!allowTs || next() !== "type") {
+      return undefined;
+    }
+
+    token = next();
+
+    if (token === "{" ? !readNamedImports() : !isBinding(token)) {
+      return undefined;
+    }
+
+    if (next() !== "from" || !isString(next())) {
+      return undefined;
+    }
+
+    token = next();
+
+    if (token === ";") {
+      token = next();
+    } else if (!onNewLine() && token !== "") {
+      return undefined;
+    }
+  }
+
+  if (token !== "export" || next() !== "const" || next() !== "formats") {
+    return undefined;
+  }
+
+  token = next();
+
+  // `: Formats`.
+  if (allowTs && token === ":") {
+    if (!isBinding(next())) {
+      return undefined;
+    }
+
+    token = next();
+  }
+
+  if (token !== "=" || next() !== "{") {
+    return undefined;
+  }
+
+  const exported = readObject(0);
+
+  if (exported === undefined) {
+    return undefined;
+  }
+
+  token = next();
+
+  // A same-line `as const` or `satisfies Formats` (`[no LineTerminator here]`).
+  const modifiable = allowTs && !onNewLine();
+
+  if (modifiable && token === "as") {
+    if (next() !== "const") {
+      return undefined;
+    }
+
+    token = next();
+  } else if (modifiable && token === "satisfies") {
+    if (!isBinding(next())) {
+      return undefined;
+    }
+
+    token = next();
+  }
+
+  if (token === ";") {
+    token = next();
+  }
+
+  return token === "" ? exported : undefined;
+}
+
+// Whether Node reads a `.ts` file in `dir` as an ES module: its nearest package.json is valid UTF-8 JSON with no
+// escaped keys, an optional string `name`, and `type` unset or `"module"`. Anything unusual falls back to Node, an
+// object holding a member name twice too (`scanJsonMembers`): `JSON.parse` keeps the last of a repeated `name` or
+// `type`, and Node validates one it discards.
+function isEsmTsDirectory(dir: string): boolean {
+  for (let current = dir; ; current = dirname(current)) {
+    const manifest = join(current, "package.json");
+
+    // A check Node's permission model denies (a manifest outside `--allow-fs-read`) throws `ERR_ACCESS_DENIED`, which
+    // leaves the module to Node too.
+    try {
+      if (existsSync(manifest)) {
+        const raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(manifest));
+
+        if (raw.includes("\\u")) {
+          return false;
+        }
+
+        const parsed: unknown = JSON.parse(raw);
+
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          return false;
+        }
+
+        if (scanJsonMembers(raw, [])._tag === "Duplicate") {
+          return false;
+        }
+
+        const name: unknown = Object.getOwnPropertyDescriptor(parsed, "name")?.value;
+        const type: unknown = Object.getOwnPropertyDescriptor(parsed, "type")?.value;
+
+        return (name === undefined || typeof name === "string") && (type === undefined || type === "module");
+      }
+    } catch {
+      return false;
+    }
+
+    if (dirname(current) === current) {
+      return true;
+    }
+  }
+}
+
+// A formats module read statically (`tryParseStaticFormats`), when its text is in the static subset and it is an ES
+// module, by its real path's extension as Node tells: `.mjs`, `.mts`, or `.ts` in an ES module package. As
+// `COMPARE_ON_LOAD` does, the file must still hold the text read, or it changed. `undefined` for Node to evaluate,
+// and so when Node may load other bytes than the text read: its import loads the file its JavaScript `realpathSync`
+// names (finalizeResolution), which on Node 24 and 25 resolves a symlink's target lexically (`current/../x.ts`) where
+// the file system, whose read gave the text, follows `current` first; the native `realpath` is the file system's
+// answer. Also when either fails to resolve the path, so Node gives the diagnostic its import would. On POSIX also for a backslash in a file name, which Node's import refuses (`ERR_INVALID_MODULE_SPECIFIER`:
+// the URL encodes it as `%5C`).
+function tryStaticFormats(path: string, content: string): Evaluated | undefined {
+  if (content.length > MAX_STATIC_FORMATS_LENGTH) {
+    return undefined;
+  }
+
+  let realPath: string;
+  let readPath: string;
+  try {
+    realPath = realpathSync(path);
+    readPath = realpathSync.native(path);
+  } catch {
+    // Node's import resolves the path itself and words its own failure.
+    return undefined;
+  }
+
+  if (readPath !== realPath || (sep === "/" && (path.includes("\\") || realPath.includes("\\")))) {
+    return undefined;
+  }
+
+  // Node's own reading of the extension: a dotfile named `.ts` or `.mts` has none and runs as JavaScript.
+  const extension = extname(realPath);
+  const isTs = extension === ".ts" || extension === ".mts";
+
+  // Node refuses type-stripping inside `node_modules` (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`).
+  if (isTs && /(?:^|[/\\])node_modules(?:[/\\]|$)/u.test(realPath)) {
+    return undefined;
+  }
+
+  const exported = isTs || extension === ".mjs" ? tryParseStaticFormats(content, isTs) : undefined;
+
+  if (exported === undefined || (extension === ".ts" && !isEsmTsDirectory(dirname(realPath)))) {
+    return undefined;
+  }
+
+  let onDisk: string | undefined;
+  try {
+    onDisk = readFileSync(path, "utf8");
+  } catch {
+    onDisk = undefined;
+  }
+
+  return onDisk === content
+    ? { _tag: "Evaluated", exported, nonJson: undefined }
+    : { _tag: "FormatsChanged", diagnostic: undefined };
+}
+
 /*
  * Evaluate a formats module's text in a fresh Node, with `spawnSync`, for the loaders and `ProjectFormats` alike. A fresh Node
  * because Node's module cache, which require and import share, never evicts an ES module, so an in-process load would
@@ -309,6 +666,11 @@ function readContent(
  * caller read it, and gives what evaluating that text gave, or `FormatsChanged` when Node loaded other bytes.
  */
 function evaluateModule(path: string, content: string): Evaluated {
+  const staticResult = tryStaticFormats(path, content);
+  if (staticResult !== undefined) {
+    return staticResult;
+  }
+
   const child = spawnSync(
     process.execPath,
     [

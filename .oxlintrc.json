@@ -369,11 +369,13 @@
     },
     // The compiler, and the judge's plural paths that evaluate a message as the runtime dispatches it, read
     // intl-messageformat's parsed AST element TYPE values as plain numbers (0 for literal through 8 for tag) and compare
-    // them against the parser's enum.
+    // them against the parser's enum, and icu-parse.ts writes them: intl-messageformat does not export the enum, and
+    // TypeScript rejects a literal that is not the element's own tag.
     {
       "files": [
         "packages/intl/tools/src/compile-message.ts",
         "packages/intl/tools/src/compile-ir.ts",
+        "packages/intl/tools/src/icu-parse.ts",
         "packages/intl/tools/src/plural-paths.ts"
       ],
       "rules": {

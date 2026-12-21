@@ -238,4 +238,62 @@ describe.each(BUILDS)("useLocaleSwitch's retained persists (%s)", (_build, hosts
       }
     }
   );
+
+  // A switch whose refresh fails leaves its locale stored but unrendered, and the queue keeps what a later switch needs
+  // to refresh it: never the persist that switch ran with, which the mount replaced since, or which left with it.
+  it.each([
+    ["start", "replaced"],
+    ["start", "unmounted"],
+    ["next", "replaced"],
+    ["next", "unmounted"],
+  ] as const)(
+    "lets go of the persist a %s switch ran with after its refresh failed, once %s",
+    async (host, left) => {
+      const { persistFor, retained } = persists();
+      const failed = new Error("refresh failed");
+      const router = startRouter();
+      Object.assign(router, { invalidate: () => Promise.reject(failed) });
+      const failingNextRouter: AppRouterInstance = {
+        ...nextRouter,
+        refresh: () => {
+          throw failed;
+        },
+      };
+      let committed: LocaleSwitch["switchLocale"] | undefined;
+      function Holder({ persist }: { readonly persist: Persist }) {
+        const { switchLocale } = hosts[host](persist);
+        React.useEffect(() => {
+          committed = switchLocale;
+        });
+
+        return null;
+      }
+      const app = root();
+      const show = (need: "obsolete" | "needed"): void => {
+        app.render(
+          <AppRouterContext.Provider value={failingNextRouter}>
+            <RouterContextProvider router={router}>
+              <Holder persist={persistFor(need)} />
+            </RouterContextProvider>
+          </AppRouterContext.Provider>
+        );
+      };
+      try {
+        show("obsolete");
+        const outcome = await act(() => committed?.("nb"));
+        expect(outcome).toEqual({ _tag: "RefreshFailed", locale: "nb", cause: failed });
+        if (left === "replaced") {
+          // The committed persist replaced, then one more commit, which leaves the one before on the alternate fiber.
+          show("needed");
+          show("needed");
+        } else {
+          app.unmount();
+          committed = undefined;
+        }
+        expect(await retained()).toBe(0);
+      } finally {
+        app.unmount();
+      }
+    }
+  );
 });

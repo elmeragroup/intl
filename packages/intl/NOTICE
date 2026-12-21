@@ -202,7 +202,7 @@ SOFTWARE
 po-parser (https://github.com/amannn/po-parser), v2.2.0
 
 Its PO reader and writer (src/POParser.ts) are ported into the PO codec
-(tools/src/po-text.ts, in dist/tools with the code that imports it).
+(tools/src/po-codec.ts, in dist/tools with the code that imports it).
 
 MIT License
 
