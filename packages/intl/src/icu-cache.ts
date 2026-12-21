@@ -157,10 +157,10 @@ type Writer<I, V> = {
   readonly text: (value: V) => string;
 };
 
-/**
- * `Intl.NumberFormat` as ECMA-402 specifies `format`: it takes text too, a decimal string without float64 precision
- * loss from ES2023 on. The ES2022 lib this source is checked against declares numbers and bigints only.
- */
+// `Intl.NumberFormat` as ECMA-402 specifies `format`: it takes text too, a decimal string without float64 precision loss
+// from ES2023 on.
+// SAFETY: the ES2022 lib this source is checked against declares numbers and bigints only, and TypeScript accepts a
+// method declared with wider parameters without checking them. ECMA-402 converts any value itself.
 type DecimalFormat = Intl.NumberFormat & { format(value: string | number | bigint): string };
 
 type Formatters = {
@@ -240,10 +240,11 @@ type Makers = {
   readonly [K in FormatterKind]: (locale: string, options: Options | undefined) => Formatter<K>;
 };
 
-// Each constructor checks its options itself. A number style carries options ES2023's Intl.NumberFormat v3 added
-// (`roundingMode`, `useGrouping: "always"`): an ES2022 engine ignores an option it does not name, reads any
-// `useGrouping` text as `true`, and throws a RangeError on a value outside an enumeration it reads
-// (`signDisplay: "negative"`).
+// SAFETY: TypeScript relates a record to a constructor's optional fields without checking its values, so a wrong one
+// (`currency: 5`) reaches `Intl`, and each constructor checks its options itself. A number style carries options
+// ES2023's Intl.NumberFormat v3 added (`roundingMode`, `useGrouping: "always"`): an ES2022 engine ignores an option it
+// does not name, reads any `useGrouping` text as `true`, and throws a RangeError on a value outside an enumeration it
+// reads (`signDisplay: "negative"`).
 const MAKE: Makers = {
   NumberFormat: (locale, options) =>
     writer<DecimalFormat, string | bigint>(new Intl.NumberFormat(locale, options), (intl, value) =>
@@ -392,5 +393,7 @@ export function messageOptions(
         }
       : style;
 
+  // SAFETY: TypeScript relates a record to the optional `scale` without checking it. A skeleton's is a number, and
+  // `NumberStyle` has none; an untyped caller's converts as it does in intl-messageformat, which multiplies by it.
   return pool === "ns" ? options : { ...options, timeZone: options?.timeZone ?? ctx.timeZone };
 }
