@@ -506,6 +506,15 @@ type Scopes = {
   readonly workers: Scope.Closeable;
 };
 
+// The watch's end as a waiter sees it, told apart from whatever else a `waiting` race may give.
+class WatchEnded {
+  readonly exit: Exit.Exit<void>;
+
+  constructor(exit: Exit.Exit<void>) {
+    this.exit = exit;
+  }
+}
+
 /**
  * A watch's outcome, `ended`, handed to whoever takes `done`, who then owns reporting it; `unclaimed` is what a scope's
  * close ends as: the outcome, unless a caller took it, so an interrupted caller never hides a defect. The outcome has
@@ -519,14 +528,6 @@ type Scopes = {
  * @param ended - Waits for the watch's end, and ends as it did.
  * @returns `done` and `claiming`, for the callers, and `unclaimed`, for the scope's close.
  */
-class WatchEnded {
-  readonly exit: Exit.Exit<void>;
-
-  constructor(exit: Exit.Exit<void>) {
-    this.exit = exit;
-  }
-}
-
 export function handOff(ended: Effect.Effect<Exit.Exit<void>>) {
   // Whether a caller took the outcome, so the scope's close reports nothing; and whether the close reported it, so a
   // caller who takes it after the close takes nothing. Each is decided in one synchronous step.
