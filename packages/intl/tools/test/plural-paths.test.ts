@@ -20,6 +20,7 @@ const CATEGORIES: ReadonlyArray<readonly [string, "cardinal" | "ordinal", number
   ["pt", "cardinal", 0, "one"],
   ["pt", "cardinal", 1, "one"],
   ["pt", "cardinal", 2, "other"],
+  ["pt", "cardinal", 3, "other"],
   ["pt", "cardinal", -1, "one"],
   ["nb", "cardinal", 0, "other"],
   ["sv", "cardinal", 0, "other"],
@@ -37,6 +38,7 @@ const CATEGORIES: ReadonlyArray<readonly [string, "cardinal" | "ordinal", number
   ["en-GB", "ordinal", 0, "other"],
   ["en-GB", "ordinal", 1, "one"],
   ["en-GB", "ordinal", 4, "other"],
+  ["en-GB", "ordinal", 21, "one"],
 ];
 
 describe("the categories the outcomes rely on", () => {
@@ -855,5 +857,108 @@ describe("the candidate cap", () => {
     expect(
       judge(`${offsets(count)}${GOALS}`, `${offsets(count)}{n, plural, one {# Ziel} other {Ziele}}`, "de")
     ).toEqual(expected);
+  });
+});
+
+// Unit under test: what tells two arguments' selectors apart, since an entry judged after one whose selectors read the
+// same takes its counts per arm. Each row judges a clean entry, then one that drops a count or an exact case, whose
+// selectors on the argument under test have the same arms and differ in one part alone. Oracle: the outcome by hand, as
+// above, whatever was judged before. The arms of a row (an exact key of its own, arms neither language takes, or select
+// keys of its own) keep any other test from judging its selectors first.
+type Entry = readonly [source: string, translation: string, locale: string];
+
+describe("an entry judged after one like it", () => {
+  // pt `one` takes 0, so `other` renders "metas" from 2 on; by English or German rules 0 would share an arm with 2.
+  const ptOther = (arm: string): Entry => [
+    `{n, plural, ${arm} {# goals!} one {# goal} other {# goals}}`,
+    `{n, plural, ${arm} {# metas!} one {# meta} other {metas}}`,
+    "pt",
+  ];
+
+  test.for<readonly [string, before: Entry, entry: Entry, expected: ReadonlyArray<string>]>([
+    [
+      "in the translation's locale",
+      [
+        "{n, plural, =41 {# goals!} one {# goal} other {# goals}}",
+        "{n, plural, =41 {# Ziele!} one {# Ziel} other {# Ziele}}",
+        "de",
+      ],
+      ptOther("=41"),
+      [dropped("{n, plural}", "other", 2, 3)],
+    ],
+    [
+      "in which message its second plural is in",
+      [
+        "{n, plural, few {} one {# goal} other {# goals}}{n, plural, few {} one {} other {}}",
+        "{n, number} metas",
+        "pt",
+      ],
+      ptOther("few"),
+      [dropped("{n, plural}", "other", 2, 3)],
+    ],
+    // Three plurals here, the outer two English and Portuguese in both entries. By English rules for the second,
+    // 0 would stand for 2 and 3 as well, and Portuguese renders 0 by `one`, which shows the count.
+    [
+      "in which message its second plural is in, between one in each",
+      [
+        "{n, plural, few {} one {# goal} other {# goals}}{n, plural, one {} other {}}",
+        "{n, plural, other {# metas}}",
+        "pt",
+      ],
+      [
+        "{n, plural, few {} one {# goal} other {# goals}}",
+        "{n, plural, one {# meta} other {metas}}{n, plural, other {}}",
+        "pt",
+      ],
+      [dropped("{n, plural}", "other", 2, 3)],
+    ],
+    // English ordinals take `one` for 1 and 21, cardinals for 1 alone.
+    [
+      "in its plurals' type",
+      [
+        "{n, plural, =43 {# days} one {# day} other {# days}}",
+        "{n, plural, =43 {# days} one {# day} other {# days}}",
+        "en-GB",
+      ],
+      [
+        "{n, selectordinal, =43 {#rd} one {#st} other {#th}}",
+        "{n, selectordinal, =43 {#rd} one {first} other {#th}}",
+        "en-GB",
+      ],
+      [dropped("{n, selectordinal}", "one", 1, 21)],
+    ],
+    [
+      "in selecting on text",
+      [
+        "{n, select, two {a} zero {b} one {c} other {d}}{m, number}{m, plural, other {}}",
+        "{n, select, two {a} zero {b} one {c} other {d}}{m, number}{m, plural, other {}}",
+        "de",
+      ],
+      [
+        "{n, plural, two {#} zero {#} one {# goal} other {# goals}}",
+        "{n, plural, two {#} zero {#} one {# Ziel} other {Ziele}}",
+        "de",
+      ],
+      [dropped("{n, plural}", "other", 0, 2)],
+    ],
+    // `=0` is dropped under every arm of the select, and the message names the first as the source writes them: `a`, the
+    // one a translator reads first, whatever order another entry has them in.
+    [
+      "in the order of a select's keys",
+      [
+        "{s, select, one {B} a {A} other {C}}{n, plural, =0 {none} other {# goals}}",
+        "{s, select, one {B} a {A} other {C}}{n, plural, =0 {keine} other {# Ziele}}",
+        "de",
+      ],
+      [
+        "{s, select, a {A} one {B} other {C}}{n, plural, =0 {none} other {# goals}}",
+        "{s, select, a {A} one {B} other {C}}{n, plural, other {# Ziele}}",
+        "de",
+      ],
+      [exact("{n, plural}", "=0", 'n = 0, s = "a"')],
+    ],
+  ])("is judged by its own rules when they differ %s", ([, before, entry, expected]) => {
+    expect(judge(...before)).toEqual([]);
+    expect(judge(...entry)).toEqual(expected);
   });
 });

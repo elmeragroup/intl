@@ -258,14 +258,54 @@ function selectorsOf(ast: ReadonlyArray<Element>): Array<Selector> {
   });
 }
 
+// Everything `classify` reads of the selectors on one argument, in their order, which orders the classes: a select's
+// keys; a plural's too, with its type, its offset and the locale whose rules it selects by, all that its side decides.
+function dispatchKey(on: ReadonlyArray<{ readonly s: Selector; readonly side: Side }>): string {
+  return JSON.stringify(
+    on.map(({ s, side }) =>
+      s.type === 5
+        ? ["select", Object.keys(s.options)]
+        : [side.locale, s.pluralType ?? "cardinal", s.offset, Object.keys(s.options)]
+    )
+  );
+}
+
+// The latest arguments' classes by `dispatchKey`, `undefined` for one above `MAX_CANDIDATES`: most of a catalog's
+// plurals differ in their text alone. Distinct offsets and exact keys make keys without end, so past `MAX_KNOWN` the
+// oldest goes (by hand, as no `/internal/*` subpath exports the runtime's `setBounded`); each holds at most
+// `MAX_CANDIDATES` counts.
+const MAX_KNOWN = 64;
+const KNOWN_CLASSES = new Map<string, ReadonlyArray<DispatchClass> | undefined>();
+
+function dispatchClasses(
+  on: ReadonlyArray<{ readonly s: Selector; readonly side: Side }>
+): ReadonlyArray<DispatchClass> | undefined {
+  const key = dispatchKey(on);
+
+  if (KNOWN_CLASSES.has(key)) {
+    return KNOWN_CLASSES.get(key);
+  }
+
+  const [oldest] = KNOWN_CLASSES.keys();
+
+  if (oldest !== undefined && KNOWN_CLASSES.size >= MAX_KNOWN) {
+    KNOWN_CLASSES.delete(oldest);
+  }
+
+  const classes = classify(on);
+  KNOWN_CLASSES.set(key, classes);
+
+  return classes;
+}
+
 // One argument's dispatch classes, over its candidates: for a plural argument the sample, each value of it shifted by
 // every offset on the argument, and every `=N` key; for a select argument every key but `other`, and one value matching
 // none (which `other` renders). A negative value (a negative offset shifts some below zero, and `=-1` is one) is a
 // candidate, since the runtime dispatches it, but no sampled count. `undefined` above `MAX_CANDIDATES`, counted as the
 // candidates are gathered, so no more than one sample past the cap is built.
-function dispatchClasses(
+function classify(
   on: ReadonlyArray<{ readonly s: Selector; readonly side: Side }>
-): Array<DispatchClass> | undefined {
+): ReadonlyArray<DispatchClass> | undefined {
   const sample = new Set<number>();
   const candidates = new Map<string, Value>();
 
