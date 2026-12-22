@@ -143,6 +143,9 @@ configured zone is proven to win.
 Each kind of test lives with its owner:
 
 - Runtime behavior: `packages/intl/test/*.test.{ts,tsx}`.
+- State machines: a model in a `*-model.test.ts`, which replays every step of it on the real code through
+  `packages/intl/test/replay-model.ts`. Before changing a state machine, search the `*-model.test.ts` files for its
+  function's name (`createSwitchQueue`): a change to what one does changes its model in the same PR.
 - next-intl conformance: `packages/intl/test/conformance/`, with its ledger in that directory's
   README. Port a case with its expected output verbatim; count every source case once.
 - Type-level contracts: `packages/intl/test/types.tsx` and `packages/intl/tools/test/types.ts`,
