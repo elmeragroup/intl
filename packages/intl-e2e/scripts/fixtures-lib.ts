@@ -26,7 +26,7 @@ import manifest from "../../intl/package.json" with { type: "json" };
 export { manifest };
 
 /** The fixture apps, each a directory under fixtures/. */
-export const FIXTURES = ["next", "start", "ui"] as const;
+export const FIXTURES = ["next", "start", "ui", "tsdown"] as const;
 /** A fixture app's name. */
 export type Fixture = (typeof FIXTURES)[number];
 /** This package's directory, with a trailing separator. */
@@ -382,4 +382,5 @@ export const BUILDS: FixtureBuilds = {
   next: { command: [bin("next"), "build"] },
   start: { command: [bin("vite"), "build"] },
   ui: { command: [bin("vite"), "build"], prepare: linkUiEffect },
+  tsdown: { command: [bin("tsdown")] },
 };

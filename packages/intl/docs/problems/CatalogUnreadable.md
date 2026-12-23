@@ -1,7 +1,7 @@
 # CatalogUnreadable
 
 A PO file holds something the catalog reader does not read, or is not UTF-8 text, which every command (`extract`, its
-watch, `check`, `todo`, `apply`) refuses, and every catalog import (the Vite and Next loaders) fails the build with;
+watch, `check`, `todo`, `apply`) refuses, and every catalog import (under Vite, Next, tsdown and Rolldown) fails the build with;
 `loadCatalog` returns a `CatalogCompileError` with the same message. For `todo`
 and `apply`, a locale's catalog path may also hold something that is not a PO file they can read: a directory, or a
 file you have no permission to read.

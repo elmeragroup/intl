@@ -1,0 +1,14 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: sv\n"
+"X-Elmera-Serializer: 1\n"
+
+#: src/main.ts
+msgid "Your order"
+msgstr "Din beställning"
+
+#: src/main.ts
+msgid "{total, number, price} in total"
+msgstr "{total, number, price} totalt"

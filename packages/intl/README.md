@@ -530,6 +530,16 @@ export default defineConfig({ entry: "src/main.ts", plugins: [intlCatalogs()] })
 
 `intlCatalogs()` compiles `*.po` imports as under Vite: each configured catalog for its own locale with the config's `formats`, and `?source` for an `en` that is not configured. It reads `elmera-intl.json` from the build's `cwd`, or at the `config` it is given, relative to that. A PO that does not compile fails the build with every problem. `tsdown --watch` rebuilds on a save of an imported PO, `elmera-intl.json` or the formats module, with a linked catalog's rules and limits as in `vite build --watch`. Builds in different directories each need a call of their own: a plugin object they share (a tsdown workspace that inherits the root config's `plugins`) fails the build, naming the directories. `intl()` is Vite's alone, so the check and the watcher run as scripts here too: `elmera-intl check && tsdown`, and `elmera-intl extract --watch` beside `tsdown --watch`.
 
+With `dts` on, export a catalog through a typed const, not re-exported directly (`export { default } from "./nb.po"`): tsdown emits no declarations for the PO module, so a direct re-export fails a `cjs` build and leaves an ESM one's consumers a catalog with no type (TS7016). List this package in the library's `dependencies` or `peerDependencies`, or tsdown copies the `Catalog` type into the declarations and the consumer's `createIntl` rejects it.
+
+```ts
+import type { Catalog } from "@elmeragroup/intl/core";
+
+import nb from "./nb.po";
+
+export const catalog: Catalog = nb;
+```
+
 ### Vitest
 
 `globalSetup: ["@elmeragroup/intl/vitest"]` runs `check` in the vitest project root and fails the run on any problem it finds. The installed package ships built; where a workspace links it from source instead, build it first (turbo `^build`), or vitest stops with "Failed to load url @elmeragroup/intl/vitest".
