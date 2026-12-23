@@ -529,23 +529,32 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       // this.error's throw, and an unreadable PO's, into the hook's rejection.
       return Promise.try(() => {
         const host = catalogHost(this, plain);
+        // Never, in a build watch, a PO under an output directory (a catalog each run copies there from `publicDir`,
+        // say), imported or inherited, which every build rewrites: watched, it rebuilds itself. The check plugin's
+        // buildStart keeps such a source out of its watch by the same rule.
+        const watchFile = (path: string) => {
+          const paths = watchedPaths(path);
+
+          if (host.buildWatch && isCatalog(path)) {
+            const outputs = host.outputs();
+
+            if (paths.some((candidate) => outputs.some((output) => isWithin(output, candidate)))) {
+              return;
+            }
+          }
+
+          for (const candidate of paths) {
+            this.addWatchFile(candidate);
+          }
+        };
 
         // In a build watch only, the PO itself, first, so a compile that throws (an unreadable PO) still
         // rebuilds on its repair: at vite 8.3.4 the build watch never rebuilt on a PO-only save without it (#166), and
         // a `?source` id names no file. Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO
         // saves `hotUpdate` handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce
-        // each save twice, once per watched path. Never a PO under an output directory (a catalog each run copies
-        // there from `publicDir`, say), which every build rewrites: watched, it rebuilds itself. The check plugin's
-        // buildStart keeps such a source out of its watch by the same rule.
+        // each save twice, once per watched path.
         if (host.buildWatch) {
-          const paths = watchedPaths(file);
-          const outputs = host.outputs();
-
-          if (!paths.some((path) => outputs.some((output) => isWithin(output, path)))) {
-            for (const path of paths) {
-              this.addWatchFile(path);
-            }
-          }
+          watchFile(file);
         }
 
         const { dependencies, outcome } = compileCatalogImport({
@@ -558,9 +567,7 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         // Failed or not. Vite matches the paths of changed files against a module's recorded dependencies, and records
         // a load's dependencies when the load succeeds.
         for (const dependency of dependencies) {
-          for (const path of watchedPaths(dependency)) {
-            this.addWatchFile(path);
-          }
+          watchFile(dependency);
         }
 
         if (outcome._tag === "Failed") {

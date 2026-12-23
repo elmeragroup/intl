@@ -268,6 +268,8 @@ type Placement = {
   readonly formats: string;
   /** The catalogs as the config names them; `app/intl/{locale}.po` by its absolute path by default. */
   readonly catalogs?: string;
+  /** The locale `nb-x-guen` beside `nb`, inheriting from it, both catalogs in `app/intl`; `nb` alone by default. */
+  readonly inherits?: true;
   /** Links made before `withIntl` runs: `from` is a link to `to`, both relative to the project. */
   readonly links?: ReadonlyArray<{
     readonly from: string;
@@ -309,10 +311,16 @@ async function loadPlaced(project: Project, placement: Placement): Promise<Loade
       include: ["*.ts"],
       // Absolute: a config spelled through an alias lies lexically outside the root it names its catalogs in.
       catalogs: placement.catalogs ?? project.path("app/intl/{locale}.po"),
-      locales: ["nb"],
+      ...(placement.inherits === undefined
+        ? { locales: ["nb"] }
+        : { locales: ["nb", "nb-x-guen"], inherits: { "nb-x-guen": "nb" } }),
       formats: project.path(placement.formats),
     })
   );
+  if (placement.inherits !== undefined) {
+    project.write("app/intl/nb.po", PO);
+    project.write("app/intl/nb-x-guen.po", PO);
+  }
   mkdirSync(project.path("outside"), { recursive: true });
   mkdirSync(project.path("other"), { recursive: true });
   for (const link of placement.links ?? []) {
@@ -398,12 +406,12 @@ it("fails a config outside the root with the placement problem", async ({ projec
   );
 });
 
-// A refusal's parts a row checks: each file left unregistered, as the intl config or the formats module, outside which
+// A refusal's parts a row checks: each file left unregistered, named as what it is to the import, outside which
 // roots (relative to the project), and the setting the fix names.
 type Refusal = {
   readonly outside: ReadonlyArray<{
     readonly file: string;
-    readonly what: "the intl config" | "the formats module";
+    readonly what: "the intl config" | "the formats module" | "the catalog it inherits from";
   }>;
   readonly roots: (project: Project) => string;
   readonly setting: "turbopack.root" | "outputFileTracingRoot";
@@ -498,6 +506,28 @@ it.for<{
         { file: "outside/elmera-intl.json", what: "the intl config" },
         { file: "outside/formats.ts", what: "the formats module" },
       ],
+      roots: OUTSIDE_APP,
+      setting: "turbopack.root",
+    },
+  },
+  {
+    // Each catalog the config names is a link outside the root to a file in it, so withIntl accepts them.
+    name: "the inherited catalog linked from outside the root to a file inside it",
+    placement: {
+      config: "app/elmera-intl.json",
+      formats: "app/formats.ts",
+      catalogs: "../outside/{locale}.po",
+      inherits: true,
+      links: [
+        { from: "outside/nb.po", to: "app/intl/nb.po", type: "file" },
+        { from: "outside/nb-x-guen.po", to: "app/intl/nb-x-guen.po", type: "file" },
+      ],
+      resource: "app/intl/nb-x-guen.po",
+      next: (project) => ({ turbopack: { root: project.path("app") } }),
+    },
+    registered: ["app/elmera-intl.json", "app/formats.ts"],
+    refusal: {
+      outside: [{ file: "outside/nb.po", what: "the catalog it inherits from" }],
       roots: OUTSIDE_APP,
       setting: "turbopack.root",
     },

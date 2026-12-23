@@ -6,7 +6,6 @@
 // The artifact is validated, not the parse: a plain literal statically, every other emitted entry through
 // `compileMessage` (compile-message.ts), which checks it ships through JSON unchanged and dry-formats it through the
 // runtime's own evaluator, so a translation that would throw at runtime fails the compile instead.
-import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 // The public types `/compile`'s declarations name come through `/core`, never an `/internal/*` subpath, which carries
@@ -22,13 +21,30 @@ import { createStyleTable } from "./compile-ir";
 import type { UnreachableReason } from "./compile-message";
 import { compileMessage } from "./compile-message";
 import { isValidIcuLocale, parseIcu } from "./icu-parse";
+import type { PoParseError } from "./po";
 import { parsePo } from "./po";
-import { decodeUtf8, notUtf8Problem } from "./utf8";
+import { readPo } from "./utf8";
 
 /** Options of `compileCatalog`. */
 export type CompileOptions = {
   /** The app's named styles (its `formats`), which the dry-format resolves as the runtime will. */
   readonly formats?: Formats | undefined;
+  /**
+   * The text of the PO this locale inherits from (`inherits` in `elmera-intl.json`): an entry with no translation takes
+   * that PO's, formatted in this locale. Ignored for `en`, whose text is the msgids.
+   */
+  readonly inheritedPo?: string | undefined;
+};
+
+/** Options of `loadCatalog`. */
+export type LoadOptions = {
+  /** The app's named styles (its `formats`), which the dry-format resolves as the runtime will. */
+  readonly formats?: Formats | undefined;
+  /**
+   * The `.po` file this locale inherits from (`inherits` in `elmera-intl.json`, which `loadCatalog` does not read):
+   * an entry with no translation takes that file's, formatted in this locale. Not read for `en`.
+   */
+  readonly inherits?: string | undefined;
 };
 
 /**
@@ -103,13 +119,14 @@ export class CatalogCompileError extends Error {
 }
 
 /**
- * Compile a PO catalog for one locale. `en` compiles every msgid. Another locale compiles each translation, and an
- * untranslated entry's English source marked English (it formats in `en`), so each locale's catalog is complete. An
- * entry that renders as its own source is left out, by the runtime's `isLiteralSource`.
+ * Compile a PO catalog for one locale. `en` compiles every msgid. Another locale compiles each translation, its own or,
+ * for an entry it leaves untranslated, the one in `inheritedPo`, and formats both in the locale. An entry
+ * neither translates compiles its English source marked English (it formats in `en`), so each locale's catalog is
+ * complete. An entry that renders as its own source is left out, by the runtime's `isLiteralSource`.
  *
  * @param po - The PO file's text.
  * @param locale - The locale to compile for.
- * @param options - The app's `formats`.
+ * @param options - The app's `formats`, and the PO the locale inherits from.
  * @returns The catalog, or every problem found.
  */
 export function compileCatalog(
@@ -121,6 +138,14 @@ export function compileCatalog(
 
   if (parsed._tag === "PoParseError") {
     return new CatalogCompileError(locale, [{ key: "", pass: "po", reason: parsed.reason, english: false }]);
+  }
+
+  const inherited = inheritedTranslations(locale === SOURCE_LOCALE ? undefined : options.inheritedPo);
+
+  if (inherited._tag === "PoParseError") {
+    const reason = `the PO it inherits from: ${inherited.reason}`;
+
+    return new CatalogCompileError(locale, [{ key: "", pass: "po", reason, english: false }]);
   }
 
   const problems: Array<CompileProblem> = [];
@@ -149,8 +174,10 @@ export function compileCatalog(
     }
 
     owners.set(hash, key);
-    const isEnglish = locale !== SOURCE_LOCALE && entry.translation === "";
-    const text = locale === SOURCE_LOCALE || isEnglish ? entry.source : entry.translation;
+    const taken = entry.translation === "" ? inherited.translations.get(key) : undefined;
+    const translation = taken ?? entry.translation;
+    const isEnglish = locale !== SOURCE_LOCALE && translation === "";
+    const text = locale === SOURCE_LOCALE || isEnglish ? entry.source : translation;
     const formatLocale = isEnglish ? SOURCE_LOCALE : locale;
     // A well-formed literal (no ICU syntax) in a locale ICU accepts parses to itself, ships through JSON as it is and
     // formats once with no failure or arm, so it skips the parse. An English fallback's is its source, left out.
@@ -166,7 +193,12 @@ export function compileCatalog(
       continue;
     }
     const problem = (pass: CompilePass, reason: string) => {
-      problems.push({ key, pass, reason, english: isEnglish || locale === SOURCE_LOCALE });
+      problems.push({
+        key,
+        pass,
+        reason: taken === undefined ? reason : `${reason} (in the translation it inherits)`,
+        english: isEnglish || locale === SOURCE_LOCALE,
+      });
     };
     const ast = parseIcu(text, formatLocale);
 
@@ -218,6 +250,29 @@ export function compileCatalog(
   };
 }
 
+// The translations a locale inherits, by key: none without a PO to inherit from. An entry that PO leaves untranslated is
+// none either.
+function inheritedTranslations(
+  po: string | undefined
+): { readonly _tag: "Inherited"; readonly translations: ReadonlyMap<string, string> } | PoParseError {
+  if (po === undefined) {
+    return { _tag: "Inherited", translations: new Map() };
+  }
+
+  const parsed = parsePo(po);
+
+  return parsed._tag === "PoParseError"
+    ? parsed
+    : {
+        _tag: "Inherited",
+        translations: new Map(
+          parsed.file.entries.flatMap(({ source, context, translation }) =>
+            translation === "" ? [] : [[keyOf(source, context), translation] as const]
+          )
+        ),
+      };
+}
+
 /**
  * Compile a PO file from disk, for Node scripts and tests: the floor that needs no bundler. A server hands the result
  * to the client through the provider's props like any catalog.
@@ -225,24 +280,33 @@ export function compileCatalog(
  * @param path - The `.po` file.
  * @param locale - The locale to compile for; defaults to the file's basename (`no.po` is `no`). Pass `en` for the
  *   source catalog.
- * @param options - The app's `formats`.
- * @returns The catalog, or why the file does not compile (unreadable included: bytes that are not UTF-8 too).
+ * @param options - The app's `formats`, and the `.po` file the locale inherits from: `elmera-intl.json` is not read, so
+ *   pass both as it names them.
+ * @returns The catalog, or why the file does not compile (it or the inherited one unreadable included: bytes that are
+ *   not UTF-8 too).
  */
 export function loadCatalog(
   path: string,
   locale: string = basename(path, ".po"),
-  options: CompileOptions = {}
+  options: LoadOptions = {}
 ): Compiled | CatalogCompileError {
-  const unreadable = (reason: string) =>
-    new CatalogCompileError(locale, [{ key: "", pass: "po", reason, english: false }]);
-  let po: string | undefined;
-  try {
-    po = decodeUtf8(readFileSync(path));
-  } catch (error) {
-    return unreadable(error instanceof Error ? error.message : String(error));
+  const own = readPo(path);
+
+  if (own._tag !== "Read") {
+    return new CatalogCompileError(locale, [{ key: "", pass: "po", reason: own.reason, english: false }]);
   }
 
-  return po === undefined
-    ? unreadable(notUtf8Problem({ file: path, locale }).message)
-    : compileCatalog(po, locale, options);
+  if (options.inherits === undefined || locale === SOURCE_LOCALE) {
+    return compileCatalog(own.text, locale, { formats: options.formats });
+  }
+
+  const inherited = readPo(options.inherits);
+
+  if (inherited._tag !== "Read") {
+    const reason = `the PO it inherits from: ${inherited.reason}`;
+
+    return new CatalogCompileError(locale, [{ key: "", pass: "po", reason, english: false }]);
+  }
+
+  return compileCatalog(own.text, locale, { formats: options.formats, inheritedPo: inherited.text });
 }

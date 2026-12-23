@@ -9,7 +9,7 @@ import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { CompiledSource, JudgeAt } from "./catalog-check";
-import { checkSources, judgeTranslation } from "./catalog-check";
+import { checkSources, isLeftToParent, judgeTranslation } from "./catalog-check";
 import { catalogIdentities } from "./catalog-files";
 import { missingMessageProblem } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
@@ -87,13 +87,19 @@ type LocaleWork =
 type Shown = { readonly _tag: "Count" } | { readonly _tag: "List"; readonly limit: number | undefined };
 
 // Whether an entry a source uses is work, the one judgment the count and the list share: an empty entry is (with no
-// problem to show), a translation that fails `judgeTranslation` is (with its problems), a passing one is not.
+// problem to show) unless it is left to the locale's parent (`isLeftToParent`), a translation that fails
+// `judgeTranslation` is (with its problems), a passing one is not.
 function workProblems(
   entry: PoEntry,
   key: string,
   source: CompiledSource,
-  at: JudgeAt
+  at: JudgeAt,
+  inherits: ProjectConfig["inherits"]
 ): ReadonlyArray<Problem> | undefined {
+  if (isLeftToParent(entry, at.locale, inherits)) {
+    return undefined;
+  }
+
   if (entry.translation === "") {
     return [];
   }
@@ -106,12 +112,13 @@ function workProblems(
 /**
  * A locale's work, decided from its preflighted catalog and the compiled sources: every source message must be in the
  * catalog (else `CatalogOutOfSync`, fixed by `extract`); an entry no source uses is no work, as `check` reports it
- * instead; each other entry that is empty or fails `judgeTranslation` is work, in the catalog's order. Every entry is
- * judged for the count, but only the items `shown` asks for are built.
+ * instead; each other entry that is empty (and not left to the locale's parent) or fails `judgeTranslation` is work, in
+ * the catalog's order. Every entry is judged for the count, but only the items `shown` asks for are built.
  *
  * @param ready - The locale's catalog, as the preflight passed it.
  * @param sources - The compiled sources, from `checkSources`.
  * @param formats - The app's named styles, resolved.
+ * @param inherits - The config's `inherits`.
  * @param shown - How many items to build.
  * @returns The items shown and the count of all, or a `CatalogOutOfSync` problem per source message the catalog lacks.
  */
@@ -119,6 +126,7 @@ function localeWork(
   ready: PreflightedCatalog,
   sources: ReadonlyArray<CompiledSource>,
   formats: ResolvedFormats,
+  inherits: ProjectConfig["inherits"],
   shown: Shown
 ): LocaleWork {
   const { catalog } = ready;
@@ -138,7 +146,8 @@ function localeWork(
   let remaining = 0;
   for (const { key, entry } of ready.entries) {
     const source = byKey.get(key);
-    const problems = source === undefined ? undefined : workProblems(entry, key, source, { ...at, formats });
+    const problems =
+      source === undefined ? undefined : workProblems(entry, key, source, { ...at, formats }, inherits);
 
     if (source === undefined || problems === undefined) {
       continue;
@@ -197,7 +206,7 @@ const workOf = /* @__PURE__ */ Effect.fnUntraced(function* (
       continue;
     }
 
-    const found = localeWork(ready, sources, formats, shown);
+    const found = localeWork(ready, sources, formats, config.inherits, shown);
 
     if (found._tag === "OutOfSync") {
       problems.push(...found.problems);

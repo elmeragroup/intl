@@ -108,6 +108,7 @@ const configFor = (root: string, formats: string) => ({
   exclude: [],
   catalogs: "messages/{locale}.po",
   locales: ["nb"],
+  inherits: new Map(),
   formats,
 });
 // Two loads by one `ProjectFormats`, so the second can hit its memo.
@@ -263,6 +264,7 @@ it.for([
       exclude: [],
       catalogs: "messages/{locale}.po",
       locales: ["nb"],
+      inherits: new Map(),
       formats: project.path(file),
     })
   ).toEqual({ _tag: "Formats", formats: { number: { money: { style: "currency", currency: "NOK" } } } });
@@ -394,6 +396,7 @@ it("keeps no failed evaluation, so a module whose import appears loads unedited"
       exclude: [],
       catalogs: "messages/{locale}.po",
       locales: ["nb"],
+      inherits: new Map(),
       formats: project.path(`${name}/intl-formats.ts`),
     };
   };
@@ -505,6 +508,7 @@ test("scans the sources of a file system that is not the host's disk", async () 
       exclude: [],
       catalogs: "messages/{locale}.po",
       locales: ["nb"],
+      inherits: new Map(),
       formats: undefined,
     }).pipe(
       Effect.provide(
@@ -561,6 +565,7 @@ test("scans a Win32 file system with Win32 paths on any host", async () => {
       exclude: [],
       catalogs: "messages/{locale}.po",
       locales: ["nb"],
+      inherits: new Map(),
       formats: undefined,
     }).pipe(
       Effect.provide(
@@ -595,6 +600,7 @@ it("keys the parse cache on whether the scan asked for sites", async ({ project 
     exclude: [],
     catalogs: "messages/{locale}.po",
     locales: ["nb"],
+    inherits: new Map(),
     formats: undefined,
   };
   const sitesOf = (scanned: ScanResult) =>
@@ -673,6 +679,7 @@ it.for([
     exclude: [],
     catalogs: "messages/{locale}.po",
     locales: ["nb"],
+    inherits: new Map(),
     formats: project.path(file),
   });
 

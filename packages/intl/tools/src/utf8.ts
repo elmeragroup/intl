@@ -5,6 +5,8 @@
 // encoded U+FFFD (EF BF BD) is UTF-8 like any other character. Only the decoder's own refusal of the bytes reads as not
 // UTF-8: any other failure (text past the engine's string length limit) is no fact about the encoding, and is thrown.
 // A leaf: the catalog loaders decode with it in their workers, which load no catalog planning.
+import { readFileSync } from "node:fs";
+
 import type { Problem } from "./problem";
 
 /**
@@ -27,6 +29,8 @@ export function decodeUtf8(bytes: Uint8Array): string | undefined {
   }
 }
 
+const notUtf8 = (file: string): string => `${file} cannot be read: not UTF-8 text`;
+
 /**
  * The problem that a catalog's bytes are not UTF-8 text, as every command and loader that reads a catalog reports it.
  *
@@ -36,8 +40,31 @@ export function decodeUtf8(bytes: Uint8Array): string | undefined {
 export function notUtf8Problem(at: { readonly file: string; readonly locale: string }): Problem {
   return {
     code: "CatalogUnreadable",
-    message: `${at.file} cannot be read: not UTF-8 text`,
+    message: notUtf8(at.file),
     fix: `save ${at.file} as UTF-8`,
     ...at,
   };
+}
+
+/**
+ * Read a PO file as text, for a compile that reports a failure as its own outcome.
+ *
+ * @param path - The file.
+ * @returns The text, or why the file cannot be read: bytes that are not UTF-8 apart (`NotUtf8`), which a caller with a
+ *   catalog to name reports as `notUtf8Problem`.
+ */
+export function readPo(
+  path: string
+):
+  | { readonly _tag: "Read"; readonly text: string }
+  | { readonly _tag: "NotUtf8"; readonly reason: string }
+  | { readonly _tag: "Unreadable"; readonly reason: string } {
+  let text: string | undefined;
+  try {
+    text = decodeUtf8(readFileSync(path));
+  } catch (error) {
+    return { _tag: "Unreadable", reason: error instanceof Error ? error.message : String(error) };
+  }
+
+  return text === undefined ? { _tag: "NotUtf8", reason: notUtf8(path) } : { _tag: "Read", text };
 }

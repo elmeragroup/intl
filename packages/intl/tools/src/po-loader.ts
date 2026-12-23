@@ -84,18 +84,26 @@ function compile(context: LoaderContext, po: Uint8Array): CatalogImport["outcome
   }
 
   const problems = outside.map((file) =>
-    describeProblem(placement(roots, file, file === config ? "the intl config" : "the formats module"))
+    describeProblem(placement(roots, file, dependencyName(file, config)))
   );
 
   return { _tag: "Failed", error: new Error(problems.join("\n")) };
 }
 
-// The problem with a dependency outside Turbopack's roots: the intl config, or the formats module it names.
-function placement(
-  roots: TurbopackRoots,
-  file: string,
-  what: "the intl config" | "the formats module"
-): Problem {
+type DependencyName = "the intl config" | "the formats module" | "the catalog it inherits from";
+
+// Which dependency of the import a file is. A `.po` is the catalog its locale inherits from: `parseConfig` accepts no
+// formats module that ends in it.
+function dependencyName(file: string, config: string): DependencyName {
+  if (file === config) {
+    return "the intl config";
+  }
+
+  return file.endsWith(".po") ? "the catalog it inherits from" : "the formats module";
+}
+
+// The problem with a dependency outside Turbopack's roots.
+function placement(roots: TurbopackRoots, file: string, what: DependencyName): Problem {
   const additional =
     roots.additional.length === 0 ? "" : ` and its additional roots ${roots.additional.join(", ")}`;
 

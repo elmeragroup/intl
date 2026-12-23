@@ -188,32 +188,43 @@ describe("intlCatalogs() on plain Rolldown", { timeout: 15_000 }, () => {
     await untilEmitted(project, "Heisann");
   });
 
-  it("does not rebuild a watch on an imported PO each run copies into its output directory", async ({
+  it("does not rebuild a watch on an imported PO, or the one it inherits from, each run copies into its output directory", async ({
     project,
   }) => {
-    const copy = "dist/messages/nb.po";
-    const po = project.read(PO);
-    project.write(copy, po);
-    project.write("elmera-intl.json", JSON.stringify({ ...CONFIG, catalogs: "dist/messages/{locale}.po" }));
+    const nb = project.read(PO);
+    const copies = new Map([
+      ["dist/messages/nb.po", nb],
+      ["dist/messages/nb-x-guen.po", nb.replace('"Hei"', '""')],
+    ]);
+    const copy = () => {
+      copies.forEach((text, path) => {
+        project.write(path, text);
+      });
+    };
+    copy();
+    project.write(
+      "elmera-intl.json",
+      JSON.stringify({
+        ...CONFIG,
+        catalogs: "dist/messages/{locale}.po",
+        locales: ["nb", "nb-x-guen"],
+        inherits: { "nb-x-guen": "nb" },
+      })
+    );
     const log = await rolldownWatch(project, {
-      specifier: `../${copy}`,
-      plugins: [
-        {
-          name: "copy",
-          writeBundle() {
-            project.write(copy, po);
-          },
-        },
-      ],
+      specifier: "../dist/messages/nb-x-guen.po",
+      plugins: [{ name: "copy", writeBundle: copy }],
     });
-    utimesSync(project.path(copy), 0, 0);
+    for (const path of copies.keys()) {
+      utimesSync(project.path(path), 0, 0);
+    }
     const entry = project.read("src/main.ts");
     await untilReported(project, [log], "src/main.ts", entry);
     await untilReported(project, [log], "src/main.ts", entry);
 
     expect({
       changes: log.changes.filter((change) => change !== "src/main.ts"),
-      rewritten: statSync(project.path(copy)).mtimeMs > 0,
-    }).toEqual({ changes: [], rewritten: true });
+      rewritten: [...copies.keys()].map((path) => statSync(project.path(path)).mtimeMs > 0),
+    }).toEqual({ changes: [], rewritten: [true, true] });
   });
 });

@@ -29,9 +29,24 @@ import type { PoEntry } from "./po";
 import type { Problem } from "./problem";
 import type { ProjectMessage } from "./project";
 import { isSourceLocale } from "./project-catalogs";
+import type { ProjectConfig } from "./project-config";
 
 /** Weblate's flag for its "unchanged translation" check: the English is correct in this locale as it stands. */
 export const IGNORE_SAME = "ignore-same";
+
+/**
+ * Whether an entry is one its locale leaves to the locale it inherits from (`inherits`): it has no translation of its
+ * own. That is no problem in this catalog and no work for it: where the inherited catalog translates the entry, the
+ * compiler takes that, and where it does not, the entry is missing there, once, however many locales inherit it.
+ *
+ * @param entry - The PO entry.
+ * @param locale - The catalog's locale.
+ * @param inherits - The config's `inherits`.
+ * @returns Whether the entry is left to the inherited catalog.
+ */
+export function isLeftToParent(entry: PoEntry, locale: string, inherits: ProjectConfig["inherits"]): boolean {
+  return entry.translation === "" && inherits.has(locale);
+}
 
 /** A message's parse and slots, or why it does not compile as ICU. */
 export type SlotsOrError = ReturnType<typeof messageSlots>;
@@ -107,14 +122,20 @@ export function checkSources(
  * catalogs `checkSources` and `checkLocale` passed, each of whose problems names its own fix.
  *
  * @param text - The PO's text, as the compile read it.
- * @param at - The PO as problems show it, the locale it compiles for (`en` from any locale's msgids) and the formats.
+ * @param at - The PO as problems show it, the locale it compiles for (`en` from any locale's msgids), the formats, and
+ *   the text of the PO the locale inherits from, if any.
  * @returns The problems the compile finds, and the arms it does not reach: information, not problems.
  */
 export function compileLocale(
   text: string,
-  at: { readonly file: string; readonly locale: string; readonly formats: Formats | undefined }
+  at: {
+    readonly file: string;
+    readonly locale: string;
+    readonly formats: Formats | undefined;
+    readonly inheritedPo: string | undefined;
+  }
 ): CompiledLocale {
-  const compiled = compileCatalog(text, at.locale, { formats: at.formats });
+  const compiled = compileCatalog(text, at.locale, { formats: at.formats, inheritedPo: at.inheritedPo });
 
   if (compiled._tag === "Compiled") {
     return { problems: [], unreachable: compiled.unreachable };
@@ -237,17 +258,19 @@ function categoryProblems(
 /**
  * Check one locale's catalog against the sources: it exists and parses, its serializer version matches, it holds each
  * message once (`CatalogDuplicateEntry`), each source message is present, no entry is obsolete, and, in a catalog that is not the source's (`isSourceLocale`), each entry
- * is translated and its translation passes `judgeTranslation`.
+ * is translated, or left to the locale it inherits from (`isLeftToParent`), and its translation passes `judgeTranslation`.
  *
  * @param catalog - The locale's PO as read.
  * @param sources - The compiled sources, from `checkSources`.
  * @param formats - The app's named styles, resolved.
+ * @param inherits - The config's `inherits`.
  * @returns Every problem found, each naming its fix.
  */
 export function checkLocale(
   catalog: CatalogRead,
   sources: ReadonlyArray<CompiledSource>,
-  formats: ResolvedFormats
+  formats: ResolvedFormats,
+  inherits: ProjectConfig["inherits"]
 ): Array<Problem> {
   const po = catalog.shown;
   const read = parseCatalog(catalog);
@@ -303,7 +326,7 @@ export function checkLocale(
     }
 
     // The source catalog's msgstrs are never rendered: no translation in it to judge.
-    if (!isSourceLocale(catalog.locale)) {
+    if (!isSourceLocale(catalog.locale) && !isLeftToParent(entry, catalog.locale, inherits)) {
       problems.push(...judgeTranslation(entry, key, source, { ...at, formats }).problems);
     }
   }
