@@ -1,6 +1,6 @@
 {
   "name": "@elmeragroup/intl",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Source-keyed i18n for React: <T>, useT, msg() and the parser-free runtime that formats compiled catalogs, with the build-time tools: the deny-by-default extractor, the elmera-intl CLI, PO catalogs and their compiler, the Vite and Next build plugins, lint and the Vitest catalog check.",
   "keywords": [
     "i18n",

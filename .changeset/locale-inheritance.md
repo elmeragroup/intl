@@ -1,5 +1,0 @@
----
-"@elmeragroup/intl": minor
----
-
-A locale can inherit from another: `"inherits": { "nb-x-guen": "nb" }` in `elmera-intl.json` gives `nb-x-guen` the translations of `nb` wherever its own catalog has none. A `*.po` import compiles both and depends on both, so a save of either reaches it: also one that repairs an inherited PO that was missing or broken at the first load, under `vite dev`. A build watch with `intlCatalogs()` alone (`vite build --watch`, `tsdown --watch`) started while the inherited PO or the formats module is missing rebuilds once it is created, unless its nearest existing directory holds the build's output. `check` reports a message missing from both once, against `nb`, and `todo` lists none of them for `nb-x-guen`. To word one differently there, take it from `todo --locale nb-x-guen --inherited`, which lists what `nb-x-guen` leaves to `nb` with `nb`'s text, and send it through `apply`. `loadCatalog` takes the inherited PO's path as `inherits`, and `compileCatalog` its text as `inheritedPo`. Without an entry nothing changes, also for an app that lists both `pt` and `pt-BR`.
