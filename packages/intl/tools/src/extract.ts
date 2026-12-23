@@ -503,9 +503,7 @@ class Extraction {
       parent?.type === "MemberExpression" && parent.object === child
         ? this.staticMemberName(parent)
         : undefined;
-    const call =
-      member === "layer" || member === "provide" ? this.useOf(VALUE_TRANSPARENT, index) : undefined;
-    const provided = call?.parent?.type === "CallExpression" && call.parent.callee === call.child;
+    const provided = (member === "layer" || member === "provide") && this.isCalled(index);
 
     if (!yielded && !provided) {
       this.fail(
