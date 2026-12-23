@@ -473,6 +473,36 @@ export function Order() {
     await refused(project, ["--locale", "nb"], [{ code: "SourceInvalid", file: "src/bad.tsx" }]);
   });
 
+  // The text form carries what a patch needs too: no other command prints a brand's inherited entries.
+  it("prints what a locale inherits as text, with each entry's basis, tags and sites", async ({
+    project,
+  }) => {
+    project.write(
+      "elmera-intl.json",
+      JSON.stringify({ ...CONFIG, locales: ["nb", "nb-x-guen"], inherits: { "nb-x-guen": "nb" } })
+    );
+    expect((await cli(project, "extract")).code).toBe(0);
+    translate(project, "nb", "Open", "Åpen");
+    translate(project, "nb-x-guen", "Order {id}", "Ordre");
+
+    expect(await cli(project, "todo", "--locale", "nb-x-guen", "--inherited")).toStrictEqual({
+      code: 0,
+      stdout: `ly2632c "Hello {name}, read the <x0>terms</x0>."
+  nb: ""
+  basis: X8yClQtr
+  tag: <x0> = <a href>
+  site: src/list.tsx:8:8
+  site: src/page.tsx:5:49
+z7q0321 "Open" (context "status")
+  nb: "Åpen"
+  basis: xhUORqjB
+  site: src/page.tsx:2:23
+nb-x-guen: 2 inherited from nb, 1 to translate or fix
+`,
+      stderr: "",
+    });
+  });
+
   // Without --json: the work as text on stdout, exit 0.
   it("prints the work as text", async ({ project }) => {
     expect((await cli(project, "extract")).code).toBe(0);

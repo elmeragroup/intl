@@ -12,4 +12,4 @@ A wire key is the only name a patch gives an entry, so an unknown one has nowher
 
 ## Fix
 
-Rerun `elmera-intl todo --locale <locale> --json` and take the wire keys it lists.
+Rerun `elmera-intl todo --locale <locale> --json`, with `--inherited` for an entry the locale leaves to the one it `inherits` from, and take the wire keys it lists.

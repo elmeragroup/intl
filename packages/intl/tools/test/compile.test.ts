@@ -345,6 +345,66 @@ describe("loadCatalog", () => {
     }
   });
 
+  // Oracle: Intl's de-CH and en number formats: a phrase the locale takes from `de` is formatted as its own are, in
+  // de-CH, and one neither translates in English. A failure in the inherited file is a value that says which it is.
+  it("takes what a locale leaves untranslated from the PO it inherits, formatted in the locale", () => {
+    const dir = mkdtempSync(join(tmpdir(), "elmera-intl-load-"));
+    try {
+      const inherits = join(dir, "de.po");
+      const path = join(dir, "de-CH.po");
+      const due = "{n, number} due";
+      const paid = "{n, number} paid";
+      const open = "{n, number} open";
+      const write = (file: string, translations: readonly [string, string, string]) => {
+        writeFileSync(
+          file,
+          po(
+            "de",
+            [due, paid, open].map((message, index) => ({
+              source: message,
+              translation: translations[index] ?? "",
+            }))
+          )
+        );
+      };
+      write(inherits, ["{n, number} fällig", "{n, number} bezahlt", ""]);
+      write(path, ["", "{n, number} beglichen", ""]);
+      const compiled = loadCatalog(path, "de-CH", { inherits });
+      const swiss = new Intl.NumberFormat("de-CH").format(1234.5);
+      const render = (catalog: Catalog) => {
+        const { t } = createIntl({ locale: "de-CH", catalog, timeZone: "UTC" });
+
+        return [t(due, { n: 1234.5 }), t(paid, { n: 1234.5 }), t(open, { n: 1234.5 })];
+      };
+
+      expect(compiled._tag === "Compiled" ? render(compiled.catalog) : compiled.message).toEqual([
+        `${swiss} fällig`,
+        `${swiss} beglichen`,
+        "1,234.5 open",
+      ]);
+
+      write(inherits, ["{n, number fällig", "", ""]);
+      expect(loadCatalog(path, "de-CH", { inherits })).toMatchObject({
+        _tag: "CatalogCompileError",
+        problems: [
+          {
+            key: due,
+            reason: "EXPECT_ARGUMENT_CLOSING_BRACE (in the translation it inherits)",
+            english: false,
+          },
+        ],
+      });
+      rmSync(inherits);
+      const missing = loadCatalog(path, "de-CH", { inherits });
+
+      expect(missing._tag === "Compiled" ? missing._tag : missing.message).toMatch(
+        /^elmera-intl: the de-CH catalog does not compile \(1 problem\):\n {2}\[po\] "": the PO it inherits from: ENOENT/u
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Oracle: the contract by hand (#146): bytes that are not UTF-8 (a Windows-1252 `é`, an isolated 0xE9) are refused,
   // naming the file, where a lenient decoding would compile U+FFFD in the byte's place; a correctly encoded U+FFFD
   // (EF BF BD) is UTF-8 like any other character, and renders as it is.

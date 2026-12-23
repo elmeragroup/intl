@@ -4,7 +4,7 @@ A file a catalog import depends on lies outside Turbopack's roots.
 
 ## What it means
 
-Every catalog import depends on `elmera-intl.json` and on its formats module. Turbopack loads no dependency outside its roots: its root and `experimental.turbopackAdditionalRoots`. The problem names the file, the root and the setting that decides it.
+Every catalog import depends on `elmera-intl.json`, on its formats module and on the catalog its locale inherits from, if any. Turbopack loads no dependency outside its roots: its root and `experimental.turbopackAdditionalRoots`. The problem names the file, the root and the setting that decides it.
 
 ## Why it fails
 

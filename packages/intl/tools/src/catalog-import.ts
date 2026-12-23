@@ -8,10 +8,10 @@ import { SOURCE_LOCALE } from "@elmeragroup/intl/internal/catalog";
 
 import { compileCatalog } from "./compile";
 import { describeProblem } from "./problem";
-import { catalogLocales, isSourceLocale } from "./project-catalogs";
+import { catalogLocales, catalogPath, isSourceLocale } from "./project-catalogs";
 import { loadConfig } from "./project-config";
 import { loadFormats } from "./project-formats";
-import { decodeUtf8, notUtf8Problem } from "./utf8";
+import { decodeUtf8, notUtf8Problem, readPo } from "./utf8";
 
 /** One `*.po` import, as a host hands it over. */
 export type CatalogImportRequest = {
@@ -40,8 +40,9 @@ export type CatalogImport = {
 /**
  * Compile one imported PO to the module exporting its catalog, for the locale its path names (or English, with
  * `source`, when `en` is not configured), with the app's `formats`. The dependencies are the config, on every outcome,
- * and the formats module once the PO is a configured locale's catalog: the paths the adapter reports to its host, which
- * decides what a change to one of them reruns. A `source` import under a config that names `en` fails with one text on
+ * and, once the PO is a configured locale's catalog, the formats module and the PO that locale inherits from (`inherits`;
+ * none for a `source` import, which compiles msgids): the paths the adapter reports to its host, which decides what a
+ * change to one of them reruns. A `source` import under a config that names `en` fails with one text on
  * every host, naming `en`'s catalog to import instead; so does a PO of no configured locale, with another, and a PO
  * several locales' catalogs resolve to with a third, naming them; a catalog that does not compile fails with the
  * `CatalogCompileError` itself.
@@ -97,7 +98,12 @@ export function compileCatalogImport(request: CatalogImportRequest): CatalogImpo
     );
   }
 
-  const dependencies = config.formats === undefined ? [request.config] : [request.config, config.formats];
+  const parent = request.source ? undefined : config.inherits.get(locale);
+  const dependencies = [
+    request.config,
+    ...(config.formats === undefined ? [] : [config.formats]),
+    ...(parent === undefined ? [] : [catalogPath(config, parent)]),
+  ];
   const formats = loadFormats(config);
 
   if (formats._tag === "ConfigInvalid") {
@@ -110,8 +116,34 @@ export function compileCatalogImport(request: CatalogImportRequest): CatalogImpo
     return failed(dependencies, new Error(describeProblem(notUtf8Problem({ file, locale }))));
   }
 
+  let inheritedPo: string | undefined;
+
+  if (parent !== undefined) {
+    const path = catalogPath(config, parent);
+    const shown = relative(config.root, path);
+    const inherited = readPo(path);
+
+    // The import's own outcome, so the file's repair reruns the import, which depends on it.
+    if (inherited._tag === "NotUtf8") {
+      return failed(
+        dependencies,
+        new Error(describeProblem(notUtf8Problem({ file: shown, locale: parent })))
+      );
+    }
+
+    if (inherited._tag === "Unreadable") {
+      return failed(
+        dependencies,
+        new Error(`elmera-intl: ${locale} inherits from ${parent} (${shown}): ${inherited.reason}`)
+      );
+    }
+
+    inheritedPo = inherited.text;
+  }
+
   const compiled = compileCatalog(po, request.source ? SOURCE_LOCALE : locale, {
     formats: formats.formats,
+    inheritedPo,
   });
 
   if (compiled._tag === "CatalogCompileError") {

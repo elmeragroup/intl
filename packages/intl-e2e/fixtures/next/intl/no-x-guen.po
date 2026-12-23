@@ -1,0 +1,175 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: no-x-guen\n"
+"X-Elmera-Serializer: 1\n"
+
+#: components/corpus.tsx
+msgid "100 kr"
+msgstr ""
+
+#: app/actions.ts
+msgid "Action result"
+msgstr ""
+
+#: app/(main)/page.tsx
+msgid "Billed to the {payer, select, company {company} private {household} other {customer}}"
+msgstr ""
+
+#: components/unused.tsx
+msgid "Catalog only sentinel"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Copyright © Elmera — 2026…"
+msgstr ""
+
+#: components/messages.ts
+msgid "Declared message"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Delete ''{name}'?"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Don't lose your cart"
+msgstr ""
+
+#: app/(main)/page.tsx
+#: components/client-box.tsx
+msgid "Due {d, date, short}"
+msgstr ""
+
+#: components/unused.tsx
+msgid "English catalog sentinel ENVAKT-4X8 {name}"
+msgstr ""
+
+#: components/forms/receiver-forms.ts
+msgid "Form computed"
+msgstr ""
+
+#: components/forms/receiver-forms.ts
+msgid "Form dot"
+msgstr ""
+
+#: components/forms/receiver-forms.ts
+msgid "Form optional"
+msgstr ""
+
+#: components/forms/receiver-forms.ts
+msgid "Form paren"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Got {count, plural, one {# user's '{'name'}'} other {# users' '<'b'>{'x'}<'/b'>'}}"
+msgstr ""
+
+#: components/client-box.tsx
+msgid "Hello from a call"
+msgstr "Hallo fra et kall"
+
+#: components/client-box.tsx
+#: components/intl-only.tsx
+msgid "Hello from an element"
+msgstr ""
+
+#: app/(main)/page.tsx
+msgid "Hello from the server"
+msgstr ""
+
+#. <x0> = <b>
+#: components/corpus.tsx
+msgid "Hi <x0>dear {name}</x0>!"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Item ''#1' or a''|b"
+msgstr ""
+
+#: components/locale-switcher.tsx
+msgid "Language"
+msgstr ""
+
+#. <x0> = <br>
+#: components/corpus.tsx
+msgid "Line one<x0></x0>line two"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Literal '{}' braces"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Multi line with spaces"
+msgstr ""
+
+#: components/corpus.tsx
+msgctxt "verb"
+msgid "Open"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Pick {accent, select, é {A} other {B}}"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Pick {kind, select, 2 {it's '{'x'}'} 1 {#1} other {none}}"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Price '<' 100 #1"
+msgstr ""
+
+#. <x0> = <a href>
+#. <x1> = <Link href>
+#: components/corpus.tsx
+msgid "Read <x0>this</x0> and <x1>that</x1>"
+msgstr ""
+
+#: app/actions.ts
+msgid "Read in the action"
+msgstr ""
+
+#: app/(main)/page.tsx
+msgid "Rendered with the action's locale"
+msgstr ""
+
+#: app/api/translation/route.ts
+msgid "Route handler text"
+msgstr ""
+
+#: app/(main)/page.tsx
+msgid "Server element"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Tab here"
+msgstr ""
+
+#. <x0> = <b>
+#: components/corpus.tsx
+msgid "The <x0>players''</x0> cards"
+msgstr ""
+
+#: app/(main)/page.tsx
+msgid "The server holds {count, plural, one {# parcel} other {# parcels}}"
+msgstr ""
+
+#. <x0> = <b>
+#: components/corpus.tsx
+msgid "There are orders sold for this {subject, select, company {company} private {person} other {customer}} <x0>{searchInterval, select, lastWeek {in the last week} lastMonth {in the last month} lastYear {in the last year} other {other}}</x0>."
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Two ''' apostrophes"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "Wrapped fragment here"
+msgstr ""
+
+#: components/corpus.tsx
+msgid "You have {count, plural, =0 {no orders} one {# order} other {# orders}}"
+msgstr ""

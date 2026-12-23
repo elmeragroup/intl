@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 
 import type { Problem } from "./problem";
+import { isSourceLocale } from "./project-catalogs";
 import { realPathSync } from "./real-path";
 
 /** The config file name the CLI looks for in the project root. */
@@ -25,6 +26,13 @@ export type ProjectConfig = {
    * configured PO's msgids (`?source`); configured, from its own PO.
    */
   readonly locales: ReadonlyArray<string>;
+  /**
+   * The locale each locale that inherits takes its untranslated phrases from (`"inherits": { "nb-x-guen": "nb" }`): both
+   * configured, neither `en`, of one language and its plural rules, and the inherited one inheriting from none itself.
+   * Empty when the config names none: a parent is never inferred from a tag (`pt` and `pt-BR` stay two locales, each
+   * translated in full).
+   */
+  readonly inherits: ReadonlyMap<string, string>;
   /**
    * Absolute path of the module whose `formats` export is the app's `formats`, when the app has any. The runtime
    * adapter imports it, and `check` and the loaders load it, so all three validate and format with one definition.
@@ -49,6 +57,8 @@ const FIELD_PROBLEMS = {
   exclude: '"exclude" must be an array of glob strings',
   locales: '"locales" must be a non-empty array of locale strings',
   catalogs: '"catalogs" must be a path pattern with {locale} ending in .po',
+  inherits:
+    '"inherits" must be an object naming the locale each inheriting locale takes its untranslated phrases from, such as { "nb-x-guen": "nb" }',
   formats: '"formats" must be the path of a .ts or .js module exporting `formats`',
 } as const;
 
@@ -111,6 +121,106 @@ function canonicalTag(locale: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The problem with one `inherits` entry, for the smallest rule that gives an inherited phrase one meaning. Both locales
+ * are configured, spelled as `locales` spells them: each names a catalog. Neither is `en`, whose text is the msgids: an
+ * untranslated phrase renders those already. The parent inherits from none itself, so a phrase is looked up in one
+ * other catalog and no chain can loop. They share a language, so a phrase written for the parent reads as the child's.
+ * And they share its plural rules: `check` judges a phrase once, in the parent, and the child formats it, so a plural
+ * that keeps its counts apart in one must in the other (`pt` counts 0 as `one`, `pt-PT` as `other`).
+ *
+ * @param child - The locale that inherits.
+ * @param parent - The locale it inherits from.
+ * @param locales - The configured locales, each an identifier (`sharedCatalogPath`).
+ * @param inheriting - Every locale that inherits.
+ * @returns What the problem says, or undefined when the entry holds.
+ */
+function inheritanceProblem(
+  child: string,
+  parent: string,
+  locales: ReadonlyArray<string>,
+  inheriting: ReadonlySet<string>
+): string | undefined {
+  const unknown = [child, parent].find((locale) => !locales.includes(locale));
+
+  if (unknown !== undefined) {
+    return `"inherits" names ${JSON.stringify(unknown)}, which "locales" does not list: spell it as "locales" does, or add it there`;
+  }
+
+  if (isSourceLocale(child) || isSourceLocale(parent)) {
+    return `"inherits" must not name "en", the source locale: its text is the msgids, which no locale has to inherit`;
+  }
+
+  const entry = `locale ${JSON.stringify(child)} inherits from ${JSON.stringify(parent)}`;
+
+  if (child === parent) {
+    return `${entry}, itself`;
+  }
+
+  if (inheriting.has(parent)) {
+    return `${entry}, which inherits too: name a locale that inherits from none`;
+  }
+
+  if (new Intl.Locale(child).language !== new Intl.Locale(parent).language) {
+    return `${entry}, a locale of another language`;
+  }
+
+  return samePlurals(child, parent)
+    ? undefined
+    : `${entry}, whose plural rules differ: its translations would select other arms`;
+}
+
+// Whether two locales select the same plural category for every count, cardinal and ordinal, by counts that tell a
+// language's rules apart: CLDR's rules turn on the integer's last two digits, on zero, on a million and on a fraction.
+// Of all the regions and scripts of one language, only `pt` and `pt-PT` differ (ICU 78).
+function samePlurals(left: string, right: string): boolean {
+  const counts = [...Array.from({ length: 101 }, (_, count) => count), 1_000_000, 0.5, 1.5];
+
+  return (["cardinal", "ordinal"] as const).every((type) => {
+    const [ours, theirs] = [new Intl.PluralRules(left, { type }), new Intl.PluralRules(right, { type })];
+
+    return counts.every((count) => ours.select(count) === theirs.select(count));
+  });
+}
+
+// The config's `inherits` as a map, or what its problem says. Absent, no locale inherits.
+function parseInherits(
+  fields: ReadonlyMap<string, unknown>,
+  locales: ReadonlyArray<string>
+):
+  | { readonly _tag: "Inherits"; readonly inherits: ReadonlyMap<string, string> }
+  | { readonly _tag: "Invalid"; readonly message: string } {
+  const value = fields.get("inherits");
+
+  if (value === undefined) {
+    return { _tag: "Inherits", inherits: new Map() };
+  }
+
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { _tag: "Invalid", message: FIELD_PROBLEMS.inherits };
+  }
+
+  const inherits = new Map<string, string>();
+  for (const [child, parent] of Object.entries(value)) {
+    if (typeof parent !== "string") {
+      return { _tag: "Invalid", message: FIELD_PROBLEMS.inherits };
+    }
+
+    inherits.set(child, parent);
+  }
+
+  const inheriting = new Set(inherits.keys());
+  for (const [child, parent] of inherits) {
+    const message = inheritanceProblem(child, parent, locales, inheriting);
+
+    if (message !== undefined) {
+      return { _tag: "Invalid", message };
+    }
+  }
+
+  return { _tag: "Inherits", inherits };
 }
 
 /**
@@ -320,6 +430,12 @@ export function parseConfig(text: string, path: string, root: string): ConfigLoa
     return configInvalid(path, shared);
   }
 
+  const inheritance = parseInherits(fields, locales);
+
+  if (inheritance._tag === "Invalid") {
+    return configInvalid(path, inheritance.message);
+  }
+
   return {
     _tag: "Config",
     config: {
@@ -328,6 +444,7 @@ export function parseConfig(text: string, path: string, root: string): ConfigLoa
       exclude,
       catalogs,
       locales,
+      inherits: inheritance.inherits,
       // resolve, not join: an absolute formats path stays as written; the root is absolute, so no working directory.
       // The exception is win32's drive-relative form (`D:formats.ts`), which resolves against that drive's working
       // directory, as it always has: node:path has no cwd-free reading of it, and rejecting it would refuse configs

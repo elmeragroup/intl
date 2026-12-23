@@ -59,14 +59,14 @@ export const runExtract = /* @__PURE__ */ Effect.fn("elmera-intl.extract")(funct
 });
 
 /**
- * Check that every catalog is in sync with the sources and compiles: no two locales' catalogs are one file, each
- * source message is present and translated, no entry is obsolete, every msgid and msgstr parses, each translation
- * keeps its source's arguments and tags, no two keys share a wire key, the serializer version matches, every source
- * and translation dry-formats with the app's `formats` (reported beside the other rules' problems), and, once all of
- * that passed, each locale's catalog (and the English one) compiles whole, as the loaders will compile it. Each
- * catalog is read once for the rules and again for each compile; a compile read that differs from the rules' is
- * reported (`CatalogChanged`) and not compiled. That catches a catalog changed between its own reads, not a set of
- * catalogs that never existed together: one changed and changed back between them reads as unchanged.
+ * Check that every catalog is in sync with the sources and compiles: no two locales' catalogs are one file, each source
+ * message is present and translated (or left to the locale it inherits from), no entry is obsolete, every msgid and
+ * msgstr parses, each translation keeps its source's arguments and tags, no two keys share a wire key, the serializer
+ * version matches, every source and translation dry-formats with the app's `formats` (reported beside the other rules'
+ * problems), and, once all of that passed, each locale's catalog (and the English one) compiles whole, as the loaders
+ * will compile it. Each catalog is read once for the rules and again for each compile; a compile read that differs from
+ * the rules' is reported (`CatalogChanged`) and not compiled. That catches a catalog changed between its own reads, not
+ * a set of catalogs that never existed together: one changed and changed back between them reads as unchanged.
  *
  * @param config - The project config.
  * @returns Every problem found, each naming its fix, and the arms the compile does not reach, with the source files
@@ -114,7 +114,7 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   for (const locale of config.locales) {
     const catalog = yield* readCatalog(config, locale);
     checked.set(catalog.path, digestOf(catalog.bytes));
-    problems.push(...checkLocale(catalog, sources.compiled, resolved));
+    problems.push(...checkLocale(catalog, sources.compiled, resolved, config.inherits));
   }
 
   if (problems.length > 0) {
@@ -135,11 +135,12 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
   const compiles = config.locales.some(isSourceLocale)
     ? own
     : [...own, { locale: SOURCE_LOCALE, catalogLocale: config.locales[0] ?? SOURCE_LOCALE }];
-  for (const { locale, catalogLocale } of compiles) {
+  // One catalog's text for a compile, or none when this read or an earlier one refused it.
+  const readChecked = Effect.fnUntraced(function* (catalogLocale: string) {
     const path = catalogPath(config, catalogLocale);
 
     if (refused.has(path)) {
-      continue;
+      return undefined;
     }
 
     const file = relative(config.root, path);
@@ -150,17 +151,35 @@ export const runCheck = /* @__PURE__ */ Effect.fn("elmera-intl.check")(function*
     if (text === undefined) {
       refused.add(path);
       problems.push(notUtf8Problem({ file, locale: catalogLocale }));
-      continue;
+
+      return undefined;
     }
 
     // Or saved otherwise, or replaced through a link on its path: the rules passed on other bytes.
     if (digestOf(bytes) !== checked.get(path)) {
       refused.add(path);
       problems.push(catalogChangedDuringCheck({ file, locale: catalogLocale }));
+
+      return undefined;
+    }
+
+    return { file, text };
+  });
+  for (const { locale, catalogLocale } of compiles) {
+    const parent = config.inherits.get(locale);
+    const catalog = yield* readChecked(catalogLocale);
+    const inherited = parent === undefined ? undefined : yield* readChecked(parent);
+
+    if (catalog === undefined || (parent !== undefined && inherited === undefined)) {
       continue;
     }
 
-    const result = compileLocale(text, { file, locale, formats: formats.formats });
+    const result = compileLocale(catalog.text, {
+      file: catalog.file,
+      locale,
+      formats: formats.formats,
+      inheritedPo: inherited?.text,
+    });
     problems.push(...result.problems);
     unreachable.push(...result.unreachable);
   }

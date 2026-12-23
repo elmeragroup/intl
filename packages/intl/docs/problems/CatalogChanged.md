@@ -20,7 +20,7 @@ The guard is exact within one process, so a directory an earlier write in the sa
 
 ## Fix
 
-For `apply`, keep one writer per catalog at a time: let the other writer finish, then rerun `elmera-intl todo --locale <locale> --json` and apply again. A running `extract --watch` yields to a write it sees; different locales can be applied in parallel.
+For `apply`, keep one writer per catalog at a time: let the other writer finish, then rerun `elmera-intl todo --locale <locale> --json`, with `--inherited` for an entry the locale leaves to the one it `inherits` from, and apply again. A running `extract --watch` yields to a write it sees; different locales can be applied in parallel.
 
 Run `elmera-intl check` again after the catalogs stop changing. For builds, check a stable copy of the catalogs.
 

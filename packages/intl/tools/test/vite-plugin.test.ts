@@ -708,6 +708,84 @@ describe("intlCatalogs()", { timeout: 15_000 }, () => {
     expect(render("en", en).t(COUNT, { n: 1234.5 })).toBe("1,234.5 items");
   });
 
+  // Oracle: the text each save writes: the brand's catalog renders `nb`'s phrase, and the saved one from then on, though
+  // its own PO never changes. The poll saves again until then, so a save made before the watcher attaches is not lost.
+  it("loads a catalog afresh during dev on a save of the PO its locale inherits from", async ({
+    project,
+  }) => {
+    project.write(
+      "elmera-intl.json",
+      JSON.stringify({ ...CONFIG, locales: ["nb", "nb-x-guen"], inherits: { "nb-x-guen": "nb" } })
+    );
+    project.write("messages/nb-x-guen.po", project.read("messages/nb.po").replace('"Hei"', '""'));
+    const server = await devServer(project, { server: SERVER_WATCH, plugins: [intlCatalogs()] });
+    const hello = async () => {
+      const exports = new Map(Object.entries(await server.ssrLoadModule("/messages/nb-x-guen.po")));
+
+      return createIntl({
+        locale: "nb-x-guen",
+        catalog: catalogExport(exports, "default"),
+        timeZone: "UTC",
+      }).t("Hello");
+    };
+    expect(await hello()).toBe("Hei");
+    const saved = project.read("messages/nb.po").replace('"Hei"', '"Heisann"');
+
+    await expect
+      .poll(
+        () => {
+          project.write("messages/nb.po", saved);
+
+          return hello();
+        },
+        { ...project.guard(), interval: PROBE_INTERVAL_MS }
+      )
+      .toBe("Heisann");
+  });
+
+  // Oracle: the text each save writes, and the failure each broken parent names. The page imports the catalog, so it
+  // keeps its failed evaluation until Vite matches a save to it; the locale's own PO is never saved. Its first load
+  // fails, so no successful one has recorded the parent. Each probe creates the PO again: the watcher reports a file
+  // created before its first scan of the directory only once the directory changes again.
+  it("recovers a page during dev, once the PO its locale inherits from is repaired", async ({ project }) => {
+    const nb = project.read("messages/nb.po");
+    project.write(
+      "elmera-intl.json",
+      JSON.stringify({ ...CONFIG, locales: ["nb", "nb-x-guen"], inherits: { "nb-x-guen": "nb" } })
+    );
+    project.write("messages/nb-x-guen.po", nb.replace('"Hei"', '""'));
+    project.write("src/main.ts", `export { default } from "../messages/nb-x-guen.po";\n`);
+    rmSync(project.path("messages/nb.po"));
+    const server = await devServer(project, { server: SERVER_WATCH, plugins: [intlCatalogs()] });
+    const page = async () => {
+      try {
+        return JSON.stringify(await server.ssrLoadModule("/src/main.ts"));
+      } catch (error) {
+        return String(error);
+      }
+    };
+    expect(await page()).toMatch(/nb-x-guen inherits from nb \(messages\/nb\.po\): ENOENT/u);
+
+    for (const { saved, shown } of [
+      { saved: Buffer.from(nb.replace("Hei", "H\u00E9"), "latin1"), shown: "CatalogUnreadable" },
+      { saved: Buffer.from(nb.replace("Hei", "{")), shown: "catalog does not compile" },
+      { saved: Buffer.from(nb), shown: '"Hei"' },
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- the saves are a sequence: each is made once the page shows the one before
+      await expect
+        .poll(
+          () => {
+            rmSync(project.path("messages/nb.po"), { force: true });
+            writeFileSync(project.path("messages/nb.po"), saved);
+
+            return page();
+          },
+          { ...project.guard(), interval: PROBE_INTERVAL_MS }
+        )
+        .toContain(shown);
+    }
+  });
+
   it("fails the import of a catalog that does not compile, naming the entry", async ({ project }) => {
     await useCount(project);
     project.write(

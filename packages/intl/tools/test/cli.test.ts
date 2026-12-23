@@ -1453,7 +1453,7 @@ describe("usage", BIN_TEST, () => {
   // Oracle: the usage text, written out by hand.
   const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to elmera-intl.json>]
        elmera-intl extract --watch [--poll <ms>] [--config <path to elmera-intl.json>]
-       elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to elmera-intl.json>]
+       elmera-intl todo [--locale <locale> [--limit <n> | --inherited]] [--json] [--config <path to elmera-intl.json>]
        elmera-intl apply [<patch file> | -] [--json] [--config <path to elmera-intl.json>]
        elmera-intl init --agent [--json] [--config <path to elmera-intl.json>]
        elmera-intl explain <problem code | agents>
@@ -1559,6 +1559,16 @@ describe("usage", BIN_TEST, () => {
       "--locale needs a locale, such as --locale nb",
     ],
     ["todo --limit without --locale", ["todo", "--limit", "5"], "--limit goes with --locale only"],
+    [
+      "todo --inherited without --locale",
+      ["todo", "--inherited"],
+      "--inherited goes with --locale only, without --limit",
+    ],
+    [
+      "todo --inherited with --limit",
+      ["todo", "--locale", "nb", "--limit", "5", "--inherited"],
+      "--inherited goes with --locale only, without --limit",
+    ],
     [
       "todo --limit 0",
       ["todo", "--locale", "nb", "--limit", "0"],

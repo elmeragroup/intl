@@ -2,6 +2,7 @@
   "include": ["src/**/*.{ts,tsx}"],
   "exclude": ["**/*.d.ts", "src/routeTree.gen.ts"],
   "catalogs": "src/intl/{locale}.po",
-  "locales": ["nb"],
+  "locales": ["nb", "nb-x-guen"],
+  "inherits": { "nb-x-guen": "nb" },
   "formats": "src/intl/formats.ts"
 }

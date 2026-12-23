@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
@@ -212,4 +212,51 @@ it.for([
   expect(outcome._tag === "Failed" ? outcome.error.message : outcome._tag).toBe(
     `elmera-intl: nb.po?source compiles the msgids as en only when en is not configured; import en's catalog, ${shown(real)}, instead`
   );
+});
+
+// Unit under test: what an import of a locale that inherits depends on, for the host to watch. Oracle: the files its
+// output is made of: the inherited PO beside the config, on failure too, so that writing the missing file, or saving one
+// that is not UTF-8 as UTF-8, repairs the import; and none for `?source`, which compiles the imported PO's msgids alone.
+// By hand, a PO that is not UTF-8 is refused as an imported one is (`CatalogUnreadable`, #146), naming the inherited file.
+it("depends on the PO the imported locale inherits from, missing, not UTF-8 or read", ({ project }) => {
+  project.write(
+    "elmera-intl.json",
+    JSON.stringify({
+      include: ["*.ts"],
+      catalogs: "intl/{locale}.po",
+      locales: ["nb", "nb-x-guen"],
+      inherits: { "nb-x-guen": "nb" },
+    })
+  );
+  project.write("intl/nb-x-guen.po", PO.replace('"Hei"', '""'));
+  const load = (isSource: boolean) => {
+    const { dependencies, outcome } = compileCatalogImport({
+      config: project.path("elmera-intl.json"),
+      file: project.path("intl/nb-x-guen.po"),
+      readPo: () => readFileSync(project.path("intl/nb-x-guen.po")),
+      source: isSource,
+    });
+
+    return { dependencies, text: outcome._tag === "Module" ? outcome.code : outcome.error.message };
+  };
+  const both = [project.path("elmera-intl.json"), project.path("intl/nb.po")];
+  const missing = load(false);
+  const source = load(true);
+  writeFileSync(project.path("intl/nb.po"), PO.replace("Hei", "H\u00E9"), "latin1");
+  const notUtf8 = load(false);
+  project.write("intl/nb.po", PO);
+  const compiled = load(false);
+
+  expect([missing, source, notUtf8, compiled].map(({ dependencies }) => dependencies)).toEqual([
+    both,
+    [project.path("elmera-intl.json")],
+    both,
+    both,
+  ]);
+  expect(missing.text).toMatch(/^elmera-intl: nb-x-guen inherits from nb \(intl\/nb\.po\): ENOENT/u);
+  expect(source.text).toMatch(/^export default /u);
+  expect(notUtf8.text).toBe(
+    "intl/nb.po: CatalogUnreadable: intl/nb.po cannot be read: not UTF-8 text\n  fix: save intl/nb.po as UTF-8"
+  );
+  expect(compiled.text).toContain("Hei");
 });

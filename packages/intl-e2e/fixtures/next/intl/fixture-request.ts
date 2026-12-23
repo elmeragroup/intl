@@ -16,13 +16,15 @@ const REQUEST_SENTINEL = "FORESPORSELVAKT-5R8";
 export default createRequestConfig(
   {
     resolveLocale: (request) =>
-      /(?:^|;\s*)locale=en(?:;|$)/u.test(request.headers.get("cookie") ?? "") ? "en" : "no",
+      /(?:^|;\s*)locale=(en|no-x-guen)(?:;|$)/u.exec(request.headers.get("cookie") ?? "")?.[1] ?? "no",
     resolveTimeZone: () => "Europe/Oslo",
     formats,
     loadCatalog: async (locale): Promise<Catalog> => {
       switch (locale) {
         case "no":
           return (await import("./no.po")).default;
+        case "no-x-guen":
+          return (await import("./no-x-guen.po")).default;
         case "en":
           return (await import("./no.po?source")).default;
         default:

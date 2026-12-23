@@ -4,7 +4,7 @@ import type * as Layer from "effect/Layer";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { Environment, Plugin, ResolvedConfig, Rolldown, ViteDevServer } from "vite";
+import type { DevEnvironment, Environment, Plugin, ResolvedConfig, Rolldown, ViteDevServer } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
@@ -529,23 +529,47 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       // this.error's throw, and an unreadable PO's, into the hook's rejection.
       return Promise.try(() => {
         const host = catalogHost(this, plain);
+        // Resolved once per load, and only in a build watch, the one host whose watch must avoid them.
+        const outputs = host.buildWatch ? host.outputs() : [];
+        // Never, in a build watch, a PO under an output directory (a catalog each run copies there from `publicDir`,
+        // say), imported or inherited, which every build rewrites: watched, it rebuilds itself. The check plugin's
+        // buildStart keeps such a source out of its watch by the same rule.
+        const watchFile = (path: string) => {
+          const paths = watchedPaths(path);
+
+          if (
+            isCatalog(path) &&
+            paths.some((candidate) => outputs.some((output) => isWithin(output, candidate)))
+          ) {
+            return;
+          }
+
+          for (const candidate of paths) {
+            this.addWatchFile(candidate);
+          }
+
+          // A file that is not there cannot be watched, so in a build watch its nearest existing directory is, at its
+          // real path, which sees it created. That watch is recursive and lasts as long as the build's, past the file's
+          // creation, so never a directory that holds an output one, or lies in one: each build would start the next.
+          // There, creating the file rebuilds nothing until something else changes.
+          const existing = host.buildWatch ? nearestExisting(path) : path;
+
+          if (existing !== path) {
+            const directory = watchedPaths(existing).at(-1) ?? existing;
+
+            if (!outputs.some((output) => isWithin(directory, output) || isWithin(output, directory))) {
+              this.addWatchFile(directory);
+            }
+          }
+        };
 
         // In a build watch only, the PO itself, first, so a compile that throws (an unreadable PO) still
         // rebuilds on its repair: at vite 8.3.4 the build watch never rebuilt on a PO-only save without it (#166), and
         // a `?source` id names no file. Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO
         // saves `hotUpdate` handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce
-        // each save twice, once per watched path. Never a PO under an output directory (a catalog each run copies
-        // there from `publicDir`, say), which every build rewrites: watched, it rebuilds itself. The check plugin's
-        // buildStart keeps such a source out of its watch by the same rule.
+        // each save twice, once per watched path.
         if (host.buildWatch) {
-          const paths = watchedPaths(file);
-          const outputs = host.outputs();
-
-          if (!paths.some((path) => outputs.some((output) => isWithin(output, path)))) {
-            for (const path of paths) {
-              this.addWatchFile(path);
-            }
-          }
+          watchFile(file);
         }
 
         const { dependencies, outcome } = compileCatalogImport({
@@ -558,12 +582,21 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         // Failed or not. Vite matches the paths of changed files against a module's recorded dependencies, and records
         // a load's dependencies when the load succeeds.
         for (const dependency of dependencies) {
-          for (const path of watchedPaths(dependency)) {
-            this.addWatchFile(path);
-          }
+          watchFile(dependency);
         }
 
         if (outcome._tag === "Failed") {
+          // So a failed one's are recorded here, as Vite records a stylesheet's: a module that imports the catalog keeps
+          // its failed evaluation until a file it depends on changes, and the repair may be to another file (the PO the
+          // locale inherits from).
+          const module = host.graph?.getModuleById(id);
+
+          if (module !== undefined) {
+            for (const dependency of dependencies) {
+              host.graph?.createFileOnlyEntry(dependency).importers.add(module);
+            }
+          }
+
           this.error(outcome.error.message);
         }
 
@@ -607,8 +640,10 @@ type CatalogHost = {
   readonly buildWatch: boolean;
   /** Whether the bundler keeps a link's own path as the module's id. */
   readonly preserveSymlinks: () => boolean;
-  /** The output directories, as configured and at their real paths. */
+  /** The output directories (on plain Rolldown an output `file` itself), as configured and at their real paths. */
   readonly outputs: () => ReadonlyArray<string>;
+  /** A dev server's module graph, which decides what a changed file loads again. */
+  readonly graph?: DevEnvironment["moduleGraph"] | undefined;
 };
 
 // The bundler running a hook. Vite gives every hook its `environment`. Plain Rolldown (tsdown, the `rolldown` CLI and
@@ -631,20 +666,21 @@ function catalogHost(
     buildWatch: environment.mode === "build" && meta.watchMode,
     preserveSymlinks: () => environment.config.resolve.preserveSymlinks,
     outputs: () => outputDirectories(environment.getTopLevelConfig()),
+    graph: environment.mode === "dev" ? environment.moduleGraph : undefined,
   };
 }
 
 type PlainBuild = ReturnType<typeof plainBuild>;
 
 // What plain Rolldown passes the option hooks, which run for every output before any module resolves: the working
-// directory, which paths in its options resolve against, and each output's directory. One plugin object may serve
-// several builds in one directory (tsdown builds each format on its own), and nothing tells them apart in a later hook.
-// So one shared by builds in several directories (a tsdown workspace that inherits the root config's plugins) fails,
-// rather than compile one directory's catalogs with another's config.
+// directory, which paths in its options resolve against, and each output's directory or file. One plugin object may
+// serve several builds in one directory (tsdown builds each format on its own), and nothing tells them apart in a later
+// hook. So one shared by builds in several directories (a tsdown workspace that inherits the root config's plugins)
+// fails, rather than compile one directory's catalogs with another's config.
 function plainBuild() {
   const build = {};
   const roots = new Set<string>();
-  const dirs = new Set<string>();
+  const outputs = new Set<string>();
   let preserveSymlinks = false;
 
   return {
@@ -653,10 +689,8 @@ function plainBuild() {
       preserveSymlinks = resolution?.symlinks === false;
     },
     output({ dir, file }: Rolldown.OutputOptions): void {
-      // An output `file` is no directory; Rolldown writes to `dist` when neither is set.
-      if (file === undefined) {
-        dirs.add(dir ?? "dist");
-      }
+      // Rolldown writes to `file` when both are set, and to `dist` when neither is.
+      outputs.add(file ?? dir ?? "dist");
     },
     host(buildWatch: boolean): CatalogHost {
       const [root = process.cwd(), ...others] = roots;
@@ -673,9 +707,9 @@ function plainBuild() {
         buildWatch,
         preserveSymlinks: () => preserveSymlinks,
         outputs: () =>
-          [...dirs]
-            .map((dir) => resolve(root, dir))
-            .flatMap((dir) => [dir, atRealDirectory(dir), canonical(dir)]),
+          [...outputs]
+            .map((output) => resolve(root, output))
+            .flatMap((output) => [output, atRealDirectory(output), canonical(output)]),
       };
     },
   };

@@ -2,6 +2,7 @@
   "include": ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}", "intl/**/*.{ts,tsx}"],
   "exclude": ["**/*.d.ts"],
   "catalogs": "intl/{locale}.po",
-  "locales": ["no"],
+  "locales": ["no", "no-x-guen"],
+  "inherits": { "no-x-guen": "no" },
   "formats": "intl/formats.ts"
 }

@@ -182,6 +182,16 @@ const oneTag = (first: string, second: string, tag: string) =>
   `locales ${JSON.stringify(first)} and ${JSON.stringify(second)} are one locale identifier, ${tag}: each locale needs a catalog of its own`;
 const shared = (pattern: string, locales: ReadonlyArray<string>) =>
   JSON.stringify({ include: ["src/**"], catalogs: pattern, locales });
+const INHERITS =
+  '"inherits" must be an object naming the locale each inheriting locale takes its untranslated phrases from, such as { "nb-x-guen": "nb" }';
+const INHERITS_ENGLISH =
+  '"inherits" must not name "en", the source locale: its text is the msgids, which no locale has to inherit';
+const notListed = (locale: string) =>
+  `"inherits" names ${JSON.stringify(locale)}, which "locales" does not list: spell it as "locales" does, or add it there`;
+const inheriting = (
+  locales: ReadonlyArray<string>,
+  inherits: Readonly<Record<string, string | ReadonlyArray<string>>> | ReadonlyArray<string> | null
+) => JSON.stringify({ include: ["src/**"], catalogs: "{locale}.po", locales, inherits });
 const ROOT = "/project";
 const CONFIG_TEXTS: ReadonlyArray<readonly [text: string, expected: ProjectConfig | string]> = [
   [
@@ -193,6 +203,7 @@ const CONFIG_TEXTS: ReadonlyArray<readonly [text: string, expected: ProjectConfi
       exclude: ["src/skip/**"],
       catalogs: "messages/{locale}.po",
       locales: ["nb", "sv"],
+      inherits: new Map(),
       formats: "/project/src/formats.ts",
     },
   ],
@@ -205,6 +216,7 @@ const CONFIG_TEXTS: ReadonlyArray<readonly [text: string, expected: ProjectConfi
       exclude: [],
       catalogs: "/abs/{locale}.po",
       locales: ["nb"],
+      inherits: new Map(),
       formats: "/abs/formats.mjs",
     },
   ],
@@ -260,6 +272,7 @@ const CONFIG_TEXTS: ReadonlyArray<readonly [text: string, expected: ProjectConfi
       exclude: [],
       catalogs: "/abs/messages/jump/../{locale}.po",
       locales: ["nb", "sv"],
+      inherits: new Map(),
       formats: undefined,
     },
   ],
@@ -272,6 +285,7 @@ const CONFIG_TEXTS: ReadonlyArray<readonly [text: string, expected: ProjectConfi
       exclude: [],
       catalogs: "messages/{locale}/x..po",
       locales: ["nb", "pt-BR", "zh-Hant-TW", "en-us"],
+      inherits: new Map(),
       formats: undefined,
     },
   ],
@@ -292,6 +306,46 @@ const CONFIG_TEXTS: ReadonlyArray<readonly [text: string, expected: ProjectConfi
   [shared("messages/{locale}.po", ["nb", "NB"]), oneTag("nb", "NB", "nb")],
   [shared("messages/{locale}.po", ["he", "iw"]), oneTag("he", "iw", "he")],
   [shared("messages/{locale}.po", ["en-US", "en-us"]), oneTag("en-US", "en-us", "en-US")],
+  // `inherits` (each refusal is one the resolved config could not give one meaning, or could render wrong text for):
+  // both locales are configured as spelled, neither is `en`, and a parent inherits from none, so a loop is refused too.
+  // CLDR's plural rules are the oracle of the last two: 0 is `one` in `pt` and `other` in `pt-PT`, and `pt-BR` is `pt`.
+  [
+    inheriting(["nb", "nb-x-guen", "pt-BR", "pt"], { "nb-x-guen": "nb", "pt-BR": "pt" }),
+    {
+      root: ROOT,
+      include: ["src/**"],
+      exclude: [],
+      catalogs: "{locale}.po",
+      locales: ["nb", "nb-x-guen", "pt-BR", "pt"],
+      inherits: new Map([
+        ["nb-x-guen", "nb"],
+        ["pt-BR", "pt"],
+      ]),
+      formats: undefined,
+    },
+  ],
+  [inheriting(["nb"], null), INHERITS],
+  [inheriting(["nb", "nb-x-guen"], ["nb"]), INHERITS],
+  [inheriting(["nb", "nb-x-guen"], { "nb-x-guen": ["nb"] }), INHERITS],
+  [inheriting(["nb"], { "nb-x-guen": "nb" }), notListed("nb-x-guen")],
+  [inheriting(["nb-x-guen"], { "nb-x-guen": "nb" }), notListed("nb")],
+  [inheriting(["nb", "nb-x-guen"], { "nb-x-guen": "NB" }), notListed("NB")],
+  [inheriting(["en", "en-GB"], { "en-GB": "en" }), INHERITS_ENGLISH],
+  [inheriting(["en", "en-GB"], { en: "en-GB" }), INHERITS_ENGLISH],
+  [inheriting(["nb"], { nb: "nb" }), 'locale "nb" inherits from "nb", itself'],
+  [
+    inheriting(["nb", "nb-NO", "nb-x-guen"], { "nb-x-guen": "nb-NO", "nb-NO": "nb" }),
+    'locale "nb-x-guen" inherits from "nb-NO", which inherits too: name a locale that inherits from none',
+  ],
+  [
+    inheriting(["nb", "nb-NO"], { nb: "nb-NO", "nb-NO": "nb" }),
+    'locale "nb" inherits from "nb-NO", which inherits too: name a locale that inherits from none',
+  ],
+  [inheriting(["nb", "sv"], { sv: "nb" }), 'locale "sv" inherits from "nb", a locale of another language'],
+  [
+    inheriting(["pt", "pt-PT"], { "pt-PT": "pt" }),
+    'locale "pt-PT" inherits from "pt", whose plural rules differ: its translations would select other arms',
+  ],
   ['{ "include": ["src/**"], "locales": ["nb", "nb"], "catalogs": 5 }', CATALOGS],
   [
     '{ "include": ["src/**"], "locales": ["nb", "nb"], "catalogs": "{locale}/../x.po", "formats": 1 }',

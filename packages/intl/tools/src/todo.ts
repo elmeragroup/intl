@@ -9,7 +9,8 @@ import type { ResolvedFormats } from "@elmeragroup/intl/internal/icu";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
 import type { CompiledSource, JudgeAt } from "./catalog-check";
-import { checkSources, judgeTranslation } from "./catalog-check";
+import { checkSources, isLeftToParent, judgeTranslation } from "./catalog-check";
+import type { CatalogIdentities } from "./catalog-files";
 import { catalogIdentities } from "./catalog-files";
 import { missingMessageProblem } from "./catalog-plan";
 import type { PreflightedCatalog } from "./catalog-preflight";
@@ -25,12 +26,17 @@ import type { MessageSite } from "./project";
 import { scanProject } from "./project";
 import { isSourceLocale } from "./project-catalogs";
 import type { ProjectConfig } from "./project-config";
+import { CONFIG_FILE } from "./project-config";
 import { Reporter } from "./reporter";
 
-/** What `todo` is asked: one locale's work (at most `limit` items of it), or every locale's count. */
+/**
+ * What `todo` is asked: one locale's work (at most `limit` items of it), what one locale leaves to the locale it
+ * inherits from (no work: a brand may word any of it differently), or every locale's count.
+ */
 export type TodoRequest =
   | { readonly _tag: "Summary" }
-  | { readonly _tag: "Locale"; readonly locale: string; readonly limit: number | undefined };
+  | { readonly _tag: "Locale"; readonly locale: string; readonly limit: number | undefined }
+  | { readonly _tag: "Inherited"; readonly locale: string };
 
 /** One entry to translate (empty) or repair (failing), as an agent writes it. */
 export type TodoItem = {
@@ -42,6 +48,8 @@ export type TodoItem = {
   readonly context: string | null;
   /** The current msgstr; empty when untranslated. */
   readonly translation: string;
+  /** What the locale it inherits from holds for it, empty when that has none; only in a list of inherited entries. */
+  readonly inherited?: string | undefined;
   /** The entry's `entryBasis`: its source identity and translation state, which every patch value echoes. */
   readonly basis: string;
   /** What the current translation fails; none for an empty entry. */
@@ -66,8 +74,10 @@ export type TodoFields =
     }
   | {
       readonly locale: string;
+      /** The locale it inherits from, when `items` are the entries it leaves to that one instead of its work. */
+      readonly inherits?: string | undefined;
       readonly plural: PluralCategories;
-      /** The first `limit` of the locale's work, in the catalog's order. */
+      /** The first `limit` of the locale's work, or every entry it leaves to `inherits`, in the catalog's order. */
       readonly items: ReadonlyArray<TodoItem>;
       /** Every entry a source uses that is empty or fails `judgeTranslation`: the work left, whatever `limit` shows. */
       readonly remaining: number;
@@ -83,11 +93,18 @@ type LocaleWork =
   | { readonly _tag: "Work"; readonly items: ReadonlyArray<TodoItem>; readonly remaining: number }
   | { readonly _tag: "OutOfSync"; readonly problems: ReadonlyArray<Problem> };
 
-/** How many of a locale's items a run shows: none (a summary counts them), or up to a limit (none: every one). */
-type Shown = { readonly _tag: "Count" } | { readonly _tag: "List"; readonly limit: number | undefined };
+/**
+ * Which of a locale's items a run shows: none (a summary counts its work), its work up to a limit (none: all of it), or
+ * the entries it leaves to its parent, each with the parent's text by key.
+ */
+type Shown =
+  | { readonly _tag: "Count" }
+  | { readonly _tag: "List"; readonly limit: number | undefined }
+  | { readonly _tag: "Inherited"; readonly texts: ReadonlyMap<string, string> };
 
-// Whether an entry a source uses is work, the one judgment the count and the list share: an empty entry is (with no
-// problem to show), a translation that fails `judgeTranslation` is (with its problems), a passing one is not.
+// Whether an entry a source uses, and the locale does not leave to its parent, is work, the one judgment the count and
+// the list share: an empty entry is (with no problem to show), a translation that fails `judgeTranslation` is (with its
+// problems), a passing one is not.
 function workProblems(
   entry: PoEntry,
   key: string,
@@ -103,60 +120,88 @@ function workProblems(
   return problems.length === 0 ? undefined : problems;
 }
 
+// A `CatalogOutOfSync` problem (fixed by `extract`) for each source message a catalog lacks.
+function missingMessages(
+  { catalog, entries }: PreflightedCatalog,
+  sources: ReadonlyArray<CompiledSource>
+): ReadonlyArray<Problem> {
+  const at = { file: catalog.shown, locale: catalog.locale };
+  const present = new Set(entries.map(({ key }) => key));
+
+  return sources.flatMap(({ message }) =>
+    present.has(message.key) ? [] : [missingMessageProblem(message.key, at)]
+  );
+}
+
 /**
  * A locale's work, decided from its preflighted catalog and the compiled sources: every source message must be in the
  * catalog (else `CatalogOutOfSync`, fixed by `extract`); an entry no source uses is no work, as `check` reports it
- * instead; each other entry that is empty or fails `judgeTranslation` is work, in the catalog's order. Every entry is
- * judged for the count, but only the items `shown` asks for are built.
+ * instead; each other entry that is empty (and not left to the locale's parent) or fails `judgeTranslation` is work, in
+ * the catalog's order. Every entry is judged for the count, but only the items `shown` asks for are built: some of the
+ * work, or the entries left to the parent, which the count leaves out as ever.
  *
  * @param ready - The locale's catalog, as the preflight passed it.
  * @param sources - The compiled sources, from `checkSources`.
  * @param formats - The app's named styles, resolved.
- * @param shown - How many items to build.
+ * @param inherits - The config's `inherits`.
+ * @param shown - Which items to build.
  * @returns The items shown and the count of all, or a `CatalogOutOfSync` problem per source message the catalog lacks.
  */
 function localeWork(
   ready: PreflightedCatalog,
   sources: ReadonlyArray<CompiledSource>,
   formats: ResolvedFormats,
+  inherits: ProjectConfig["inherits"],
   shown: Shown
 ): LocaleWork {
   const { catalog } = ready;
   const at = { file: catalog.shown, locale: catalog.locale };
-  const present = new Set(ready.entries.map(({ key }) => key));
-  const missing = sources.flatMap(({ message }) =>
-    present.has(message.key) ? [] : [missingMessageProblem(message.key, at)]
-  );
+  const missing = missingMessages(ready, sources);
 
   if (missing.length > 0) {
     return { _tag: "OutOfSync", problems: missing };
   }
 
-  const limit = shown._tag === "Count" ? 0 : (shown.limit ?? Number.POSITIVE_INFINITY);
+  const limit = shown._tag === "List" ? (shown.limit ?? Number.POSITIVE_INFINITY) : 0;
   const byKey = new Map(sources.map((source) => [source.message.key, source] as const));
   const items: Array<TodoItem> = [];
   let remaining = 0;
   for (const { key, entry } of ready.entries) {
     const source = byKey.get(key);
-    const problems = source === undefined ? undefined : workProblems(entry, key, source, { ...at, formats });
 
-    if (source === undefined || problems === undefined) {
+    if (source === undefined) {
+      continue;
+    }
+
+    const item = (problems: ReadonlyArray<Problem>): TodoItem => ({
+      wire: hashKey(key),
+      source: entry.source,
+      context: entry.context ?? null,
+      translation: entry.translation,
+      basis: entryBasis(entry),
+      problems,
+      tags: source.message.comments,
+      sites: source.message.sites ?? [],
+    });
+
+    if (isLeftToParent(entry, at.locale, inherits)) {
+      if (shown._tag === "Inherited") {
+        items.push({ ...item([]), inherited: shown.texts.get(key) ?? "" });
+      }
+
+      continue;
+    }
+
+    const problems = workProblems(entry, key, source, { ...at, formats });
+
+    if (problems === undefined) {
       continue;
     }
 
     remaining += 1;
 
     if (items.length < limit) {
-      items.push({
-        wire: hashKey(key),
-        source: entry.source,
-        context: entry.context ?? null,
-        translation: entry.translation,
-        basis: entryBasis(entry),
-        problems,
-        tags: source.message.comments,
-        sites: source.message.sites ?? [],
-      });
+      items.push(item(problems));
     }
   }
 
@@ -173,16 +218,15 @@ function pluralOf(locale: string): PluralCategories {
   return cardinal === undefined || ordinal === undefined ? null : { cardinal, ordinal };
 }
 
-// Each locale's work, decided in turn (one catalog held at a time), or every problem that refuses one of them. Every
-// configured catalog's identity is looked up once for the run, not once per locale preflighted.
+// Each locale's work, decided in turn (one catalog held at a time), or every problem that refuses one of them.
 const workOf = /* @__PURE__ */ Effect.fnUntraced(function* (
   config: ProjectConfig,
   locales: ReadonlyArray<string>,
+  identities: CatalogIdentities,
   sources: ReadonlyArray<CompiledSource>,
   formats: ResolvedFormats,
   shown: Shown
 ) {
-  const identities = yield* catalogIdentities(config);
   const problems: Array<Problem> = [];
   const work: Array<{
     readonly locale: string;
@@ -197,7 +241,7 @@ const workOf = /* @__PURE__ */ Effect.fnUntraced(function* (
       continue;
     }
 
-    const found = localeWork(ready, sources, formats, shown);
+    const found = localeWork(ready, sources, formats, config.inherits, shown);
 
     if (found._tag === "OutOfSync") {
       problems.push(...found.problems);
@@ -209,14 +253,26 @@ const workOf = /* @__PURE__ */ Effect.fnUntraced(function* (
   return { problems, work };
 });
 
+// `--inherited` for a locale that inherits from none, refused as a locale the run cannot work on is.
+function inheritsFromNone(locale: string): Problem {
+  return {
+    code: "LocaleNotTranslatable",
+    message: `${locale} inherits from no locale, so it leaves no entry to one`,
+    fix: `pass a locale "inherits" in ${CONFIG_FILE} names, or leave out --inherited to list ${locale}'s work`,
+    locale,
+  };
+}
+
 /**
  * `todo` on the project whose config is at `configPath`: refused on a config or formats module that does not load, a
  * scan that fails, any problem with the sources (`checkSources`: a source that does not compile, two keys sharing a
  * wire key, an include pattern that matches nothing), or, for each locale it covers, a failed catalog preflight or a
- * catalog missing a source message. A summary covers every configured locale but `en`, and is refused when any is.
+ * catalog missing a source message. A summary covers every configured locale but `en`, and is refused when any is. A
+ * list of inherited entries is refused for a locale that inherits from none, and when the catalog it inherits from
+ * fails its preflight or lacks a source message.
  *
  * @param configPath - The absolute path of the project's `elmera-intl.json`.
- * @param request - The locale and limit, or a summary.
+ * @param request - The locale and limit, the locale whose inherited entries to list, or a summary.
  * @returns The work, or every problem that refuses it; I/O the commands do not classify is a defect, as for `check`.
  */
 export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(function* (
@@ -224,16 +280,21 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(function
   request: TodoRequest
 ) {
   // The locale's own refusal before any scan (the preflight repeats it): a mistyped locale costs no project scan.
-  const loaded = yield* loadProject(configPath, request._tag === "Locale" ? request.locale : undefined);
+  const loaded = yield* loadProject(configPath, request._tag === "Summary" ? undefined : request.locale);
 
   if (loaded._tag === "Refused") {
     return refuse(loaded.problems);
   }
 
   const { config, formats } = loaded;
+  const parent = request._tag === "Inherited" ? config.inherits.get(request.locale) : undefined;
+
+  if (request._tag === "Inherited" && parent === undefined) {
+    return refuse([inheritsFromNone(request.locale)]);
+  }
 
   // Sites only for a locale's items: a summary lists none.
-  const scanned = yield* scanProject(config, { sites: request._tag === "Locale" });
+  const scanned = yield* scanProject(config, { sites: request._tag !== "Summary" });
 
   if (scanned._tag === "Failed") {
     return refuse(scanned.problems);
@@ -246,15 +307,34 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(function
     return refuse(sources.problems);
   }
 
+  // Every configured catalog's identity, looked up once for the run, not once per locale preflighted.
+  const identities = yield* catalogIdentities(config);
+  let shown: Shown = request._tag === "Locale" ? { _tag: "List", limit: request.limit } : { _tag: "Count" };
+
+  if (parent !== undefined) {
+    const inherited = yield* preflightCatalogWith(config, parent, identities);
+
+    if (inherited._tag === "Refused") {
+      return refuse(inherited.problems);
+    }
+
+    const missing = missingMessages(inherited, sources.compiled);
+
+    if (missing.length > 0) {
+      return refuse(missing);
+    }
+
+    shown = {
+      _tag: "Inherited",
+      texts: new Map(inherited.entries.map(({ key, entry }) => [key, entry.translation])),
+    };
+  }
+
   const locales =
-    request._tag === "Locale" ? [request.locale] : config.locales.filter((locale) => !isSourceLocale(locale));
-  const { problems, work } = yield* workOf(
-    config,
-    locales,
-    sources.compiled,
-    resolved,
-    request._tag === "Locale" ? { _tag: "List", limit: request.limit } : { _tag: "Count" }
-  );
+    request._tag === "Summary"
+      ? config.locales.filter((locale) => !isSourceLocale(locale))
+      : [request.locale];
+  const { problems, work } = yield* workOf(config, locales, identities, sources.compiled, resolved, shown);
 
   if (problems.length > 0) {
     return refuse(problems);
@@ -273,6 +353,7 @@ export const todoReport = /* @__PURE__ */ Effect.fn("elmera-intl.todo")(function
     _tag: "Listed",
     fields: {
       locale: request.locale,
+      inherits: parent,
       plural: pluralOf(request.locale),
       items: listed?.items ?? [],
       remaining: listed?.remaining ?? 0,
@@ -291,7 +372,7 @@ function jsonFields(fields: TodoFields): JsonFields {
   return {
     ...fields,
     items: fields.items.map(
-      ({ wire, source, context, translation, basis, problems, tags, sites, ...unlisted }) => {
+      ({ wire, source, context, translation, inherited, basis, problems, tags, sites, ...unlisted }) => {
         unlisted satisfies Record<string, never>;
 
         return {
@@ -299,6 +380,7 @@ function jsonFields(fields: TodoFields): JsonFields {
           source,
           context,
           translation,
+          inherited,
           basis,
           problems: problems.map((problem) => jsonProblem(problem)),
           tags,
@@ -309,7 +391,8 @@ function jsonFields(fields: TodoFields): JsonFields {
   };
 }
 
-// The report as text: a count per locale, or the items, then the locale's count.
+// The report as text: a count per locale, or the items, then the locale's count. An inherited entry is shown with what a
+// patch needs, as nothing else prints it.
 function textReport(fields: TodoFields): string {
   if ("locales" in fields) {
     return Object.entries(fields.locales)
@@ -317,14 +400,31 @@ function textReport(fields: TodoFields): string {
       .join("");
   }
 
-  const items = fields.items.map(({ wire, source, context, problems }) => {
+  const { inherits } = fields;
+  const items = fields.items.map(({ wire, source, context, inherited, basis, problems, tags, sites }) => {
     const label =
       context === null
         ? JSON.stringify(source)
         : `${JSON.stringify(source)} (context ${JSON.stringify(context)})`;
 
+    if (inherits !== undefined) {
+      const lines = [
+        `${inherits}: ${JSON.stringify(inherited)}`,
+        `basis: ${basis}`,
+        ...tags.map((tag) => `tag: ${tag}`),
+        ...sites.map(({ file, line, column }) => `site: ${file}:${line}:${column}`),
+      ];
+
+      return `${wire} ${label}\n${lines.map((line) => `  ${line}\n`).join("")}`;
+    }
+
     return `${wire} ${label}\n${problems.map(({ code, message }) => `  ${code}: ${message}\n`).join("")}`;
   });
+
+  if (inherits !== undefined) {
+    return `${items.join("")}${fields.locale}: ${fields.items.length} inherited from ${inherits}, ${fields.remaining} to translate or fix\n`;
+  }
+
   const shown = fields.items.length < fields.remaining ? `, ${fields.items.length} shown` : "";
 
   return `${items.join("")}${fields.locale}: ${fields.remaining} to translate or fix${shown}\n`;
@@ -335,7 +435,7 @@ function textReport(fields: TodoFields): string {
  * refusal's problems on stderr. Listing work succeeds, however much is left; a refusal fails with `ProblemsFound`.
  *
  * @param configPath - The absolute path of the project's `elmera-intl.json`.
- * @param request - The locale and limit, or a summary.
+ * @param request - As `todoReport` takes it.
  * @param json - Whether stdout carries the JSON document.
  * @returns An effect that writes the report and fails with `ProblemsFound` on a refusal.
  */
