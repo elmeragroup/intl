@@ -17,6 +17,7 @@ export {
   type Translate,
   type TranslateCall,
   type TranslateFrom,
+  type TranslateRich,
 } from "./intl";
 // The named number styles `Formats` and `Format.number` take.
 export type { NumberStyle } from "./catalog";

@@ -8,7 +8,7 @@ import { isLiteralSource } from "./catalog";
 import type { Format, Report } from "./format";
 import { createFormat } from "./format";
 import type { MessageValue, PositionalTagRenderer, RichValues } from "./icu";
-import { EMPTY_VALUES, evalRich, evalText } from "./icu";
+import { EMPTY_VALUES, evalParts, evalRich, evalText } from "./icu";
 import type { Formats } from "./icu-cache";
 import { keyOf } from "./message";
 
@@ -79,7 +79,7 @@ type FromValues<M extends string> = string extends M ? [values?: LooseValues] : 
 
 /**
  * `t`'s call: a string literal only, so the extractor sees every message, with the values typed from its ICU arguments.
- * `Translate` and `/ui`'s `ReadonlyTranslate` are each this call with their own `from`.
+ * `Translate` and `/ui`'s `ReadonlyTranslate` are each this call with their own `from` and `rich`.
  */
 export type TranslateCall = <const M extends string>(
   message: string extends M ? never : M,
@@ -112,12 +112,57 @@ type TranslateFromSignature = TranslateFromMethod["from"];
 // oxlint-disable-next-line typescript/consistent-type-definitions, typescript/no-empty-object-type -- a named, never-expanded declaration name for consumers' emit: an alias loses the name (see above)
 export interface TranslateFrom extends TranslateFromSignature {}
 
+// The names of a message's tags, read off its closing tags: every tag has one, and a self-closing `<br/>`, a bare `<`
+// and quoted markup (`'<b>'`) have none, as in the ICU parser. A quote starts at an apostrophe before `<`, `>`, `{` or
+// `}` and ends at the next lone one; `''` is an apostrophe, inside a quote too. Each quote leaves its apostrophe behind,
+// so the text on its two sides never joins into a tag. (Not read: `'#`, a quote in a plural's arm alone.)
+type AfterQuote<M extends string> = M extends `${string}'${infer Rest}`
+  ? Rest extends `'${infer After}`
+    ? AfterQuote<After>
+    : Rest
+  : "";
+type Unquoted<M extends string, Out extends string = ""> = M extends `${infer Before}'${infer Rest}`
+  ? Rest extends `'${infer After}`
+    ? Unquoted<After, `${Out}${Before}'`>
+    : Rest extends `${"<" | ">" | "{" | "}"}${string}`
+      ? Unquoted<AfterQuote<Rest>, `${Out}${Before}'`>
+      : Unquoted<Rest, `${Out}${Before}'`>
+  : `${Out}${M}`;
+type ClosedTags<M extends string> = M extends `${string}</${infer Name}>${infer Rest}`
+  ? Name | ClosedTags<Rest>
+  : never;
+// A tag's renderer. What it is given and what it returns are parts of the same kind, since a translation may nest one
+// tag in another.
+type TagRenderer<R> = (chunks: ReadonlyArray<string | R>) => string | R | ReadonlyArray<string | R>;
+type RichArgs<M extends string, R> = Args<M> & {
+  readonly [Tag in ClosedTags<Unquoted<M>>]: TagRenderer<R>;
+};
+// No literal takes the first branch (`message` is `never` there). It is where the compiler infers `R` from: it infers to
+// both branches of a conditional type, and cannot infer through a mapped type keyed by the message's tags.
+type RichParam<M extends string, R> = string extends M
+  ? [values: Readonly<Record<string, TagRenderer<R>>>]
+  : ValuesParam<RichArgs<M, R>>;
+
+/**
+ * `t.rich`: translate a message with tags, one renderer per tag name, for a caller without React (`<T>` is React's).
+ * It takes a string literal only, as `t` does. It returns the message's parts in order: its text, and what each
+ * renderer made of the parts inside its tag. A list a renderer returns joins the parts, one level deep, so a tag
+ * around other tags can restyle each of them. `R`, the caller's own part, is inferred from a renderer whose `chunks`
+ * is annotated or from the type the result is assigned to; without either, a renderer returns text.
+ */
+export type TranslateRich = <const M extends string, R = never>(
+  message: string extends M ? never : M,
+  ...values: RichParam<M, R>
+) => ReadonlyArray<string | R>;
+
 /**
  * Translate a message. Takes a string literal only, so the extractor sees every message; the values are typed from
- * the literal's ICU arguments. A message declared elsewhere goes through `t.from(msg(...))`. `from` stays writable, so
- * a consumer can wrap it (tracing).
+ * the literal's ICU arguments. A message with tags goes through `t.rich`, one declared elsewhere through
+ * `t.from(msg(...))`. `from` stays writable, so a consumer can wrap it (tracing).
  */
 export type Translate = TranslateCall & {
+  /** Translate a message with tags into its parts (`TranslateRich`). */
+  readonly rich: TranslateRich;
   /** Translate a `msg()` descriptor (`TranslateFrom`). */
   from: TranslateFrom;
 };
@@ -290,21 +335,31 @@ function isPlainSource(bound: LocaleBound, report: Report, key: string, source: 
   return false;
 }
 
-// What `t` does for a key it holds no text for: `entry` is what its own table read returned.
-function translateEntry(
+// Renders a catalog entry, or a source not extracted yet, as text for `t`.
+const asText = (hit: BoundEntry, values: RichValues<string>): string =>
+  typeof hit === "string" ? hit : evalText(hit, values);
+
+// Renders one as parts for `t.rich`, always a list.
+const asParts = <R>(hit: BoundEntry, values: RichValues<R>): ReadonlyArray<string | R> =>
+  typeof hit === "string" ? [hit] : evalParts(hit, values);
+
+// Translates a key through `render`: `entry` is what the caller's own table read returned. A failure is reported, then
+// thrown; a source not extracted yet renders raw.
+function translateEntry<V, Out>(
   bound: LocaleBound,
   report: Report,
   key: string,
   source: string,
   entry: BoundEntry | undefined,
-  values: LooseValues | undefined
-): string {
+  values: V,
+  render: (hit: BoundEntry, values: V) => Out
+): Out {
   // The reports run in the catch clause and after it, inside no try, so a throwing onError propagates.
   try {
     const hit = entry ?? lookUp(bound, key);
 
     if (hit !== undefined) {
-      return typeof hit === "string" ? hit : evalText(hit, values ?? EMPTY_VALUES);
+      return render(hit, values);
     }
   } catch (error) {
     reportFailure(report, key, error);
@@ -313,7 +368,7 @@ function translateEntry(
 
   isPlainSource(bound, report, key, source);
 
-  return source;
+  return render(source, values);
 }
 
 function makeTranslate(bound: LocaleBound, report: Report): Translate {
@@ -322,16 +377,20 @@ function makeTranslate(bound: LocaleBound, report: Report): Translate {
   const run = (key: string, source: string, values: LooseValues | undefined): string => {
     const entry = table.get(key);
 
-    return typeof entry === "string" ? entry : translateEntry(bound, report, key, source, entry, values);
+    return typeof entry === "string"
+      ? entry
+      : translateEntry(bound, report, key, source, entry, values ?? EMPTY_VALUES, asText);
   };
   const translate = (message: string, values?: LooseValues): string => run(message, message, values);
   const from = (descriptor: Descriptor, values?: LooseValues): string =>
     run(keyOf(descriptor.message, descriptor.context), descriptor.message, values);
+  const rich = <R>(message: string, values?: RichValues<R>): ReadonlyArray<string | R> =>
+    translateEntry(bound, report, message, message, table.get(message), values ?? EMPTY_VALUES, asParts<R>);
 
-  // SAFETY: Translate's call signature and `from` only narrow the message to literals and type `values` from them; at
-  // runtime they are these functions, which accept any message and values. TypeScript cannot check a generic
+  // SAFETY: Translate's call signature, `from` and `rich` only narrow the message to literals and type `values` from
+  // them; at runtime they are these functions, which accept any message and values. TypeScript cannot check a generic
   // signature against a non-generic implementation.
-  return Object.assign(translate, { from }) as Translate;
+  return Object.assign(translate, { from, rich }) as Translate;
 }
 
 // Thin shell holding only the serializable IntlConfig fields as own enumerable properties; `t`, `format`, `[FORMAT]`

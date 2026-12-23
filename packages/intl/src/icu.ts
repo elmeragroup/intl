@@ -568,6 +568,20 @@ export function evalRich<R, E = never>(
 }
 
 /**
+ * Run an evaluator with named tag renderers in `values`, for `t.rich`: its parts as they are, always a list.
+ *
+ * @template R - What a tag's renderer returns.
+ * @param evaluator - The compiled entry.
+ * @param values - Argument values and one renderer per tag name.
+ * @returns The parts in order, adjacent text joined.
+ */
+export function evalParts<R>(evaluator: Evaluator, values: RichValues<R>): ReadonlyArray<string | R> {
+  const out = evaluator<R, never>(values, undefined, { elements: undefined, renderTag: undefined }) ?? [];
+
+  return typeof out === "string" ? [out] : out;
+}
+
+/**
  * Evaluate a single compiled `IrEntry` against explicit style pools, locale, zone and formats. Used by
  * `compileCatalog`'s dry-format so build-time validation runs through the runtime's own evaluator.
  *

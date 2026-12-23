@@ -665,6 +665,71 @@ describe("receiver provenance", () => {
   });
 });
 
+// Unit under test: `t.rich`, which holds a message at each call as `t` does (README, extraction contract). Oracle: the
+// failure each form that would hide one must produce, written out here, and `t(…)`'s own for a translator the file does
+// not bind, naming the `t.rich(…)` call.
+describe("t.rich that hides its message", () => {
+  const AS_RICH_VALUE =
+    '`t.rich` is passed or stored; call it with a literal message where it is used: `t.rich("literal", …)`';
+  const T_MEMBER =
+    '`.t` may only be called as `.t("literal")`, `.t.rich("literal", …)` or `.t.from(descriptor)`';
+  const bound = `${pre2}const intl = createIntl(${cfg}); const { t } = intl; `;
+
+  it.each([
+    [
+      "an alias of t.rich",
+      `export const f = () => { const r = t.rich; return r("Hidden"); };`,
+      AS_RICH_VALUE,
+    ],
+    [
+      "{ rich } of t",
+      `export const f = () => { const { rich } = t; return rich("Hidden"); };`,
+      AS_RICH_VALUE,
+    ],
+    [
+      "the rest of t",
+      `export const f = () => { const { from, ...rest } = t; return rest.rich("Hidden"); };`,
+      AS_RICH_VALUE,
+    ],
+    [
+      "{ t: { rich } } of an IntlInstance",
+      `export const f = () => { const { t: { rich } } = intl; return rich("Hidden"); };`,
+      AS_RICH_VALUE,
+    ],
+    ["intl.t.rich passed on", `export const f = () => ["Hidden"].map(intl.t.rich);`, T_MEMBER],
+    ["t.rich.call", `export const f = () => t.rich.call(undefined, "Hidden");`, AS_RICH_VALUE],
+    [
+      "a message built at runtime",
+      `export const f = (m: string) => t.rich(m, {});`,
+      "t.rich() takes a string literal; for a msg() descriptor use t.from(descriptor)",
+    ],
+    [
+      "a message built at runtime, on the instance",
+      `export const f = (m: string) => intl.t.rich(m, {});`,
+      ".t.rich() takes a string literal; for a msg() descriptor use .t.from(descriptor)",
+    ],
+  ] as const)("rejects %s", (_label, code, expected) => {
+    expect(result(bound + code)).toEqual([expected]);
+  });
+
+  it("rejects one on a translator this file does not bind, importing the package or not", () => {
+    const received = `export function f(i: { t: { rich(m: string): unknown } }) { return i.t.rich("P"); }`;
+    const wrapped = `import { getT } from "./wrap";\nexport async function f() { const t = await getT(); return t.rich("P"); }`;
+
+    expect(result(received)).toEqual([UNTRACED_INTL("i").replace(".t(…)", ".t.rich(…)")]);
+    expect(result(preT + received)).toEqual([UNTRACED_INTL("i").replace(".t(…)", ".t.rich(…)")]);
+    expect(result(wrapped)).toEqual([APP_T("./wrap").replace("`t(…)`", "`t.rich(…)`")]);
+  });
+
+  it("ignores another library's t.rich and another object's rich", () => {
+    expect(
+      result(
+        `import { msg } from "${PKG}/core";\nimport { useTranslations } from "next-intl";\nimport chalk from "chalk";\nexport const D = msg("D");\nexport function A() { const t = useTranslations(); return [t.rich("key", {}), chalk.rich("x")]; }`
+      )
+    ).toEqual(["D"]);
+  });
+});
+
 // A diamond of const aliases into an app import: `mid` reaches `c2` in one step, `a<ALIASES>` only through the whole
 // chain, which spends the depth budget before `c1`. A walk that visits `c2` once, the first time it is reached, misses
 // the app import when the long chain is declared first.

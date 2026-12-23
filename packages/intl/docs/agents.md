@@ -21,7 +21,7 @@ extract  →  todo --locale nb --json  →  translate  →  apply --json  →  (
 Each item is `{ wire, source, context, translation, basis, problems, tags, sites }`:
 
 - `wire` names the entry in a patch.
-- `source` is the English ICU message. Keep its placeholders (`{name}`), its tags (`<x0>…</x0>`, which `tags` explains, such as `<x0> = <a href>`) and its plural and select arguments.
+- `source` is the English ICU message. Keep its placeholders (`{name}`), its tags (`<x0>…</x0>`, which `tags` explains, such as `<x0> = <a href>`, or a named `<link>…</link>`) and its plural and select arguments.
 - `context` (or null) tells two uses of the same English apart.
 - `translation` is empty for an entry to fill. Otherwise it holds the current msgstr that fails `problems`: repair it.
 - `basis` pins the entry as `todo` saw it: its source, its msgstr and its flags. Always echo it, as `{ "text": "…", "basis": "…" }`, for a fill too. Wire keys are short hashes, and two sources can share one: a basis is what stops a value written for one source from landing on another that `extract` put under the same wire key since.
@@ -94,4 +94,4 @@ A run that judges no entry is refused instead, and its document is the envelope 
 
 ## The extraction contract, in brief
 
-A file that imports the runtime declares messages only in forms the extractor reads statically: `t("…", values)` from `useT()` with literal text, `<T>` with text, elements, `<Val>`, `<Plural>` and `<Select>` (and a literal `context` prop), and `msg("…", { context: "…" })` for a message declared ahead of its use (rendered with `t.from(…)`). Anything else, such as computed text, a spread or `{expr}` inside `<T>`, or an IntlInstance handed on, fails extraction and the `elmera-intl/extractable` lint rule with a message naming the fix. Elements inside `<T>` become positional tags (`<x0>`), which a translation keeps and may move. The package README's "Extraction contract" section has the full table.
+A file that imports the runtime declares messages only in forms the extractor reads statically: `t("…", values)` from `useT()` with literal text, `<T>` with text, elements, `<Val>`, `<Plural>` and `<Select>` (and a literal `context` prop), `t.rich("… <link>…</link>", { link: (chunks) => … })` for a message with tags outside React, and `msg("…", { context: "…" })` for a message declared ahead of its use (rendered with `t.from(…)`). Anything else, such as computed text, a spread or `{expr}` inside `<T>`, or an IntlInstance handed on, fails extraction and the `elmera-intl/extractable` lint rule with a message naming the fix. Elements inside `<T>` become positional tags (`<x0>`), which a translation keeps and may move, as it does the named tags of `t.rich`. The package README's "Extraction contract" section has the full table.

@@ -1,6 +1,7 @@
 // Type-check only (never executed; `pnpm type-check` covers test/): tsrs fails if a @ts-expect-error stops firing.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Component from "effect/ui/Component";
 
@@ -86,6 +87,36 @@ intl.t.from = untraced;
 type Traced<M extends string> = Descriptor<M> & { readonly traced: true };
 intl.t.from = <const M extends string>(descriptor: Traced<M>, ..._values: ReadonlyArray<unknown>): string =>
   descriptor.message;
+// `t.rich` types the literal's arguments as `t` does, and needs one renderer per tag name. The caller's part `R` comes
+// from a renderer whose `chunks` is annotated, or from the type the result goes to.
+type Span = { readonly text: string; readonly strong: boolean };
+const strong = (chunks: ReadonlyArray<string | Span>): ReadonlyArray<Span> =>
+  chunks.map((chunk) => ({ text: Predicate.isString(chunk) ? chunk : chunk.text, strong: true }));
+const _named: ReadonlyArray<string | Span> = intl.t.rich("Hi <b>{name}</b>", { name: "x", b: strong });
+const _expected: ReadonlyArray<string | Span> = intl.t.rich("See <a>it</a>", {
+  a: (chunks) => chunks.map((chunk) => (Predicate.isString(chunk) ? { text: chunk, strong: false } : chunk)),
+});
+const _markup: ReadonlyArray<string> = intl.t.rich("Hi <b>you</b> <i>all</i>", {
+  b: (chunks) => `*${chunks.join("")}*`,
+  i: (chunks) => chunks,
+});
+// Quoted markup, a bare `<` and a self-closing tag are text, and a tag in each arm of a selector is one tag.
+const _text: ReadonlyArray<string> = intl.t.rich("don't '<b>'quote'</b>' 5 < 7<br/>");
+intl.t.rich("{n, plural, one {<b>#</b> item} other {<b>#</b> items}}", { n: 1, b: strong });
+// @ts-expect-error the parts hold the renderer's own values, not text alone
+const _notText: ReadonlyArray<string> = intl.t.rich("Hi <b>you</b>", { b: strong });
+// @ts-expect-error every tag needs its renderer
+intl.t.rich("Hi <b>you</b> <i>all</i>", { b: strong });
+// @ts-expect-error and so does a tag beside its message's arguments
+intl.t.rich("Hi <b>{name}</b>", { name: "x" });
+// @ts-expect-error a renderer the message has no tag for
+intl.t.rich("Hi <b>you</b>", { b: strong, i: strong });
+// @ts-expect-error a renderer is a function
+intl.t.rich("Hi <b>you</b>", { b: "x" });
+// @ts-expect-error a plain {x} takes text, inside a tag too
+intl.t.rich("Hi <b>{name}</b>", { name: 1, b: strong });
+// @ts-expect-error a non-literal string cannot be extracted
+intl.t.rich(dynamic, { b: strong });
 const widened: Descriptor = msg("Hello {name}");
 intl.t.from(widened, { name: 1 });
 // @ts-expect-error a plain object is not a descriptor (only msg() makes one, so its text was extracted)

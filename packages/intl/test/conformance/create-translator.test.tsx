@@ -1,6 +1,6 @@
 // Ported from next-intl v4.14.9, packages/use-intl/src/core/createTranslator.test.tsx. Each case keeps its
-// next-intl name and hand-written expected output verbatim, and runs through createIntl + t (or <T> for rich text).
-// Exclusions and counts: README.md in this directory.
+// next-intl name and hand-written expected output verbatim, and runs through createIntl + t (or <T>, and t.rich, for
+// rich text). Exclusions and counts: README.md in this directory.
 //
 // MIT License. Copyright (c) 2024 Jan Amann. Permission is hereby granted, free of charge, to any person obtaining a
 // copy of this software and associated documentation files (the "Software"), to deal in the Software without
@@ -12,6 +12,9 @@
 // NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+import type { ReactNode } from "react";
+
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { T, Val } from "@elmeragroup/intl/react";
@@ -185,7 +188,8 @@ describe("dates in messages", () => {
   });
 });
 
-// next-intl's message is `<b>Hello <i>{name}</i>!</b>` with tag renderers; <T> writes the same message as JSX.
+// next-intl's message is `<b>Hello <i>{name}</i>!</b>` with tag renderers: t.rich takes both, and <T> writes the same
+// message as JSX.
 describe("t.rich", () => {
   it("can translate a message to a ReactNode", () => {
     expect(
@@ -202,5 +206,14 @@ describe("t.rich", () => {
         { locale: "en", timeZone: BERLIN }
       )
     ).toBe("<b>Hello <i>world</i>!</b>");
+
+    const t = strictIntl({ locale: "en", timeZone: BERLIN }).t;
+    const parts: ReadonlyArray<ReactNode> = t.rich("<b>Hello <i>{name}</i>!</b>", {
+      name: "world",
+      b: (chunks) => <b>{chunks}</b>,
+      i: (chunks) => <i>{chunks}</i>,
+    });
+
+    expect(renderToStaticMarkup(parts)).toBe("<b>Hello <i>world</i>!</b>");
   });
 });

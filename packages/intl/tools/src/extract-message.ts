@@ -32,10 +32,14 @@ export type StaticName = { readonly _tag: "Static"; readonly name: string } | { 
 export type StaticValueOf = (node: Node) => string | undefined;
 
 /**
- * The form that declares a message, as failures name it: `<T>` renders its elements as tags; `t()`, `.t()` and `msg()`,
- * whose descriptor `t.from` renders, render text alone.
+ * The form that declares a message, as failures name it: `<T>` renders its elements as tags, and `t.rich()` and
+ * `.t.rich()` render each tag with the renderer of its name; `t()`, `.t()` and `msg()`, whose descriptor `t.from`
+ * renders, render text alone.
  */
-export type MessageForm = "<T>" | "msg()" | "t()" | ".t()";
+export type MessageForm = "<T>" | "msg()" | "t()" | ".t()" | "t.rich()" | ".t.rich()";
+
+// The forms that render a message's tags.
+const RICH_FORMS: ReadonlySet<MessageForm> = new Set(["<T>", "t.rich()", ".t.rich()"]);
 
 /** What message reading needs from the walk at the node being read. */
 export type MessageReader = {
@@ -156,12 +160,13 @@ export function declarationFailure(
   }
 
   // Only a `<` opens a tag, so most sources need no parse.
-  const slots = form === "<T>" || !source.includes("<") ? undefined : messageSlots(source, SOURCE_LOCALE);
-  const [tag] = slots?._tag === "Slots" ? slots.slots.tags : [];
+  const slots =
+    RICH_FORMS.has(form) || !source.includes("<") ? undefined : messageSlots(source, SOURCE_LOCALE);
+  const [tag] = slots?._tag === "Slots" ? [...slots.slots.tags.keys()].toSorted() : [];
 
   return tag === undefined
     ? undefined
-    : `${form} renders text, so the tag <${tag}> in its message has no renderer and throws when it renders; write the markup in <T>, or quote it as text ('<${tag}>')`;
+    : `${form} renders text, so the tag <${tag}> in its message has no renderer and throws when it renders; write the markup in <T>, outside React give the tag a renderer with t.rich("…", { ${tag}: (chunks) => … }), or quote it as text ('<${tag}>')`;
 }
 
 /**

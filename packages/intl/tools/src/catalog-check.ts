@@ -615,14 +615,39 @@ function slotProblems(
     });
   }
 
-  if (source.tags.join(",") !== translated.tags.join(",")) {
+  const mismatch = tagMismatch(source.tags, translated.tags);
+
+  if (mismatch !== undefined) {
     problems.push({
       code: "TagMismatch",
-      message: `translation has tags <${translated.tags.join(">, <")}>, the source <${source.tags.join(">, <")}>`,
-      fix: `keep each of the source's tags exactly once in the msgstr in ${at.file} (order may change)`,
+      message: mismatch,
+      fix: `keep each of the source's tags in the msgstr in ${at.file}, as often as the source has it (order may change)`,
       ...at,
     });
   }
 
   return problems;
+}
+
+// How a translation's tags differ from its source's. What renders at once is compared, not what is written: a tag in
+// each arm of a plural renders once, however many arms the locale has.
+function tagMismatch(source: MessageSlots["tags"], translated: MessageSlots["tags"]): string | undefined {
+  const [ours, theirs] = [tagList(translated), tagList(source)];
+
+  if (ours !== theirs) {
+    return `translation has tags ${ours}, the source ${theirs}`;
+  }
+
+  const dropped = [...source].find(([name, { least }]) => (translated.get(name)?.least ?? 0) < least);
+
+  return dropped === undefined
+    ? undefined
+    : `translation leaves the tag <${dropped[0]}> out of an arm, and the source has it in every arm`;
+}
+
+// Each tag as often as a message renders it at most: `<b>, <b>, <x0>`.
+function tagList(tags: MessageSlots["tags"]): string {
+  const names = [...tags].flatMap(([name, { most }]) => Array.from({ length: most }, () => name));
+
+  return `<${names.toSorted().join(">, <")}>`;
 }

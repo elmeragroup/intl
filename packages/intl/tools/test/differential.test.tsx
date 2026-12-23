@@ -105,6 +105,11 @@ const rows: ReadonlyArray<Row> = [
     keys: ["{n} of {n}"],
   },
   {
+    label: "a tag t.rich renders",
+    code: `function C() { const t = useT(); return <>{t.rich("Read <b>this</b>", { b: (chunks) => <b key="b">{chunks}</b> })}</>; }\nexport const el = <C />;`,
+    keys: ["Read <b>this</b>"],
+  },
+  {
     label: "const-resolved computed context key in msg()",
     code: `const k = "context";\nconst d = msg("Open", { [k]: "verb" });\nfunction C() { const t = useT(); return t.from(d); }\nexport const el = <C />;`,
     keys: ["verb\u0004Open"],

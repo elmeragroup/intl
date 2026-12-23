@@ -105,6 +105,9 @@ const INSTANCE_MEMBERS = {
 } as const satisfies Record<Extract<keyof IntlInstance, string>, true>;
 // The failure of a namespace import of the package, whose members extraction cannot follow.
 const NAMESPACE_IMPORT = "`import * as` the intl package is not extractable; use named imports";
+// The failure of a `t.rich` read as a value: whoever calls it, its message is invisible here.
+const RICH_AS_VALUE =
+  '`t.rich` is passed or stored; call it with a literal message where it is used: `t.rich("literal", …)`';
 // Components whose meaning is their JSX children: called as functions, their message is invisible.
 const JSX_ONLY = new Set(["T", "Val", "Plural", "Select"]);
 
@@ -243,6 +246,8 @@ function importFactsOf(program: Program): ImportFacts {
   return { importsPackage, importFailures };
 }
 
+// The two calls of a translator that hold their message, as failures write them.
+type TranslatorCall = "t" | "t.rich";
 type Use = { readonly parent: Node | undefined; readonly child: Node | undefined; readonly index: number };
 // What the walk reads from the source as written, not the compiled code: whether it imports the package (type-only
 // imports are erased) and whether its JSX compiles to the classic runtime's calls.
@@ -498,9 +503,7 @@ class Extraction {
       parent?.type === "MemberExpression" && parent.object === child
         ? this.staticMemberName(parent)
         : undefined;
-    const call =
-      member === "layer" || member === "provide" ? this.useOf(VALUE_TRANSPARENT, index) : undefined;
-    const provided = call?.parent?.type === "CallExpression" && call.parent.callee === call.child;
+    const provided = (member === "layer" || member === "provide") && this.isCalled(index);
 
     if (!yielded && !provided) {
       this.fail(
@@ -510,8 +513,8 @@ class Extraction {
     }
   }
 
-  // A package binding or a bound t may only be called, aliased or (for t) used as t.from or in a dependency array. An
-  // exported t is checkExport's, and an IntlInstance checkInstance's.
+  // A package binding or a bound t may only be called, aliased or (for t) used as t.from, called as t.rich or listed in
+  // a dependency array. An exported t is checkExport's, and an IntlInstance checkInstance's.
   private checkIdentifier(name: string, node: Node, parent: Node): void {
     if (this.bindings.isService(node, this.scope)) {
       this.checkService(name, node);
@@ -536,6 +539,17 @@ class Extraction {
         : undefined;
     const tFrom = member === "from";
     const grand = this.ancestors.at(-3);
+
+    // `t.rich` holds a message at each call, so it is never read as a value (`const r = t.rich`), as `t.from`, whose
+    // messages sit in msg(), may be.
+    if (kind === "t" && member === "rich") {
+      if (!this.isCalled(this.ancestors.length - 2)) {
+        this.fail(node, RICH_AS_VALUE);
+      }
+
+      return;
+    }
+
     const hookDependency = this.isDependencyArray(parent, grand);
     const imported = this.packageImport(node);
 
@@ -581,6 +595,13 @@ class Extraction {
     if (kind === "intl" && this.importsPackage) {
       this.checkInstance(node, () => name);
     }
+  }
+
+  // Whether the ancestor at an index is a call's callee, seen through parentheses and optional chains.
+  private isCalled(at: number): boolean {
+    const { parent, child } = this.useOf(VALUE_TRANSPARENT, at);
+
+    return parent?.type === "CallExpression" && parent.callee === child;
   }
 
   // `/ui`'s data exports (`IntlKey`, `IntlConfigSchema`, `IntlProvider`) are decided here alone, never by the package
@@ -736,22 +757,26 @@ class Extraction {
       return;
     }
 
-    const { parent, child } = this.useOf(VALUE_TRANSPARENT);
+    const { parent, child, index } = this.useOf(VALUE_TRANSPARENT);
 
     if (name.name !== "t" || !parent || this.originOf(node.object) === "unrelated") {
       return;
     }
 
     const isCall = parent.type === "CallExpression" && parent.callee === child;
-    const isFrom =
-      parent.type === "MemberExpression" &&
-      parent.object === child &&
-      this.staticMemberName(parent) === "from";
+    const member =
+      parent.type === "MemberExpression" && parent.object === child
+        ? this.staticMemberName(parent)
+        : undefined;
+    const isMember = member === "from" || (member === "rich" && this.isCalled(index));
     const resolvedAlias =
       parent.type === "VariableDeclarator" && parent.init === child && this.kindOf(node.object) === "intl";
 
-    if (!isCall && !isFrom && !resolvedAlias) {
-      this.fail(node, '`.t` may only be called as `.t("literal")` or `.t.from(descriptor)`');
+    if (!isCall && !isMember && !resolvedAlias) {
+      this.fail(
+        node,
+        '`.t` may only be called as `.t("literal")`, `.t.rich("literal", …)` or `.t.from(descriptor)`'
+      );
     }
   }
 
@@ -843,6 +868,12 @@ class Extraction {
       return;
     }
 
+    if (this.takesRich(id, this.kindOf(init))) {
+      this.fail(id, RICH_AS_VALUE);
+
+      return;
+    }
+
     // A computed key the extractor cannot read may be `t`, so it is never assumed unrelated.
     const valueOf = this.staticValueIn(this.scope);
 
@@ -865,6 +896,28 @@ class Extraction {
         '`{ t }` destructured from something that is not a bound IntlInstance; call `.t("…")` on an IntlInstance bound in this file'
       );
     }
+  }
+
+  // Whether a pattern over a value of this kind binds `t.rich`, by its name or with the rest of `t`'s members:
+  // `const { rich } = t`, `const { t: { rich } } = intl`.
+  private takesRich(pattern: Node, kind: Kind): boolean {
+    const target = pattern.type === "AssignmentPattern" ? pattern.left : pattern;
+
+    if (target.type !== "ObjectPattern" || kind === "other") {
+      return false;
+    }
+
+    const valueOf = this.staticValueIn(this.scope);
+
+    return target.properties.some((property) => {
+      if (property.type === "RestElement") {
+        return kind === "t";
+      }
+
+      const key = keyName(property, valueOf);
+
+      return kind === "t" ? key === "rich" : key === "t" && this.takesRich(property.value, "t");
+    });
   }
 
   private patternHasT(pattern: Node | null | undefined): boolean {
@@ -953,21 +1006,9 @@ class Extraction {
 
     if (callee.type === "Identifier") {
       if (this.kindOf(callee) === "t") {
-        const source = literalValue(first);
-
-        if (source === undefined || first === undefined) {
-          this.fail(node, "t() takes a string literal; for a msg() descriptor use t.from(descriptor)");
-        } else {
-          this.push(node, "t()", source, undefined, []);
-        }
+        this.pushLiteral(node, "t()", first);
       } else if (callee.name === "t") {
-        // In every file, a t rooted in an app import may be the package's translator, returned by a wrapper the
-        // extractor never reads (#30). In an importing file, any t that may hold one fails.
-        const appImport = this.bindings.appImportOf(callee, this.scope);
-
-        if (appImport !== undefined || (this.importsPackage && !this.cannotHoldT(callee))) {
-          this.fail(node, untracedT(appImport, this.importsPackage));
-        }
+        this.checkUntracedT(node, callee, "t");
       }
 
       return;
@@ -987,33 +1028,79 @@ class Extraction {
       }
     }
 
-    if (this.staticMemberName(callee) !== "t") {
-      return;
-    }
+    const member = this.staticMemberName(callee);
 
-    // In every file, importing or not: an IntlInstance may arrive as a parameter or from an app module.
-    const origin = this.originOf(callee.object);
+    if (member === "rich") {
+      this.checkRichCall(node, callee.object, first);
+    } else if (member === "t") {
+      this.checkInstanceCall(node, callee, first, "t");
+    }
+  }
+
+  // A `t.rich(…)` or `.t.rich(…)` call, traced to the package as `t(…)` and `.t(…)` are. Another object's `rich` is not
+  // a translator's.
+  private checkRichCall(node: CallExpression, object: Node, first: Node | undefined): void {
+    const translator = unwrap(object, VALUE_TRANSPARENT);
+
+    if (translator?.type === "MemberExpression" && this.staticMemberName(translator) === "t") {
+      this.checkInstanceCall(node, translator, first, "t.rich");
+    } else if (this.kindOf(translator) === "t") {
+      this.pushLiteral(node, "t.rich()", first);
+    } else if (translator?.type === "Identifier" && translator.name === "t") {
+      this.checkUntracedT(node, translator, "t.rich");
+    }
+  }
+
+  // A `.t(…)` or `.t.rich(…)` call on an IntlInstance, at its `.t` member. In every file, importing or not: an
+  // IntlInstance may arrive as a parameter or from an app module.
+  private checkInstanceCall(
+    node: CallExpression,
+    member: Node & { readonly type: "MemberExpression" },
+    first: Node | undefined,
+    call: TranslatorCall
+  ): void {
+    const origin = this.originOf(member.object);
 
     if (origin === "unrelated") {
       return;
     }
 
     if (origin !== "intl") {
-      const receiver = this.code.slice(callee.object.start, callee.object.end);
+      const receiver = this.code.slice(member.object.start, member.object.end);
       this.fail(
         node,
-        `cannot trace \`${receiver}\` to useIntl(), getIntl(), createIntl(), intlOf() or \`yield* CurrentIntl\` in this file, so \`.t(…)\` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with \`.t.from\``
+        `cannot trace \`${receiver}\` to useIntl(), getIntl(), createIntl(), intlOf() or \`yield* CurrentIntl\` in this file, so \`.${call}(…)\` on it is not extracted; bind the IntlInstance here, or translate a msg() descriptor with \`.t.from\``
       );
 
       return;
     }
 
+    this.pushLiteral(node, `.${call}()`, first);
+  }
+
+  // A bare `t(…)` or `t.rich(…)` whose `t` is not bound here. In every file, a t rooted in an app import may be the
+  // package's translator, returned by a wrapper the extractor never reads (#30). In an importing file, any t that may
+  // hold one fails.
+  private checkUntracedT(node: CallExpression, translator: Node, call: TranslatorCall): void {
+    const appImport = this.bindings.appImportOf(translator, this.scope);
+
+    if (appImport !== undefined || (this.importsPackage && !this.cannotHoldT(translator))) {
+      this.fail(node, untracedT(call, appImport, this.importsPackage));
+    }
+  }
+
+  private pushLiteral(
+    node: CallExpression,
+    form: `${"" | "."}${TranslatorCall}()`,
+    first: Node | undefined
+  ): void {
     const source = literalValue(first);
 
-    if (source !== undefined && first !== undefined) {
-      this.push(node, ".t()", source, undefined, []);
+    if (source === undefined || first === undefined) {
+      const from = form.startsWith(".") ? ".t.from" : "t.from";
+      this.fail(node, `${form} takes a string literal; for a msg() descriptor use ${from}(descriptor)`);
     } else {
-      this.fail(node, ".t() takes a string literal; for a msg() descriptor use .t.from(descriptor)");
+      this.push(node, form, source, undefined, []);
     }
   }
 
@@ -1064,11 +1151,12 @@ class Extraction {
   }
 }
 
-// Why a bare `t(…)` is not extracted. The migration advice depends on the file: excluding or renaming in a file that
-// imports the package would lose its intl checks, so that file is pointed at the README's adapter and split remedies.
-function untracedT(appImport: string | undefined, importsPackage: boolean): string {
+// Why a bare `t(…)` or `t.rich(…)` is not extracted. The migration advice depends on the file: excluding or renaming in
+// a file that imports the package would lose its intl checks, so that file is pointed at the README's adapter and split
+// remedies.
+function untracedT(call: TranslatorCall, appImport: string | undefined, importsPackage: boolean): string {
   const from = appImport === undefined ? "" : `; it comes from \`${appImport}\``;
-  const base = `cannot trace \`t\` to useT() or getT(), or to the \`.t\` of an IntlInstance from useIntl(), getIntl(), createIntl(), intlOf() or \`yield* CurrentIntl\`, in this file${from}, so \`t(…)\` is not extracted; bind it here (\`const t = useT()\`, \`const t = await getT()\`, or an instance's \`const { t } = await getIntl()\`), or translate \`msg()\` descriptors with \`t.from(descriptor)\` / \`.t.from\``;
+  const base = `cannot trace \`t\` to useT() or getT(), or to the \`.t\` of an IntlInstance from useIntl(), getIntl(), createIntl(), intlOf() or \`yield* CurrentIntl\`, in this file${from}, so \`${call}(…)\` is not extracted; bind it here (\`const t = useT()\`, \`const t = await getT()\`, or an instance's \`const { t } = await getIntl()\`), or translate \`msg()\` descriptors with \`t.from(descriptor)\` / \`.t.from\``;
 
   if (!importsPackage) {
     return `${base}. If this \`t\` is another library's translator (an app module wrapping it while the app migrates), rename it in this file, or, if this file's only i18n is this legacy translator, list this file in \`exclude\` and turn \`elmera-intl/extractable\` off for it (see the README's migration section)`;

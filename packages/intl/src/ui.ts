@@ -17,6 +17,7 @@ import type {
   IntlInstance,
   TranslateCall,
   TranslateFrom,
+  TranslateRich,
 } from "@elmeragroup/intl/core";
 
 import { setBounded } from "./bounded";
@@ -107,9 +108,12 @@ export const IntlProvider = /* @__PURE__ */ IntlOwner.make({ init: () => null, u
 
 /**
  * `Translate` with its members read-only, as `intlOf`'s frozen `t` is: called as `t` is, typed from the literal, and
- * `t.from` translates a `msg()` descriptor, but assigning to `from` does not type-check.
+ * `t.from` translates a `msg()` descriptor and `t.rich` a message with tags, but assigning to `from` does not type-check.
  */
-export type ReadonlyTranslate = TranslateCall & { readonly from: TranslateFrom };
+export type ReadonlyTranslate = TranslateCall & {
+  readonly from: TranslateFrom;
+  readonly rich: TranslateRich;
+};
 
 /**
  * The instance `intlOf` returns: an `IntlInstance` whose `t` and `format` are frozen (other configs share them), typed
