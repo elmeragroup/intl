@@ -182,39 +182,56 @@ export async function watchBuild(
     Object.values(builder.environments).map(async (environment) => {
       // SAFETY: with build.watch set, an environment's build returns its watcher (the type is the union of every mode).
       const watcher = (await builder.build(environment)) as Rolldown.RolldownWatcher;
-      project.defer(() => watcher.close());
-      const outcomes: Array<string> = [];
-      const changes: Array<string> = [];
-      const runs: Array<WatchRun> = [];
-      let last = "";
-      // The watcher reports realpaths.
-      const root = realpathSync(project.root);
-      watcher.on("change", (id) => {
-        changes.push(relative(root, id));
-      });
-      watcher.on("event", (event) => {
-        last = event.code;
 
-        if (event.code === "START") {
-          runs.push({ after: changes.length, outcomes: [] });
-        }
-
-        if (event.code === "BUNDLE_START" || event.code === "BUNDLE_END" || event.code === "ERROR") {
-          outcomes.push(event.code === "ERROR" ? event.error.message : event.code);
-        }
-
-        if (event.code === "BUNDLE_END" || event.code === "ERROR") {
-          runs.at(-1)?.outcomes.push(event.code === "ERROR" ? event.error.message : event.code);
-        }
-
-        if ("result" in event) {
-          void event.result.close();
-        }
-      });
-
-      return { name: environment.name, outcomes, changes, runs, settled: () => last === "END" };
+      return followWatcher(project, environment.name, watcher);
     })
   );
+}
+
+/**
+ * Records what a build watcher reports, and closes it when the test ends.
+ *
+ * @param project - The project it builds.
+ * @param name - The build's name in the log.
+ * @param watcher - The watcher, from the turn it was made.
+ * @returns Its log.
+ */
+export function followWatcher(
+  project: Project,
+  name: string,
+  watcher: Pick<Rolldown.RolldownWatcher, "on" | "close">
+): WatchLog {
+  project.defer(() => watcher.close());
+  const outcomes: Array<string> = [];
+  const changes: Array<string> = [];
+  const runs: Array<WatchRun> = [];
+  let last = "";
+  // The watcher reports realpaths.
+  const root = realpathSync(project.root);
+  watcher.on("change", (id) => {
+    changes.push(relative(root, id));
+  });
+  watcher.on("event", (event) => {
+    last = event.code;
+
+    if (event.code === "START") {
+      runs.push({ after: changes.length, outcomes: [] });
+    }
+
+    if (event.code === "BUNDLE_START" || event.code === "BUNDLE_END" || event.code === "ERROR") {
+      outcomes.push(event.code === "ERROR" ? event.error.message : event.code);
+    }
+
+    if (event.code === "BUNDLE_END" || event.code === "ERROR") {
+      runs.at(-1)?.outcomes.push(event.code === "ERROR" ? event.error.message : event.code);
+    }
+
+    if ("result" in event) {
+      void event.result.close();
+    }
+  });
+
+  return { name, outcomes, changes, runs, settled: () => last === "END" };
 }
 
 // How many bundles `importBundle` has imported: each import's URL query, so every call loads the file as it is then.

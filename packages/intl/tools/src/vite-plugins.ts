@@ -4,7 +4,7 @@ import type * as Layer from "effect/Layer";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { Environment, Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import type { Environment, Plugin, ResolvedConfig, Rolldown, ViteDevServer } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
@@ -31,7 +31,10 @@ const DEFAULT_POLL_MS = 100;
 
 /** Options for `intl()`. */
 export type IntlPluginOptions = {
-  /** Path of `elmera-intl.json`, relative to the Vite root; defaults to the root's. */
+  /**
+   * Path of `elmera-intl.json`, relative to the Vite root, or to the build's `cwd` on tsdown and Rolldown; defaults to
+   * the one there.
+   */
   readonly config?: string;
 };
 
@@ -441,29 +444,42 @@ function isWithin(directory: string, path: string): boolean {
 
 /**
  * Compile `*.po` imports to their catalogs, alone: what `intl()` adds, for a Vitest config, where neither the dev
- * watcher nor the build check belongs. `import catalog from "./intl/nb.po"` is the `nb` catalog, `"./intl/nb.po?source"`
- * the English one (any locale's PO holds the same msgids) while `en` is not configured; with `en` configured, `?source`
- * fails naming `en`'s PO, which the app imports instead. Only the configured locales' catalogs compile, with the
- * config's `formats`; a PO that does not compile fails the import with every problem. In dev, a PO save invalidates
- * its modules in every environment and sends open tabs `CATALOG_UPDATE_EVENT` (see `createCatalogReload` in
- * `@elmeragroup/intl/start`). Under Vitest, catalogs stay out of its file-system module cache.
+ * watcher nor the build check belongs, and for a build on plain Rolldown (tsdown), which has no Vite to host them.
+ * `import catalog from "./intl/nb.po"` is the `nb` catalog, `"./intl/nb.po?source"` the English one (any locale's PO
+ * holds the same msgids) while `en` is not configured; with `en` configured, `?source` fails naming `en`'s PO, which
+ * the app imports instead. Only the configured locales' catalogs compile, with the config's `formats`; a PO that does
+ * not compile fails the import with every problem. In dev, a PO save invalidates its modules in every environment and
+ * sends open tabs `CATALOG_UPDATE_EVENT` (see `createCatalogReload` in `@elmeragroup/intl/start`). Under Vitest,
+ * catalogs stay out of its file-system module cache.
  *
  * @param options - Where the project config lives.
  * @returns The plugin.
  */
 export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
-  // Each build environment's paths `resolveId` kept as module ids.
-  const kept = new WeakMap<Environment, Set<string>>();
+  // Each build's paths `resolveId` kept as module ids.
+  const kept = new WeakMap<object, Set<string>>();
+  const plain = plainBuild();
 
   // A PO save's notice to open tabs is never held, whatever the dev watch is doing.
   return {
     name: `${NAME}:catalogs`,
     enforce: "pre",
-    // In `vite build --watch` only, a configured catalog imported through a link keeps the link's path as its module id
-    // (#188), at its directory's real path (`linkedCatalog`), so the load below watches both the link and its target,
-    // and an editor's save by rename over the link, which leaves the target as it was, rebuilds. Vite gives the target,
-    // and after that rename keeps giving it, a PO no configured catalog is by then: at rolldown 1.2.19 its resolver's
-    // cache is cleared on a created or deleted file, never a changed one
+    // Only a build on plain Rolldown reads what these two record (`catalogHost`). Neither changes an option.
+    options(input) {
+      plain.input(input);
+
+      return null;
+    },
+    outputOptions(output) {
+      plain.output(output);
+
+      return null;
+    },
+    // In a build watch only (`vite build --watch`, `tsdown --watch`), a configured catalog imported through a link
+    // keeps the link's path as its module id (#188), at its directory's real path (`linkedCatalog`), so the load below
+    // watches both the link and its target, and an editor's save by rename over the link, which leaves the target as it
+    // was, rebuilds. Vite gives the target, and after that rename keeps giving it, a PO no configured catalog is by
+    // then: at rolldown 1.2.19 its resolver's cache is cleared on a created or deleted file, never a changed one
     // (crates/rolldown_plugin_vite_resolve/src/vite_resolve_plugin.rs). So a path kept once is kept on every later
     // resolution in that environment, a regular file by then, whatever Vite answered for it meanwhile (an import this
     // hook leaves to Vite, such as a root-relative one). Every query, as written: the load compiles a configured
@@ -477,25 +493,23 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       // The path before any query ends `.po`: `./notes.txt?ref=nb.po` is no catalog import.
       filter: { id: /^[^?]*\.po(?:\?|$)/u },
       handler(source, importer) {
-        const { config, mode } = this.environment;
+        const host = catalogHost(this, plain);
 
-        if (mode !== "build" || !this.meta.watchMode || config.resolve.preserveSymlinks) {
+        if (!host.buildWatch || host.preserveSymlinks()) {
           return null;
         }
         const cut = source.indexOf("?");
         const named = namedPath(cut === -1 ? source : source.slice(0, cut), importer);
-        const paths = kept.get(this.environment);
+        const paths = kept.get(host.build);
         const at =
           named === undefined
             ? undefined
-            : linkedCatalog(named, paths, resolve(config.root, options.config ?? CONFIG_FILE), () =>
-                outputDirectories(this.environment.getTopLevelConfig())
-              );
+            : linkedCatalog(named, paths, resolve(host.root, options.config ?? CONFIG_FILE), host.outputs);
 
         if (at === undefined) {
           return null;
         }
-        kept.set(this.environment, (paths ?? new Set<string>()).add(at));
+        kept.set(host.build, (paths ?? new Set<string>()).add(at));
 
         // Spelled as Vite spells a module id (its `normalizePath`: `/` on Windows too), without importing Vite at the
         // import of this module.
@@ -514,16 +528,18 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       // reads the config and the formats module with Node's sync fs and the process's formats memo. Promise.try turns
       // this.error's throw, and an unreadable PO's, into the hook's rejection.
       return Promise.try(() => {
-        // In `vite build --watch` only, the PO itself, first, so a compile that throws (an unreadable PO) still
+        const host = catalogHost(this, plain);
+
+        // In a build watch only, the PO itself, first, so a compile that throws (an unreadable PO) still
         // rebuilds on its repair: at vite 8.3.4 the build watch never rebuilt on a PO-only save without it (#166), and
         // a `?source` id names no file. Not in dev or under Vitest (`meta.watchMode` is set in dev too), whose PO
         // saves `hotUpdate` handles: a PO linked from outside the root under `resolve.preserveSymlinks` would announce
         // each save twice, once per watched path. Never a PO under an output directory (a catalog each run copies
         // there from `publicDir`, say), which every build rewrites: watched, it rebuilds itself. The check plugin's
         // buildStart keeps such a source out of its watch by the same rule.
-        if (this.environment.mode === "build" && this.meta.watchMode) {
+        if (host.buildWatch) {
           const paths = watchedPaths(file);
-          const outputs = outputDirectories(this.environment.getTopLevelConfig());
+          const outputs = host.outputs();
 
           if (!paths.some((path) => outputs.some((output) => isWithin(output, path)))) {
             for (const path of paths) {
@@ -533,7 +549,7 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         }
 
         const { dependencies, outcome } = compileCatalogImport({
-          config: resolve(this.environment.config.root, options.config ?? CONFIG_FILE),
+          config: resolve(host.root, options.config ?? CONFIG_FILE),
           file,
           readPo: () => readFileSync(file),
           source: new URLSearchParams(query).has("source"),
@@ -579,6 +595,90 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       context.defineCacheKeyGenerator?.(catalogCacheKey);
     },
   } satisfies Plugin & { readonly configureVitest: (context: VitestCacheKeys) => void };
+}
+
+// What the catalog plugin's hooks read of the bundler running them, so no hook asks which one it is.
+type CatalogHost = {
+  /** What identifies the build: its environment on Vite, the plugin's one build on plain Rolldown. */
+  readonly build: object;
+  /** The directory `config` is relative to. */
+  readonly root: string;
+  /** Whether this is a build that watches; never a dev server. */
+  readonly buildWatch: boolean;
+  /** Whether the bundler keeps a link's own path as the module's id. */
+  readonly preserveSymlinks: () => boolean;
+  /** The output directories, as configured and at their real paths. */
+  readonly outputs: () => ReadonlyArray<string>;
+};
+
+// The bundler running a hook. Vite gives every hook its `environment`. Plain Rolldown (tsdown, the `rolldown` CLI and
+// API) gives none, and its hooks' contexts carry neither options nor an identity, so the host is what the build's
+// option hooks recorded.
+function catalogHost(
+  {
+    environment,
+    meta,
+  }: { readonly environment?: Environment; readonly meta: { readonly watchMode: boolean } },
+  plain: PlainBuild
+): CatalogHost {
+  if (environment === undefined) {
+    return plain.host(meta.watchMode);
+  }
+
+  return {
+    build: environment,
+    root: environment.config.root,
+    buildWatch: environment.mode === "build" && meta.watchMode,
+    preserveSymlinks: () => environment.config.resolve.preserveSymlinks,
+    outputs: () => outputDirectories(environment.getTopLevelConfig()),
+  };
+}
+
+type PlainBuild = ReturnType<typeof plainBuild>;
+
+// What plain Rolldown passes the option hooks, which run for every output before any module resolves: the working
+// directory, which paths in its options resolve against, and each output's directory. One plugin object may serve
+// several builds in one directory (tsdown builds each format on its own), and nothing tells them apart in a later hook.
+// So one shared by builds in several directories (a tsdown workspace that inherits the root config's plugins) fails,
+// rather than compile one directory's catalogs with another's config.
+function plainBuild() {
+  const build = {};
+  const roots = new Set<string>();
+  const dirs = new Set<string>();
+  let preserveSymlinks = false;
+
+  return {
+    input({ cwd = process.cwd(), resolve: resolution }: Rolldown.InputOptions): void {
+      roots.add(resolve(cwd));
+      preserveSymlinks = resolution?.symlinks === false;
+    },
+    output({ dir, file }: Rolldown.OutputOptions): void {
+      // An output `file` is no directory; Rolldown writes to `dist` when neither is set.
+      if (file === undefined) {
+        dirs.add(dir ?? "dist");
+      }
+    },
+    host(buildWatch: boolean): CatalogHost {
+      const [root = process.cwd(), ...others] = roots;
+
+      if (others.length > 0) {
+        throw new Error(
+          `${NAME}: one intlCatalogs() plugin builds in ${[root, ...others].join(" and ")}; call intlCatalogs() once for each directory's build`
+        );
+      }
+
+      return {
+        build,
+        root,
+        buildWatch,
+        preserveSymlinks: () => preserveSymlinks,
+        outputs: () =>
+          [...dirs]
+            .map((dir) => resolve(root, dir))
+            .flatMap((dir) => [dir, atRealDirectory(dir), canonical(dir)]),
+      };
+    },
+  };
 }
 
 // Every catalog, `?source` included, kept out of Vitest's cache; every other module left as Vitest keys it.
