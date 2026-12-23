@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 import type { Catalog } from "@elmeragroup/intl/core";
 import { createIntl } from "@elmeragroup/intl/core";
 import { hashKey } from "@elmeragroup/intl/internal/message";
 
+import type { CatalogFileSystem } from "../src/catalog-files";
+import { NODE_CATALOG_FILES } from "../src/catalog-files";
 import { compileCatalogImport } from "../src/catalog-import";
 import { loadCatalog } from "../src/compile";
 import { apply, cli as runCli, patchText, translate } from "./apply-project";
@@ -140,7 +142,9 @@ describe("a locale that inherits", () => {
     });
   });
 
-  it("lists no inherited phrase as work, and lets apply override one", async ({ project }) => {
+  it("lists what it inherits apart from its work, as apply takes it to word one differently", async ({
+    project,
+  }) => {
     translate(project, "nb", THANKS, "Takk for vervingen!");
     translate(project, "nb-x-guen", LEFT, BROKEN);
 
@@ -151,12 +155,122 @@ describe("a locale that inherits", () => {
       document: { items: [{ source: LEFT, problems: [{ code: "PlaceholderMismatch" }] }], remaining: 1 },
     });
 
-    const patch = patchText("nb-x-guen", { [hashKey(THANKS)]: "Guen takker for vervingen!" });
+    // Bases as sha256 of `[null,<source>,"",[]]` as JSON, base64url, first 8 characters (`node -e` over node:crypto);
+    // sites counted by hand in SOURCE.
+    const inherited = (source: string, nb: string, basis: string, column: number) => ({
+      wire: hashKey(source),
+      source,
+      context: null,
+      translation: "",
+      inherited: nb,
+      basis,
+      problems: [],
+      tags: [],
+      sites: [{ file: "src/referral.ts", line: 5, column }],
+    });
+    expect(await json(project, "todo", "--locale", "nb-x-guen", "--inherited")).toEqual({
+      code: 0,
+      document: {
+        schemaVersion: 1,
+        ok: true,
+        problems: [],
+        locale: "nb-x-guen",
+        inherits: "nb",
+        plural: { cardinal: ["one", "other"], ordinal: ["other"] },
+        items: [
+          inherited(THANKS, "Takk for vervingen!", "D5KlEBRd", 10),
+          inherited(HAPPY, "", "5mEGZp72", 44),
+        ],
+        remaining: 1,
+      },
+    });
+
+    const patch = patchText("nb-x-guen", {
+      [hashKey(THANKS)]: { text: "Guen takker for vervingen!", basis: "D5KlEBRd" },
+    });
     expect(await apply(project, patch)).toMatchObject({
       code: 0,
       document: { applied: [hashKey(THANKS)], rejected: [] },
     });
     translate(project, "nb-x-guen", LEFT, "", BROKEN);
     expect((await rendered(project)).imported).toEqual(["Guen takker for vervingen!", HAPPY, "3 days left"]);
+  });
+
+  // Oracle: the test above, where only `--inherited` lists an entry the brand leaves to nb: each fix names that list.
+  it("sends a refused patch to the list that holds an entry left to the parent", async ({ project }) => {
+    const rerun =
+      "rerun `elmera-intl todo --locale nb-x-guen --json`, with --inherited for an entry it leaves to nb";
+    const patch = patchText("nb-x-guen", {
+      [hashKey(THANKS)]: { text: "Guen takker for vervingen!", basis: "stale" },
+      nowhere: "Guen",
+    });
+    expect(await apply(project, patch)).toMatchObject({
+      code: 1,
+      document: {
+        rejected: [
+          {
+            problems: [
+              {
+                code: "EntryChanged",
+                fix: `${rerun}, and write the entry as it stands now, with the basis it lists`,
+              },
+            ],
+          },
+          {
+            problems: [{ code: "EntryUnknown", fix: `${rerun}, and name each entry by a wire key it lists` }],
+          },
+        ],
+      },
+    });
+
+    // Another writer saves the catalog before each guarded read.
+    let saves = 0;
+    const files: CatalogFileSystem = {
+      ...NODE_CATALOG_FILES,
+      read: (path) => {
+        saves += 1;
+        translate(project, "nb-x-guen", HAPPY, `Glade ${saves}`, saves === 1 ? "" : `Glade ${saves - 1}`);
+
+        return NODE_CATALOG_FILES.read(path);
+      },
+    };
+    expect(
+      await apply(project, patchText("nb-x-guen", { [hashKey(THANKS)]: "Guen takker!" }), { files })
+    ).toMatchObject({
+      code: 1,
+      document: {
+        problems: [
+          {
+            code: "CatalogChanged",
+            fix: `${rerun} and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)`,
+          },
+        ],
+      },
+    });
+  });
+
+  it("refuses to list what a locale inherits when it inherits from none, or that locale has no catalog", async ({
+    project,
+  }) => {
+    expect(await json(project, "todo", "--locale", "nb", "--inherited")).toEqual({
+      code: 1,
+      document: {
+        schemaVersion: 1,
+        ok: false,
+        problems: [
+          {
+            code: "LocaleNotTranslatable",
+            message: "nb inherits from no locale, so it leaves no entry to one",
+            fix: 'pass a locale "inherits" in elmera-intl.json names, or leave out --inherited to list nb\'s work',
+            locale: "nb",
+          },
+        ],
+      },
+    });
+    rmSync(project.path("messages/nb.po"));
+    expect(await json(project, "todo", "--locale", "nb-x-guen", "--inherited")).toMatchObject({
+      code: 1,
+      document: { ok: false, problems: [{ code: "CatalogMissing", locale: "nb" }] },
+    });
   });
 });

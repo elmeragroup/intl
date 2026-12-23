@@ -11,13 +11,19 @@ export const getIntlConfig = createServerFn({ method: "GET" }).handler(() =>
   loadIntlConfig(
     {
       resolveLocale: (request) =>
-        /(?:^|;\s*)locale=en(?:;|$)/u.test(request.headers.get("cookie") ?? "") ? "en" : "nb",
+        /(?:^|;\s*)locale=(en|nb-x-guen)(?:;|$)/u.exec(request.headers.get("cookie") ?? "")?.[1] ?? "nb",
       resolveTimeZone: () => "Europe/Oslo",
       formats,
-      loadCatalog: async (locale): Promise<Catalog> =>
-        locale === "nb"
-          ? (await import("./intl/nb.po")).default
-          : (await import("./intl/nb.po?source")).default,
+      loadCatalog: async (locale): Promise<Catalog> => {
+        switch (locale) {
+          case "nb":
+            return (await import("./intl/nb.po")).default;
+          case "nb-x-guen":
+            return (await import("./intl/nb-x-guen.po")).default;
+          default:
+            return (await import("./intl/nb.po?source")).default;
+        }
+      },
     },
     getRequest()
   )

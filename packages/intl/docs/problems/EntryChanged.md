@@ -12,4 +12,4 @@ A patch value decides what the entry must hold for `apply` to write it. A value 
 
 ## Fix
 
-Rerun `elmera-intl todo --locale <locale> --json`, and write the entry as it stands now, as `{ "text", "basis" }` with the basis `todo` lists.
+Rerun `elmera-intl todo --locale <locale> --json`, with `--inherited` for an entry the locale leaves to the one it `inherits` from, and write the entry as it stands now, as `{ "text", "basis" }` with the basis `todo` lists.

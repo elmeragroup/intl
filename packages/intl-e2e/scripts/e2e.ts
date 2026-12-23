@@ -351,10 +351,12 @@ function assertNodeFloor(runtime: (typeof RUNTIMES)[number]): void {
 }
 
 // The tsdown fixture's lines, written by hand: `en` from `nb.po?source`, then each catalog in its own locale, the total
-// in the config's `price` style (Swedish writes the Norwegian krone "Nkr").
+// in the config's `price` style (Swedish writes the Norwegian krone "Nkr"). `nb-x-guen` words the order itself and
+// inherits the total from `nb`.
 const TSDOWN_OUTPUT = [
   "Your order: NOK\u00A01,234.50 in total",
   "Bestillingen din: 1\u00A0234,50\u00A0kr totalt",
+  "Din bestilling: 1\u00A0234,50\u00A0kr totalt",
   "Din beställning: 1\u00A0234,50\u00A0Nkr totalt",
   "",
 ].join("\n");
@@ -391,7 +393,7 @@ function assertAgentCommands(executable: string, env: Readonly<Record<string, st
     {
       what: "todo --json",
       spawned: agent(["todo", "--json"]),
-      expected: `${JSON.stringify({ schemaVersion: 1, ok: true, problems: [], locales: { no: 0 } }, null, 2)}\n`,
+      expected: `${JSON.stringify({ schemaVersion: 1, ok: true, problems: [], locales: { no: 0, "no-x-guen": 0 } }, null, 2)}\n`,
     },
     {
       what: "apply - --json",

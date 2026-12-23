@@ -200,6 +200,18 @@ type EntryResult =
 
 const rerunTodo = (locale: string) => `rerun \`elmera-intl todo --locale ${locale} --json\``;
 
+// The same where the entry may be one the locale leaves to its parent (`inherits`), which its work leaves out.
+function rerunToList(locale: string, inherits: ProjectConfig["inherits"]): string {
+  const parent = inherits.get(locale);
+
+  return parent === undefined
+    ? rerunTodo(locale)
+    : `${rerunTodo(locale)}, with --inherited for an entry it leaves to ${parent}`;
+}
+
+/** The catalog an entry is judged in, and the config's `inherits`, which decides the list that shows the entry. */
+type ApplyAt = JudgeAt & { readonly inherits: ProjectConfig["inherits"] };
+
 // The entry the value asks for: any text clears `ignore-same`, `same` sets it and the msgstr to the msgid; every
 // other flag (`fuzzy`, …) stays.
 function requested(entry: PoEntry, value: PatchValue): PoEntry {
@@ -225,7 +237,7 @@ function sameState(left: PoEntry, right: PoEntry): boolean {
 // The precondition the value sets, as the problem when the entry fails it: with a basis the entry must be the one the
 // basis names, its source as well as its msgstr and flags (two sources can share a wire key); without one it must be
 // empty, and the wire key alone names the entry.
-function changedSince(entry: PoEntry, value: PatchValue, at: JudgeAt, key: string): Problem | undefined {
+function changedSince(entry: PoEntry, value: PatchValue, at: ApplyAt, key: string): Problem | undefined {
   const { basis } = value;
   const where = { file: at.file, locale: at.locale, key };
 
@@ -245,7 +257,7 @@ function changedSince(entry: PoEntry, value: PatchValue, at: JudgeAt, key: strin
     : {
         code: "EntryChanged",
         message: `the entry's source, translation or flags changed since basis ${JSON.stringify(basis)} was handed out`,
-        fix: `${rerunTodo(at.locale)}, and write the entry as it stands now, with the basis it lists`,
+        fix: `${rerunToList(at.locale, at.inherits)}, and write the entry as it stands now, with the basis it lists`,
         ...where,
       };
 }
@@ -277,7 +289,7 @@ function judgeEntry(
   byWire: ReadonlyMap<string, { readonly key: string; readonly entry: PoEntry }>,
   wire: string,
   value: PatchValue,
-  at: JudgeAt
+  at: ApplyAt
 ): EntryResult {
   const found = byWire.get(wire);
   const reject = (problems: ReadonlyArray<Problem>): EntryResult => ({ _tag: "Rejected", wire, problems });
@@ -287,7 +299,7 @@ function judgeEntry(
       {
         code: "EntryUnknown",
         message: `no entry in ${at.file} has wire key ${JSON.stringify(wire)}`,
-        fix: `${rerunTodo(at.locale)}, and name each entry by a wire key it lists`,
+        fix: `${rerunToList(at.locale, at.inherits)}, and name each entry by a wire key it lists`,
         file: at.file,
         locale: at.locale,
       },
@@ -377,11 +389,17 @@ type Judgement = {
  * @param ready - The catalog, preflighted.
  * @param patch - The patch.
  * @param formats - The app's named styles, resolved.
+ * @param inherits - The config's `inherits`.
  * @returns Each entry's result, and the text to write.
  */
-function judgePatch(ready: PreflightedCatalog, patch: Patch, formats: ResolvedFormats): Judgement {
+function judgePatch(
+  ready: PreflightedCatalog,
+  patch: Patch,
+  formats: ResolvedFormats,
+  inherits: ProjectConfig["inherits"]
+): Judgement {
   const { catalog } = ready;
-  const at = { file: catalog.shown, locale: catalog.locale, formats };
+  const at = { file: catalog.shown, locale: catalog.locale, formats, inherits };
   const byWire = new Map(ready.entries.map((each) => [hashKey(each.key), each] as const));
   const results = patch.translations.map(({ wire, value }) => judgeEntry(byWire, wire, value, at));
   const written = new Map(
@@ -433,7 +451,7 @@ const attempt = /* @__PURE__ */ Effect.fnUntraced(function* (
     return { _tag: "Done", report: refuse(ready.problems) } satisfies Attempt;
   }
 
-  const judged = judgePatch(ready, patch, formats);
+  const judged = judgePatch(ready, patch, formats, config.inherits);
   const { catalog } = ready;
 
   if (judged.text === undefined) {
@@ -524,7 +542,7 @@ export const applyReport = /* @__PURE__ */ Effect.fn("elmera-intl.apply")(functi
       {
         code: "CatalogChanged",
         message: `${at.file} changed while apply wrote it, on the retry too; nothing was written`,
-        fix: `${rerunTodo(patch.locale)} and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)`,
+        fix: `${rerunToList(patch.locale, config.inherits)} and apply again, with one writer per catalog at a time (no second apply, editor or one-shot extract saving it meanwhile)`,
         ...at,
       },
     ],

@@ -1100,6 +1100,26 @@ describe("intlCatalogs() vite build watch", { timeout: 15_000 }, () => {
     }
   );
 
+  // Oracle, also: the catalog leaves "Hello" to the PO it inherits from, so its bundle holds "Hei" once a run read it.
+  it("rebuilds an import whose locale inherits from a missing PO once that PO is created", async ({
+    project,
+  }) => {
+    const po = project.read(PO);
+    project.write(
+      "elmera-intl.json",
+      JSON.stringify({ ...CONFIG, locales: ["nb", "nb-x-guen"], inherits: { "nb-x-guen": "nb" } })
+    );
+    project.write("messages/nb-x-guen.po", translated(po, ""));
+    rmSync(project.path(PO));
+    const log = await catalogWatch(project, "../messages/nb-x-guen.po");
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(
+      /nb-x-guen inherits from nb \(messages\/nb\.po\): ENOENT/u
+    );
+
+    await untilReported(project, [log], PO, po);
+    await untilEmitted(project, "Hei");
+  });
+
   // Unit under test: the hook's exclusion from its watch of an imported PO under an output directory, which every run
   // rewrites: here the catalogs are configured in `dist`, and Vite copies `public` there (at vite 8.3.4, each run after
   // a reported change empties `build.outDir` and copies `publicDir` into it, `prepareOutDirPlugin`). Oracle: Rolldown's

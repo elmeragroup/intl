@@ -29,10 +29,7 @@ Each item is `{ wire, source, context, translation, basis, problems, tags, sites
 
 The document's `plural` lists the locale's `cardinal` and `ordinal` categories. A plural arm keyed by a category outside them is an error (`PluralCategoryUnreachable`), so key such a case `=N` for an exact number instead. `plural` is null for a locale Node has no plural rules of its own for, and the category rule stands down there.
 
-A locale the config's `inherits` names (`"inherits": { "nb-x-guen": "nb" }`) takes what it leaves empty from the other locale, so an empty entry is no item of its own: translate it for `nb`. To word one differently for `nb-x-guen`:
-
-- While `nb`'s `todo` still lists the phrase, send it in a patch for `nb-x-guen` under that item's `wire`, which is the same in every locale, as a plain string: the item's `basis` names `nb`'s entry.
-- Once `nb`'s translation passes, no command lists the wire key. Write the msgstr in `nb-x-guen.po` itself, an exception to never editing a PO by hand, then run `elmera-intl check`.
+A locale the config's `inherits` names (`"inherits": { "nb-x-guen": "nb" }`) takes what it leaves empty from the other locale, so an empty entry is no item of its own: translate it for `nb`. To word one differently for `nb-x-guen`, run `elmera-intl todo --locale nb-x-guen --inherited --json`. Its `items` are the entries `nb-x-guen` leaves to `nb`, each with `nb`'s current text as `inherited` (empty when `nb` has none yet). Send only the ones to reword, in a patch for `nb-x-guen`, with the `wire` and `basis` listed there. They are no work: `remaining` still counts only what `nb-x-guen` itself has left.
 
 ## The patch
 

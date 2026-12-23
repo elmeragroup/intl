@@ -2,6 +2,7 @@
   "include": ["src/**/*.ts"],
   "exclude": ["**/*.d.ts"],
   "catalogs": "src/intl/{locale}.po",
-  "locales": ["nb", "sv"],
+  "locales": ["nb", "nb-x-guen", "sv"],
+  "inherits": { "nb-x-guen": "nb" },
   "formats": "src/intl/formats.ts"
 }

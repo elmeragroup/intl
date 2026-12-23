@@ -1,0 +1,2125 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: nb-x-guen\n"
+"X-Elmera-Serializer: 1\n"
+
+#: src/components/corpus.tsx
+msgid "100 kr"
+msgstr ""
+
+#: src/routes/three.tsx
+msgid "Bulk message 001"
+msgstr ""
+
+#: src/routes/three.tsx
+msgid "Bulk message 002"
+msgstr ""
+
+#: src/routes/three.tsx
+msgid "Bulk message 003"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 004"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 005"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 006"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 007"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 008"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 009"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 010"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 011"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 012"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 013"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 014"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 015"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 016"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 017"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 018"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 019"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 020"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 021"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 022"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 023"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 024"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 025"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 026"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 027"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 028"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 029"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 030"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 031"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 032"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 033"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 034"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 035"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 036"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 037"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 038"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 039"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 040"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 041"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 042"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 043"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 044"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 045"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 046"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 047"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 048"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 049"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 050"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 051"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 052"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 053"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 054"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 055"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 056"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 057"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 058"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 059"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 060"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 061"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 062"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 063"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 064"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 065"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 066"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 067"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 068"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 069"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 070"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 071"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 072"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 073"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 074"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 075"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 076"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 077"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 078"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 079"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 080"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 081"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 082"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 083"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 084"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 085"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 086"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 087"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 088"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 089"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 090"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 091"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 092"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 093"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 094"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 095"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 096"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 097"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 098"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 099"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 100"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 101"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 102"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 103"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 104"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 105"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 106"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 107"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 108"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 109"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 110"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 111"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 112"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 113"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 114"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 115"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 116"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 117"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 118"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 119"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 120"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 121"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 122"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 123"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 124"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 125"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 126"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 127"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 128"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 129"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 130"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 131"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 132"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 133"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 134"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 135"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 136"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 137"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 138"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 139"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 140"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 141"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 142"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 143"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 144"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 145"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 146"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 147"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 148"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 149"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 150"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 151"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 152"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 153"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 154"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 155"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 156"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 157"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 158"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 159"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 160"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 161"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 162"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 163"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 164"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 165"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 166"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 167"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 168"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 169"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 170"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 171"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 172"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 173"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 174"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 175"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 176"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 177"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 178"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 179"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 180"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 181"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 182"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 183"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 184"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 185"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 186"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 187"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 188"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 189"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 190"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 191"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 192"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 193"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 194"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 195"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 196"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 197"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 198"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 199"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 200"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 201"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 202"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 203"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 204"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 205"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 206"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 207"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 208"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 209"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 210"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 211"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 212"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 213"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 214"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 215"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 216"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 217"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 218"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 219"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 220"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 221"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 222"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 223"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 224"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 225"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 226"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 227"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 228"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 229"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 230"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 231"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 232"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 233"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 234"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 235"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 236"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 237"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 238"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 239"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 240"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 241"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 242"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 243"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 244"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 245"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 246"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 247"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 248"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 249"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 250"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 251"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 252"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 253"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 254"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 255"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 256"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 257"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 258"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 259"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 260"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 261"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 262"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 263"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 264"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 265"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 266"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 267"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 268"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 269"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 270"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 271"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 272"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 273"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 274"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 275"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 276"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 277"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 278"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 279"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 280"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 281"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 282"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 283"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 284"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 285"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 286"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 287"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 288"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 289"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 290"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 291"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 292"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 293"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 294"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 295"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 296"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 297"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 298"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 299"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 300"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 301"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 302"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 303"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 304"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 305"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 306"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 307"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 308"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 309"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 310"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 311"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 312"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 313"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 314"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 315"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 316"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 317"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 318"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 319"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 320"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 321"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 322"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 323"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 324"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 325"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 326"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 327"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 328"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 329"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 330"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 331"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 332"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 333"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 334"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 335"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 336"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 337"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 338"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 339"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 340"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 341"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 342"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 343"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 344"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 345"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 346"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 347"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 348"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 349"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 350"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 351"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 352"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 353"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 354"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 355"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 356"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 357"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 358"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 359"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 360"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 361"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 362"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 363"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 364"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 365"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 366"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 367"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 368"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 369"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 370"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 371"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 372"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 373"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 374"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 375"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 376"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 377"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 378"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 379"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 380"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 381"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 382"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 383"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 384"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 385"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 386"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 387"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 388"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 389"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 390"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 391"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 392"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 393"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 394"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 395"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 396"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 397"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 398"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 399"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 400"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 401"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 402"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 403"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 404"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 405"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 406"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 407"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 408"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 409"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 410"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 411"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 412"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 413"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 414"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 415"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 416"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 417"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 418"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 419"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 420"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 421"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 422"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 423"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 424"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 425"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 426"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 427"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 428"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 429"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 430"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 431"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 432"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 433"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 434"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 435"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 436"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 437"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 438"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 439"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 440"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 441"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 442"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 443"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 444"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 445"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 446"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 447"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 448"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 449"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 450"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 451"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 452"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 453"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 454"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 455"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 456"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 457"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 458"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 459"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 460"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 461"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 462"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 463"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 464"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 465"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 466"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 467"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 468"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 469"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 470"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 471"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 472"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 473"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 474"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 475"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 476"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 477"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 478"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 479"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 480"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 481"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 482"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 483"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 484"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 485"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 486"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 487"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 488"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 489"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 490"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 491"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 492"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 493"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 494"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 495"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 496"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 497"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 498"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 499"
+msgstr ""
+
+#: src/routes/bulk.tsx
+msgid "Bulk message 500"
+msgstr ""
+
+#: src/components/unused.tsx
+msgid "Catalog only sentinel"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Copyright © Elmera — 2026…"
+msgstr ""
+
+#: src/messages.ts
+msgid "Declared message"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Delete ''{name}'?"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Don't lose your cart"
+msgstr ""
+
+#: src/routes/index.tsx
+msgid "Due {d, date, short}"
+msgstr ""
+
+#: src/components/unused.tsx
+msgid "English catalog sentinel ENVAKT-4X8 {name}"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Got {count, plural, one {# user's '{'name'}'} other {# users' '<'b'>{'x'}<'/b'>'}}"
+msgstr ""
+
+#: src/routes/index.tsx
+msgid "Hello from a call"
+msgstr "Hallo fra et kall"
+
+#: src/routes/index.tsx
+msgid "Hello from an element"
+msgstr ""
+
+#. <x0> = <b>
+#: src/components/corpus.tsx
+msgid "Hi <x0>dear {name}</x0>!"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Item ''#1' or a''|b"
+msgstr ""
+
+#: src/components/locale-switcher.tsx
+msgid "Language"
+msgstr ""
+
+#. <x0> = <br>
+#: src/components/corpus.tsx
+msgid "Line one<x0></x0>line two"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Literal '{}' braces"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Multi line with spaces"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgctxt "verb"
+msgid "Open"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Pick {accent, select, é {A} other {B}}"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Pick {kind, select, 2 {it's '{'x'}'} 1 {#1} other {none}}"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Price '<' 100 #1"
+msgstr ""
+
+#. <x0> = <a href>
+#. <x1> = <Link href>
+#: src/components/corpus.tsx
+msgid "Read <x0>this</x0> and <x1>that</x1>"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Tab here"
+msgstr ""
+
+#. <x0> = <b>
+#: src/components/corpus.tsx
+msgid "The <x0>players''</x0> cards"
+msgstr ""
+
+#. <x0> = <b>
+#: src/components/corpus.tsx
+msgid "There are orders sold for this {subject, select, company {company} private {person} other {customer}} <x0>{searchInterval, select, lastWeek {in the last week} lastMonth {in the last month} lastYear {in the last year} other {other}}</x0>."
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Two ''' apostrophes"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "Wrapped fragment here"
+msgstr ""
+
+#: src/components/corpus.tsx
+msgid "You have {count, plural, =0 {no orders} one {# order} other {# orders}}"
+msgstr ""

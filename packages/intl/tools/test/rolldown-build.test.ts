@@ -176,6 +176,47 @@ describe("intlCatalogs() on plain Rolldown", { timeout: 15_000 }, () => {
     expect(log.runs.at(-1)?.outcomes).toEqual(["BUNDLE_END"]);
   });
 
+  // Oracle, also: a poll watcher reports each file created under a directory it watches.
+  it.for([
+    { missing: "messages/nb.po", config: { inherits: { "nb-x-guen": "nb" } } },
+    { missing: "src/intl-formats.ts", config: { formats: "src/intl-formats.ts" } },
+  ])(
+    "rebuilds a watch started without $missing once it is created",
+    async ({ missing, config }, { project }) => {
+      const nb = project.read(PO);
+      project.write(
+        "elmera-intl.json",
+        JSON.stringify({ ...CONFIG, locales: ["nb", "nb-x-guen"], ...config })
+      );
+      project.write("messages/nb-x-guen.po", nb);
+      rmSync(project.path(missing), { force: true });
+      const log = await rolldownWatch(project, { specifier: "../messages/nb-x-guen.po" });
+      expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(/ENOENT/u);
+
+      await untilReported(project, [log], missing, missing === PO ? nb : moneyFormats("NOK"));
+      expect(log.runs.at(-1)?.outcomes).toEqual(["BUNDLE_END"]);
+    }
+  );
+
+  // Oracle, also: Rolldown watches a directory recursively, so a watch of the root reports each bundle, which starts
+  // the next run. Idle as below: the entry saved twice is every change reported.
+  it("does not rebuild a watch started without the formats module on its own output", async ({ project }) => {
+    await useMoneyFormats(project, "NOK");
+    const formats = project.read("intl-formats.ts");
+    rmSync(project.path("intl-formats.ts"));
+    const log = await rolldownWatch(project);
+    expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(/ENOENT/u);
+    project.write("intl-formats.ts", formats);
+    const entry = project.read("src/main.ts");
+    await untilReported(project, [log], "src/main.ts", entry);
+    await untilReported(project, [log], "src/main.ts", entry);
+
+    expect({
+      last: log.runs.at(-1)?.outcomes,
+      changes: log.changes.filter((change) => change !== "src/main.ts"),
+    }).toEqual({ last: ["BUNDLE_END"], changes: [] });
+  });
+
   it("rebuilds a watch on a save by rename over a linked catalog", async ({ project }) => {
     project.write("shared/nb.po", project.read(PO));
     rmSync(project.path(PO));

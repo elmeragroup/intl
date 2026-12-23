@@ -4,7 +4,7 @@ import type * as Layer from "effect/Layer";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { Environment, Plugin, ResolvedConfig, Rolldown, ViteDevServer } from "vite";
+import type { DevEnvironment, Environment, Plugin, ResolvedConfig, Rolldown, ViteDevServer } from "vite";
 
 import { CATALOG_UPDATE_EVENT } from "@elmeragroup/intl/internal/catalog";
 
@@ -546,6 +546,22 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
           for (const candidate of paths) {
             this.addWatchFile(candidate);
           }
+
+          // A file that is not there cannot be watched, so in a build watch its nearest existing directory is, at its
+          // real path, which sees it created. That watch is recursive and lasts as long as the build's, past the file's
+          // creation, so never a directory that holds an output one, or lies in one: each build would start the next.
+          // There, creating the file rebuilds nothing until something else changes.
+          const existing = nearestExisting(path);
+
+          if (host.buildWatch && existing !== path) {
+            const [at = existing, directory = at] = watchedPaths(existing);
+
+            if (
+              !host.outputs().some((output) => isWithin(directory, output) || isWithin(output, directory))
+            ) {
+              this.addWatchFile(directory);
+            }
+          }
         };
 
         // In a build watch only, the PO itself, first, so a compile that throws (an unreadable PO) still
@@ -571,6 +587,17 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
         }
 
         if (outcome._tag === "Failed") {
+          // So a failed one's are recorded here, as Vite records a stylesheet's: a module that imports the catalog keeps
+          // its failed evaluation until a file it depends on changes, and the repair may be to another file (the PO the
+          // locale inherits from).
+          const module = host.graph?.getModuleById(id);
+
+          if (module !== undefined) {
+            for (const dependency of dependencies) {
+              host.graph?.createFileOnlyEntry(dependency).importers.add(module);
+            }
+          }
+
           this.error(outcome.error.message);
         }
 
@@ -616,6 +643,8 @@ type CatalogHost = {
   readonly preserveSymlinks: () => boolean;
   /** The output directories, as configured and at their real paths. */
   readonly outputs: () => ReadonlyArray<string>;
+  /** A dev server's module graph, which decides what a changed file loads again. */
+  readonly graph?: DevEnvironment["moduleGraph"] | undefined;
 };
 
 // The bundler running a hook. Vite gives every hook its `environment`. Plain Rolldown (tsdown, the `rolldown` CLI and
@@ -638,6 +667,7 @@ function catalogHost(
     buildWatch: environment.mode === "build" && meta.watchMode,
     preserveSymlinks: () => environment.config.resolve.preserveSymlinks,
     outputs: () => outputDirectories(environment.getTopLevelConfig()),
+    graph: environment.mode === "dev" ? environment.moduleGraph : undefined,
   };
 }
 

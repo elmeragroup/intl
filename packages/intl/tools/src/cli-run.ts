@@ -53,7 +53,7 @@ export type CliIo = ReporterIo & CliOptions;
 
 const USAGE = `usage: elmera-intl <extract|check> [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl extract --watch [--poll <ms>] [--config <path to ${CONFIG_FILE}>]
-       elmera-intl todo [--locale <locale> [--limit <n>]] [--json] [--config <path to ${CONFIG_FILE}>]
+       elmera-intl todo [--locale <locale> [--limit <n> | --inherited]] [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl apply [<patch file> | -] [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl init --agent [--json] [--config <path to ${CONFIG_FILE}>]
        elmera-intl explain <problem code | ${AGENTS_TOPIC}>`;
@@ -235,14 +235,15 @@ function parseLimit(
 }
 
 /** What `todo`'s own flags set while the line is read. */
-type TodoFlags = { locale: string | undefined; limit: number | undefined };
+type TodoFlags = { locale: string | undefined; limit: number | undefined; inherited: boolean };
 
 /**
- * `todo`'s syntax (`readArguments`), with `--locale <locale>` and `--limit <n>`, which goes with `--locale` only. A
- * locale is checked against the config when the command runs, not here.
+ * `todo`'s syntax (`readArguments`), with `--locale <locale>`, and `--limit <n>` or `--inherited`, which go with
+ * `--locale` only. They exclude each other: a limit cuts work, which shrinks as it is done, and would hide the same
+ * inherited entries on every run. A locale is checked against the config when the command runs, not here.
  */
 function parseTodo(rest: ReadonlyArray<string>): CommandLine | UsageError {
-  const own: TodoFlags = { locale: undefined, limit: undefined };
+  const own: TodoFlags = { locale: undefined, limit: undefined, inherited: false };
   const common = readArguments(rest, (arg, value) => {
     if (arg === "--locale") {
       // As `--config` reads it: the next argument unless that starts with `--`.
@@ -253,6 +254,12 @@ function parseTodo(rest: ReadonlyArray<string>): CommandLine | UsageError {
       own.locale = value;
 
       return "FlagAndValue";
+    }
+
+    if (arg === "--inherited") {
+      own.inherited = true;
+
+      return "Flag";
     }
 
     if (arg !== "--limit") {
@@ -274,18 +281,24 @@ function parseTodo(rest: ReadonlyArray<string>): CommandLine | UsageError {
     return common;
   }
 
-  const { locale, limit } = own;
+  const { locale, limit, inherited } = own;
 
   if (limit !== undefined && locale === undefined) {
     return refuse("--limit goes with --locale only");
   }
 
-  return {
-    _tag: "Todo",
-    request: locale === undefined ? { _tag: "Summary" } : { _tag: "Locale", locale, limit },
-    json: common.json,
-    config: common.config,
-  };
+  if (inherited && (locale === undefined || limit !== undefined)) {
+    return refuse("--inherited goes with --locale only, without --limit");
+  }
+
+  const request: TodoRequest =
+    locale === undefined
+      ? { _tag: "Summary" }
+      : inherited
+        ? { _tag: "Inherited", locale }
+        : { _tag: "Locale", locale, limit };
+
+  return { _tag: "Todo", request, json: common.json, config: common.config };
 }
 
 /** The patch file `apply`'s line names, once it is read. */

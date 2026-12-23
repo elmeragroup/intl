@@ -27,6 +27,8 @@ type Host = {
   readonly url: string;
   /** The fixture's translated locale, which it serves without a locale cookie. */
   readonly translated: string;
+  /** The fixture's locale that inherits from `translated`, and its own text for the client call site. */
+  readonly inheriting: { readonly locale: string; readonly call: string };
   /** A client call site and its text per locale. */
   readonly call: { readonly selector: string; readonly en: string; readonly translated: string };
   /** A client call site formatting `{d, date, short}`, which the adapter's formats override, by its element id. */
@@ -47,6 +49,7 @@ const HOSTS: ReadonlyArray<Host> = [
     name: "next",
     url: NEXT_URL,
     translated: "no",
+    inheriting: { locale: "no-x-guen", call: "Hallo fra et kall" },
     refreshHeader: "rsc",
     call: { selector: "#client-call", en: "Hello from a call", translated: "Hei fra et kall" },
     date: { id: "client-date", ...DUE },
@@ -61,6 +64,7 @@ const HOSTS: ReadonlyArray<Host> = [
     name: "start",
     url: START_URL,
     translated: "nb",
+    inheriting: { locale: "nb-x-guen", call: "Hallo fra et kall" },
     refreshHeader: "x-tsr-serverfn",
     call: { selector: "#call", en: "Hello from a call", translated: "Hei fra et kall" },
     date: { id: "date", ...DUE },
@@ -210,6 +214,17 @@ for (const host of HOSTS) {
         expect(errors).toEqual([]);
       });
     }
+
+    // Oracle: the one phrase the inheriting locale's catalog words itself, and the parent's renders for the rest.
+    test(`renders ${host.inheriting.locale}'s own phrase and the rest from ${host.translated}`, async ({
+      request,
+    }) => {
+      const cookie = `locale=${host.inheriting.locale}`;
+      const html = await (await request.get(host.url, { headers: { cookie } })).text();
+
+      expect(html).toContain(`${host.call.selector.replace("#", 'id="')}">${host.inheriting.call}<`);
+      expect(serverItems(html)).toEqual(CORPUS.map((entry) => entry.translated));
+    });
 
     // Each document carries its own locale's catalog and no other: no English catalog beside a translated one.
     for (const [locale, sentinels] of [
