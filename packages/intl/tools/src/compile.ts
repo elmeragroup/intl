@@ -21,7 +21,6 @@ import { createStyleTable } from "./compile-ir";
 import type { UnreachableReason } from "./compile-message";
 import { compileMessage } from "./compile-message";
 import { isValidIcuLocale, parseIcu } from "./icu-parse";
-import type { PoParseError } from "./po";
 import { parsePo } from "./po";
 import { readPo } from "./utf8";
 
@@ -140,14 +139,21 @@ export function compileCatalog(
     return new CatalogCompileError(locale, [{ key: "", pass: "po", reason: parsed.reason, english: false }]);
   }
 
-  const inherited = inheritedTranslations(locale === SOURCE_LOCALE ? undefined : options.inheritedPo);
+  const inherited =
+    locale === SOURCE_LOCALE || options.inheritedPo === undefined ? undefined : parsePo(options.inheritedPo);
 
-  if (inherited._tag === "PoParseError") {
+  if (inherited?._tag === "PoParseError") {
     const reason = `the PO it inherits from: ${inherited.reason}`;
 
     return new CatalogCompileError(locale, [{ key: "", pass: "po", reason, english: false }]);
   }
 
+  // The inherited PO's translations by key. An entry it leaves untranslated is none.
+  const inheritedTranslations = new Map(
+    inherited?.file.entries.flatMap(({ source, context, translation }) =>
+      translation === "" ? [] : [[keyOf(source, context), translation] as const]
+    )
+  );
   const problems: Array<CompileProblem> = [];
   const owners = new Map<string, string>();
   const entries: Array<readonly [string, IrEntry]> = [];
@@ -174,7 +180,7 @@ export function compileCatalog(
     }
 
     owners.set(hash, key);
-    const taken = entry.translation === "" ? inherited.translations.get(key) : undefined;
+    const taken = entry.translation === "" ? inheritedTranslations.get(key) : undefined;
     const translation = taken ?? entry.translation;
     const isEnglish = locale !== SOURCE_LOCALE && translation === "";
     const text = locale === SOURCE_LOCALE || isEnglish ? entry.source : translation;
@@ -250,29 +256,6 @@ export function compileCatalog(
   };
 }
 
-// The translations a locale inherits, by key: none without a PO to inherit from. An entry that PO leaves untranslated is
-// none either.
-function inheritedTranslations(
-  po: string | undefined
-): { readonly _tag: "Inherited"; readonly translations: ReadonlyMap<string, string> } | PoParseError {
-  if (po === undefined) {
-    return { _tag: "Inherited", translations: new Map() };
-  }
-
-  const parsed = parsePo(po);
-
-  return parsed._tag === "PoParseError"
-    ? parsed
-    : {
-        _tag: "Inherited",
-        translations: new Map(
-          parsed.file.entries.flatMap(({ source, context, translation }) =>
-            translation === "" ? [] : [[keyOf(source, context), translation] as const]
-          )
-        ),
-      };
-}
-
 /**
  * Compile a PO file from disk, for Node scripts and tests: the floor that needs no bundler. A server hands the result
  * to the client through the provider's props like any catalog.
@@ -290,23 +273,20 @@ export function loadCatalog(
   locale: string = basename(path, ".po"),
   options: LoadOptions = {}
 ): Compiled | CatalogCompileError {
+  const unreadable = (reason: string) =>
+    new CatalogCompileError(locale, [{ key: "", pass: "po", reason, english: false }]);
   const own = readPo(path);
 
   if (own._tag !== "Read") {
-    return new CatalogCompileError(locale, [{ key: "", pass: "po", reason: own.reason, english: false }]);
+    return unreadable(own.reason);
   }
 
-  if (options.inherits === undefined || locale === SOURCE_LOCALE) {
-    return compileCatalog(own.text, locale, { formats: options.formats });
+  const inherited =
+    options.inherits === undefined || locale === SOURCE_LOCALE ? undefined : readPo(options.inherits);
+
+  if (inherited !== undefined && inherited._tag !== "Read") {
+    return unreadable(`the PO it inherits from: ${inherited.reason}`);
   }
 
-  const inherited = readPo(options.inherits);
-
-  if (inherited._tag !== "Read") {
-    const reason = `the PO it inherits from: ${inherited.reason}`;
-
-    return new CatalogCompileError(locale, [{ key: "", pass: "po", reason, english: false }]);
-  }
-
-  return compileCatalog(own.text, locale, { formats: options.formats, inheritedPo: inherited.text });
+  return compileCatalog(own.text, locale, { formats: options.formats, inheritedPo: inherited?.text });
 }

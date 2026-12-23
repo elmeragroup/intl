@@ -1,5 +1,5 @@
 import { renameSync, rmSync, statSync, symlinkSync, utimesSync } from "node:fs";
-import type { InputOptions, Plugin } from "rolldown";
+import type { InputOptions, OutputOptions, Plugin } from "rolldown";
 import { watch } from "rolldown";
 import { build } from "tsdown";
 import { describe, expect } from "vitest";
@@ -62,7 +62,11 @@ function rendered(exports: ReadonlyMap<string, unknown>, name: string, locale: s
 // first run has ended.
 async function rolldownWatch(
   project: Project,
-  { plugins = [], specifier = "../messages/nb.po" }: { plugins?: Array<Plugin>; specifier?: string } = {}
+  {
+    plugins = [],
+    specifier = "../messages/nb.po",
+    output = { dir: "dist" },
+  }: { plugins?: Array<Plugin>; specifier?: string; output?: OutputOptions } = {}
 ): Promise<WatchLog> {
   project.write("src/main.ts", `export { default as C } from ${JSON.stringify(specifier)};\n`);
   const options: InputOptions = {
@@ -74,7 +78,7 @@ async function rolldownWatch(
   const log = followWatcher(
     project,
     "rolldown",
-    watch({ ...options, output: { dir: "dist" }, watch: { watcher: BUILD_WATCH.watcher } })
+    watch({ ...options, output, watch: { watcher: BUILD_WATCH.watcher } })
   );
   await expect.poll(() => quiet(log), project.guard()).toBe(true);
 
@@ -200,22 +204,25 @@ describe("intlCatalogs() on plain Rolldown", { timeout: 15_000 }, () => {
 
   // Oracle, also: Rolldown watches a directory recursively, so a watch of the root reports each bundle, which starts
   // the next run. Idle as below: the entry saved twice is every change reported.
-  it("does not rebuild a watch started without the formats module on its own output", async ({ project }) => {
-    await useMoneyFormats(project, "NOK");
-    const formats = project.read("intl-formats.ts");
-    rmSync(project.path("intl-formats.ts"));
-    const log = await rolldownWatch(project);
-    expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(/ENOENT/u);
-    project.write("intl-formats.ts", formats);
-    const entry = project.read("src/main.ts");
-    await untilReported(project, [log], "src/main.ts", entry);
-    await untilReported(project, [log], "src/main.ts", entry);
+  it.for<OutputOptions>([{ dir: "dist" }, { file: "dist/main.js" }])(
+    "does not rebuild a watch started without the formats module on its own output, %o",
+    async (output, { project }) => {
+      await useMoneyFormats(project, "NOK");
+      const formats = project.read("intl-formats.ts");
+      rmSync(project.path("intl-formats.ts"));
+      const log = await rolldownWatch(project, { output });
+      expect(log.runs.at(-1)?.outcomes.at(-1)).toMatch(/ENOENT/u);
+      project.write("intl-formats.ts", formats);
+      const entry = project.read("src/main.ts");
+      await untilReported(project, [log], "src/main.ts", entry);
+      await untilReported(project, [log], "src/main.ts", entry);
 
-    expect({
-      last: log.runs.at(-1)?.outcomes,
-      changes: log.changes.filter((change) => change !== "src/main.ts"),
-    }).toEqual({ last: ["BUNDLE_END"], changes: [] });
-  });
+      expect({
+        last: log.runs.at(-1)?.outcomes,
+        changes: log.changes.filter((change) => change !== "src/main.ts"),
+      }).toEqual({ last: ["BUNDLE_END"], changes: [] });
+    }
+  );
 
   it("rebuilds a watch on a save by rename over a linked catalog", async ({ project }) => {
     project.write("shared/nb.po", project.read(PO));

@@ -529,18 +529,19 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
       // this.error's throw, and an unreadable PO's, into the hook's rejection.
       return Promise.try(() => {
         const host = catalogHost(this, plain);
+        // Resolved once per load, and only in a build watch, the one host whose watch must avoid them.
+        const outputs = host.buildWatch ? host.outputs() : [];
         // Never, in a build watch, a PO under an output directory (a catalog each run copies there from `publicDir`,
         // say), imported or inherited, which every build rewrites: watched, it rebuilds itself. The check plugin's
         // buildStart keeps such a source out of its watch by the same rule.
         const watchFile = (path: string) => {
           const paths = watchedPaths(path);
 
-          if (host.buildWatch && isCatalog(path)) {
-            const outputs = host.outputs();
-
-            if (paths.some((candidate) => outputs.some((output) => isWithin(output, candidate)))) {
-              return;
-            }
+          if (
+            isCatalog(path) &&
+            paths.some((candidate) => outputs.some((output) => isWithin(output, candidate)))
+          ) {
+            return;
           }
 
           for (const candidate of paths) {
@@ -551,14 +552,12 @@ export function intlCatalogs(options: IntlPluginOptions = {}): Plugin {
           // real path, which sees it created. That watch is recursive and lasts as long as the build's, past the file's
           // creation, so never a directory that holds an output one, or lies in one: each build would start the next.
           // There, creating the file rebuilds nothing until something else changes.
-          const existing = nearestExisting(path);
+          const existing = host.buildWatch ? nearestExisting(path) : path;
 
-          if (host.buildWatch && existing !== path) {
-            const [at = existing, directory = at] = watchedPaths(existing);
+          if (existing !== path) {
+            const directory = watchedPaths(existing).at(-1) ?? existing;
 
-            if (
-              !host.outputs().some((output) => isWithin(directory, output) || isWithin(output, directory))
-            ) {
+            if (!outputs.some((output) => isWithin(directory, output) || isWithin(output, directory))) {
               this.addWatchFile(directory);
             }
           }
@@ -641,7 +640,7 @@ type CatalogHost = {
   readonly buildWatch: boolean;
   /** Whether the bundler keeps a link's own path as the module's id. */
   readonly preserveSymlinks: () => boolean;
-  /** The output directories, as configured and at their real paths. */
+  /** The output directories (on plain Rolldown an output `file` itself), as configured and at their real paths. */
   readonly outputs: () => ReadonlyArray<string>;
   /** A dev server's module graph, which decides what a changed file loads again. */
   readonly graph?: DevEnvironment["moduleGraph"] | undefined;
@@ -674,14 +673,14 @@ function catalogHost(
 type PlainBuild = ReturnType<typeof plainBuild>;
 
 // What plain Rolldown passes the option hooks, which run for every output before any module resolves: the working
-// directory, which paths in its options resolve against, and each output's directory. One plugin object may serve
-// several builds in one directory (tsdown builds each format on its own), and nothing tells them apart in a later hook.
-// So one shared by builds in several directories (a tsdown workspace that inherits the root config's plugins) fails,
-// rather than compile one directory's catalogs with another's config.
+// directory, which paths in its options resolve against, and each output's directory or file. One plugin object may
+// serve several builds in one directory (tsdown builds each format on its own), and nothing tells them apart in a later
+// hook. So one shared by builds in several directories (a tsdown workspace that inherits the root config's plugins)
+// fails, rather than compile one directory's catalogs with another's config.
 function plainBuild() {
   const build = {};
   const roots = new Set<string>();
-  const dirs = new Set<string>();
+  const outputs = new Set<string>();
   let preserveSymlinks = false;
 
   return {
@@ -690,10 +689,8 @@ function plainBuild() {
       preserveSymlinks = resolution?.symlinks === false;
     },
     output({ dir, file }: Rolldown.OutputOptions): void {
-      // An output `file` is no directory; Rolldown writes to `dist` when neither is set.
-      if (file === undefined) {
-        dirs.add(dir ?? "dist");
-      }
+      // Rolldown writes to `file` when both are set, and to `dist` when neither is.
+      outputs.add(file ?? dir ?? "dist");
     },
     host(buildWatch: boolean): CatalogHost {
       const [root = process.cwd(), ...others] = roots;
@@ -710,9 +707,9 @@ function plainBuild() {
         buildWatch,
         preserveSymlinks: () => preserveSymlinks,
         outputs: () =>
-          [...dirs]
-            .map((dir) => resolve(root, dir))
-            .flatMap((dir) => [dir, atRealDirectory(dir), canonical(dir)]),
+          [...outputs]
+            .map((output) => resolve(root, output))
+            .flatMap((output) => [output, atRealDirectory(output), canonical(output)]),
       };
     },
   };

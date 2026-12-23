@@ -249,7 +249,7 @@ describe("a locale that inherits", () => {
     });
   });
 
-  it("refuses to list what a locale inherits when it inherits from none, or that locale has no catalog", async ({
+  it("refuses to list what a locale inherits when it inherits from none, or that locale's catalog is out of sync or missing", async ({
     project,
   }) => {
     expect(await json(project, "todo", "--locale", "nb", "--inherited")).toEqual({
@@ -266,6 +266,12 @@ describe("a locale that inherits", () => {
           },
         ],
       },
+    });
+    const nb = project.read("messages/nb.po").split("\n\n");
+    project.write("messages/nb.po", nb.filter((block) => !block.includes(THANKS)).join("\n\n"));
+    expect(await json(project, "todo", "--locale", "nb-x-guen", "--inherited")).toMatchObject({
+      code: 1,
+      document: { ok: false, problems: [{ code: "CatalogOutOfSync", locale: "nb", key: THANKS }] },
     });
     rmSync(project.path("messages/nb.po"));
     expect(await json(project, "todo", "--locale", "nb-x-guen", "--inherited")).toMatchObject({
