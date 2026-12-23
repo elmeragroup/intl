@@ -373,7 +373,7 @@ export const useAppStartLocaleSwitch = () => useStartLocaleSwitch(async (_locale
 });
 
 // A consumer of one public subpath: a source file of inferred wrappers, each projecting a type the subpath's
-// declarations reach (the translator, a spread of it and each part of it, `t.from` with properties assigned to it, the
+// declarations reach (the translator, a spread of it and each part of it, `t.from` and `t.rich` with properties assigned to them, the
 // options and config, the adapter and request, the switch and its outcome, the catalog and its named styles, a spread
 // of a descriptor, the lint plugin, its rules, a spread or a narrowing of a rule, and each rule's `meta`, its fields and
 // `create`), and the `import("…").Name` references each wrapper's emitted declaration must hold: those, through those
@@ -397,6 +397,8 @@ export const intlOf = (options: Options) => createIntl(options);
 export const spreadOf = (options: Options) => ({ ...createIntl(options) });
 export const translateOf = (options: Options) => createIntl(options).t;
 export const fromOf = (options: Options) => createIntl(options).t.from;
+export const richOf = (options: Options) => createIntl(options).t.rich;
+export const labelledRichOf = (options: Options) => Object.assign(createIntl(options).t.rich, { label: "parts" as const });
 export const labelledFromOf = (options: Options) => Object.assign(createIntl(options).t.from, { label: "translation" as const });
 export const formatOf = (options: Options) => createIntl(options).format;
 export const numberOf = (options: Options) => createIntl(options).format.number;
@@ -423,6 +425,8 @@ export const nodeOf = (nodes: Parameters<typeof serialize>[0]) => nodes[0];
       ],
       translateOf: [named("/core", "Translate")],
       fromOf: [named("/core", "TranslateFrom")],
+      richOf: [named("/core", "TranslateRich")],
+      labelledRichOf: [named("/core", "TranslateRich")],
       labelledFromOf: [named("/core", "TranslateFrom")],
       formatOf: [named("/core", "Format")],
       numberOf: [named("/core", "NumberStyle")],

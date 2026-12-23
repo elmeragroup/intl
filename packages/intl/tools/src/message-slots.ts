@@ -9,14 +9,17 @@ import { parseIcu } from "./icu-parse.ts";
  */
 export type ArgKind = "plain" | "select" | "number" | "date";
 
-/** Argument names, the kinds each is used as, and tag names of a message. */
+/** How often a tag renders in a message: the fewest and the most times over the arms its selectors may take. */
+export type TagUse = { readonly least: number; readonly most: number };
+
+/** Argument names, the kinds each is used as, and the tags of a message. */
 export type MessageSlots = {
   /** Argument names, sorted. */
   readonly args: ReadonlyArray<string>;
   /** Per argument, every kind the message uses it as. */
   readonly kinds: ReadonlyMap<string, ReadonlySet<ArgKind>>;
-  /** Tag names, sorted. */
-  readonly tags: ReadonlyArray<string>;
+  /** Per tag, how often it renders. */
+  readonly tags: ReadonlyMap<string, TagUse>;
 };
 
 // TYPE in @formatjs/icu-messageformat-parser, which intl-messageformat does not re-export. Literal (0), pound (7)
@@ -36,7 +39,7 @@ const KIND_BY_TYPE: ReadonlyMap<number, ArgKind> = new Map([
  *
  * @param message - The ICU message.
  * @param locale - The locale it is written in.
- * @returns Its parsed elements, its arguments (with kinds) and tag names, or why it does not compile.
+ * @returns Its parsed elements, its arguments (with kinds) and its tags, or why it does not compile.
  */
 export function messageSlots(
   message: string,
@@ -56,12 +59,13 @@ export function messageSlots(
 
   const { ast } = parsed;
   const kinds = new Map<string, Set<ArgKind>>();
-  const tags: Array<string> = [];
-  const walk = (elements: ReadonlyArray<MessageFormatElement>): void => {
+  const walk = (elements: ReadonlyArray<MessageFormatElement>): Tags => {
+    const tags: Tags = new Map();
+
     for (const element of elements) {
       if ("children" in element) {
-        tags.push(element.value);
-        walk(element.children);
+        addTags(tags, new Map([[element.value, { least: 1, most: 1 }]]));
+        addTags(tags, walk(element.children));
         continue;
       }
 
@@ -72,13 +76,46 @@ export function messageSlots(
       }
 
       if ("options" in element) {
-        Object.values(element.options).forEach((option) => walk(option.value));
+        addTags(tags, anyArm(Object.values(element.options).map((option) => walk(option.value))));
       }
     }
-  };
-  walk(ast);
 
-  return { _tag: "Slots", ast, slots: { args: [...kinds.keys()].toSorted(), kinds, tags: tags.toSorted() } };
+    return tags;
+  };
+  const tags = walk(ast);
+
+  return { _tag: "Slots", ast, slots: { args: [...kinds.keys()].toSorted(), kinds, tags } };
+}
+
+type Tags = Map<string, TagUse>;
+const UNUSED: TagUse = { least: 0, most: 0 };
+
+// Parts in sequence all render, so their tags add up.
+function addTags(tags: Tags, added: ReadonlyMap<string, TagUse>): void {
+  for (const [name, { least, most }] of added) {
+    const use = tags.get(name) ?? UNUSED;
+    tags.set(name, { least: use.least + least, most: use.most + most });
+  }
+}
+
+// One arm of a selector renders, so a locale with more plural forms than English repeats a tag in each without
+// rendering it more often.
+function anyArm(arms: ReadonlyArray<Tags>): Tags {
+  const names = new Set(arms.flatMap((arm) => [...arm.keys()]));
+
+  return new Map(
+    Array.from(names, (name) => {
+      const uses = arms.map((arm) => arm.get(name) ?? UNUSED);
+
+      return [
+        name,
+        {
+          least: Math.min(...uses.map(({ least }) => least)),
+          most: Math.max(...uses.map(({ most }) => most)),
+        },
+      ];
+    })
+  );
 }
 
 // The value each kind renders: plain `{x}` and select take text.

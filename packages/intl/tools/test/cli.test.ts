@@ -1286,6 +1286,50 @@ describe("check", () => {
     expect(await codes(project)).toEqual(["TagMismatch"]);
   });
 
+  // A `t.rich` source may hold a tag inside a selector's arms, where one arm renders at a time: the tag is dropped or
+  // added by what a render shows, not by how often it is written.
+  it.for([
+    ["a dropped tag", "Read the <b>terms</b>", "Les vilkårene", ["TagMismatch"]],
+    ["an invented tag", "Read the terms", "Les <b>vilkårene</b>", ["TagMismatch"]],
+    ["one of two dropped", "<b>Now</b> or <b>later</b>", "<b>Nå</b> eller senere", ["TagMismatch"]],
+    ["moved tags", "Hi <b>{name}</b>, <a>pay</a>", "<a>Betal <b>nå</b></a>, {name}", []],
+    [
+      "a tag moved out of the arms",
+      "{n, plural, one {<b>#</b> item} other {<b>#</b> items}}",
+      "<b>{n, plural, one {# vare} other {# varer}}</b>",
+      [],
+    ],
+    [
+      "a tag dropped from one arm",
+      "{n, plural, one {<b>#</b> item} other {<b>#</b> items}}",
+      "{n, plural, one {# vare} other {<b>#</b> varer}}",
+      ["TagMismatch"],
+    ],
+    [
+      "a tag only one arm has",
+      "{n, plural, =0 {None} other {<b>#</b> items}}",
+      "{n, plural, =0 {Ingen} one {<b>#</b> vare} other {<b>#</b> varer}}",
+      [],
+    ],
+  ] as const)("judges %s of t.rich", async ([_label, source, translation, expected], { project }) => {
+    project.write(
+      "src/rich.ts",
+      `import { createIntl } from "@elmeragroup/intl/core";\nexport const rich = (options, values) => { const { t } = createIntl(options); return t.rich(${JSON.stringify(source)}, values); };\n`
+    );
+    await cli(project, "extract");
+    await translateAll(project);
+    project.write(
+      "messages/nb.po",
+      project
+        .read("messages/nb.po")
+        .replace(
+          `msgid ${JSON.stringify(source)}\nmsgstr ""`,
+          `msgid ${JSON.stringify(source)}\nmsgstr ${JSON.stringify(translation)}`
+        )
+    );
+    expect(await codes(project)).toEqual(expected);
+  });
+
   it("accepts reordered tags", async ({ project }) => {
     project.write(
       "src/two.tsx",

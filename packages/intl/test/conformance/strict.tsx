@@ -14,6 +14,7 @@ import type {
   IntlConfig,
   IntlInstance,
   MessageValue,
+  TranslateRich,
 } from "@elmeragroup/intl/core";
 import { createIntl, keyOf } from "@elmeragroup/intl/core";
 import { IntlProvider } from "@elmeragroup/intl/react";
@@ -56,9 +57,10 @@ export function strictIntl(config: StrictConfig): IntlInstance {
   // this object has. The conformance cases call `t` with literals, as next-intl's suite calls its own.
   const translate = (message: string, values?: Values) =>
     from({ message, context: undefined } as Descriptor, values);
-  // SAFETY: Translate's call signature and `from` only narrow the message to literals and type `values` from them; at
-  // runtime they are these functions, as in createIntl.
-  const t = Object.assign(translate, { from }) as IntlInstance["t"];
+  const rich: TranslateRich = (message, ...values) => instance([message]).t.rich(message, ...values);
+  // SAFETY: Translate's call signature, `from` and `rich` only narrow the message to literals and type `values` from
+  // them; at runtime they are these functions, as in createIntl.
+  const t = Object.assign(translate, { from, rich }) as IntlInstance["t"];
 
   return { ...base, t, format: base.format };
 }

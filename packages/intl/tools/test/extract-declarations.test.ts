@@ -16,7 +16,7 @@ const cfg = `{ locale: "en", catalog: {}, timeZone: "UTC" }`;
 // a tag. The failure is per declaration, so `<T>`, which renders tags, declaring the same message does not hide it.
 describe("text-only messages", () => {
   const tagIn = (form: string, tag: string) =>
-    `${form} renders text, so the tag <${tag}> in its message has no renderer and throws when it renders; write the markup in <T>, or quote it as text ('<${tag}>')`;
+    `${form} renders text, so the tag <${tag}> in its message has no renderer and throws when it renders; write the markup in <T>, outside React give the tag a renderer with t.rich("…", { ${tag}: (chunks) => … }), or quote it as text ('<${tag}>')`;
 
   it.each([
     [
@@ -49,6 +49,16 @@ describe("text-only messages", () => {
           `function A() { const t = useT(); return [t("Press '<kbd>'Esc'</kbd>'"), t("5 < 7"), t("x<br/>y"), <T>Read <a href="/t">terms</a></T>]; }`
       )
     ).toEqual(["Press '<kbd>'Esc'</kbd>'", "5 < 7", "x<br/>y", "Read <x0>terms</x0>"]);
+  });
+
+  it("extracts tags in t.rich, which has a renderer for each", () => {
+    expect(
+      keys(
+        preIntl +
+          `const intl = createIntl(${cfg}); const { t } = intl; const opts = { b: String };
+t.rich("Press <b>Esc</b>", opts); intl.t.rich("{k, select, a {<b>A</b>} other {B}}", { k: "a", ...opts }); t?.rich("Plain", {}); intl["t"]["rich"]("Computed");`
+      )
+    ).toEqual(["Press <b>Esc</b>", "{k, select, a {<b>A</b>} other {B}}", "Plain", "Computed"]);
   });
 
   // A message that does not parse as ICU is the source rule's (`SourceInvalid`), not extraction's.
