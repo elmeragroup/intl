@@ -1,5 +1,6 @@
-// Builds the three fixtures per pass, then runs the Playwright gates on that pass's builds; the linked pass also runs them
-// on the dev servers (with the dev-loop specs; the effect/ui fixture has none) and proves a missing PO fails each build.
+// Builds the four fixtures per pass, runs the tsdown fixture's built program and compares what it prints, then runs the
+// Playwright gates on the other three's builds; the linked pass also runs them on the dev servers (with the dev-loop
+// specs; the effect/ui fixture has none) and proves a missing PO fails each build.
 // Only ports 3020 (Next), 3021 (Start) and 3022 (effect/ui) are the fixtures', so two passes' servers cannot run side by
 // side. The linked pass consumes the
 // workspace-linked package, as the apps do. The packed pass installs `pnpm pack` of packages/intl, the one tarball, into
@@ -248,6 +249,8 @@ const MISSING_CATALOGS: MissingCatalogs = {
   next: { path: "intl/no.po", diagnostic: /Module not found: Can't resolve '\.\/no\.po'/u },
   start: viteMissingCatalog("src/intl/nb.po"),
   ui: viteMissingCatalog("src/intl/nb.po"),
+  // Nor does tsdown's build check: what it owes is Rolldown's failure to resolve the import.
+  tsdown: { path: "src/intl/nb.po", diagnostic: /Could not resolve '\.\/intl\/nb\.po' in src\/main\.ts/u },
 };
 
 // A missing catalog must fail each fixture's build (R2-5), shown on a disposable copy of the fixture, so the check
@@ -347,6 +350,29 @@ function assertNodeFloor(runtime: (typeof RUNTIMES)[number]): void {
   process.stdout.write(`node floor, ${runtime} packages: loadCatalog renders "${rendered}"\n`);
 }
 
+// The tsdown fixture's lines, written by hand: `en` from `nb.po?source`, then each catalog in its own locale, the total
+// in the config's `price` style (Swedish writes the Norwegian krone "Nkr").
+const TSDOWN_OUTPUT = [
+  "Your order: NOK\u00A01,234.50 in total",
+  "Bestillingen din: 1\u00A0234,50\u00A0kr totalt",
+  "Din beställning: 1\u00A0234,50\u00A0Nkr totalt",
+  "",
+].join("\n");
+
+// The tsdown fixture has no server: Node runs the file its build wrote.
+function assertTsdownOutput(runtime: (typeof RUNTIMES)[number]): void {
+  const printed = execFileSync(process.execPath, ["dist/main.mjs"], {
+    cwd: fixtureDir("tsdown"),
+    encoding: "utf8",
+  });
+
+  if (printed !== TSDOWN_OUTPUT) {
+    fail(`tsdown, ${runtime} packages: the built program printed ${JSON.stringify(printed)}`);
+  }
+
+  process.stdout.write(`tsdown, ${runtime} packages: the built program renders each catalog\n`);
+}
+
 // The agent loop's commands on the packed executable, against the Next fixture's catalog, which is fully translated:
 // the to-do list shows no work, an empty patch applies nothing and leaves the catalog's bytes as they were, and
 // `explain agents` prints the guide the archive ships, byte for byte the workspace's `docs/agents.md`.
@@ -419,9 +445,11 @@ runFixtureChecks(() => {
     );
     assertNodeFloor(runtime);
     const env = { INTL_FIXTURE_RUNTIME: runtime, INTL_FIXTURE_SERVER: "prod" };
-    // The Next fixture checks through the CLI, as a Next.js host app's build script would; the Start fixture's Vite plugin checks.
+    // The Next and tsdown fixtures check through the CLI, as such an app's build script would; the others' Vite plugin checks.
     const pkg = runtime === "packed" ? `${installed("next")}/` : packageSource;
-    run(process.execPath, [join(pkg, manifest.bin["elmera-intl"]), "check"], fixtureDir("next"), env);
+    for (const fixture of ["next", "tsdown"]) {
+      run(process.execPath, [join(pkg, manifest.bin["elmera-intl"]), "check"], fixtureDir(fixture), env);
+    }
 
     if (runtime === "packed") {
       assertAgentCommands(join(pkg, manifest.bin["elmera-intl"]), env);
@@ -436,6 +464,7 @@ runFixtureChecks(() => {
       const [file, ...args] = BUILDS[fixture].command;
       run(file, args, fixtureDir(fixture), env);
     });
+    assertTsdownOutput(runtime);
     run(bin("playwright"), ["test", ...process.argv.slice(2)], root, env);
 
     if (runtime === "linked") {

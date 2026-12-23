@@ -355,11 +355,11 @@ Known limitations at `effect` 4.2.0:
 
 The tools run in CI on Linux and are developed on macOS and glibc-based Linux. Windows is unverified, including path casing, mapped drives, symlinks and file watching.
 
-The package's build-time tools: the deny-by-default extractor, the `elmera-intl` CLI that writes and checks PO catalogs, the catalog compiler and the loaders that run it on `*.po` imports (Next, Vite, Node), the `elmera-intl/extractable` oxlint rule and a Vitest global setup. Everything here parses source or ICU, so none of it ships to a browser. They share the runtime's serializer, wire-key hash and catalog codec (`/internal/*`), so the extracted keys are the runtime's keys and a catalog that checks compiles and formats as the runtime will.
+The package's build-time tools: the deny-by-default extractor, the `elmera-intl` CLI that writes and checks PO catalogs, the catalog compiler and the loaders that run it on `*.po` imports (Next, Vite, Rolldown and tsdown, Node), the `elmera-intl/extractable` oxlint rule and a Vitest global setup. Everything here parses source or ICU, so none of it ships to a browser. They share the runtime's serializer, wire-key hash and catalog codec (`/internal/*`), so the extracted keys are the runtime's keys and a catalog that checks compiles and formats as the runtime will.
 
 ### The tools' peers
 
-Each host integration takes its framework as an optional peer: `next` `^16.4.0` for `/next/plugin`, `vite` `^8.2.0` for `/vite`, and `vitest` `^5.0.0` for `/vitest` and the Vitest module-cache hook of `intlCatalogs()`. CI tests each range at its floor and at the version of its top major the workspace pins ([CONTRIBUTING.md, Peer ranges](../../CONTRIBUTING.md#peer-ranges)). Use Vite 8.2 or later in the 8.x series. Vite 6 and 7 use Rollup, and the build-watch suite relies on Rolldown. Passing a Start build on an older Vite does not establish build-watch support. Below 8.2 the known defects are a build watch's: on 8.0 it misses rebuilds (no catalog check after a source edit, no recovery once a missing PO or catalog directory is created), on 8.1 one that should stay idle after a missing config is created reports extra changes to the project directory; and the plugin's own under a symlinked project root (macOS's `/var` temp directories), 8.1 included: its catalog paths and watch filtering come out through the link (`../../…/private/var/…/messages/sv.po is not a configured catalog`), so its errors and watch go wrong (#96). Optional means an app without the host need not install it, not that any version will do: an installed Vite or Vitest, also one another package brings (a test runner's Vite, say), outside its range is a peer conflict, which npm can refuse (`ERESOLVE`, for example when the app pins that version itself), and pnpm reports as a warning, or as an error with `strictPeerDependencies`. An app that uses only `/next` loads neither through the tools (`withIntl` and the PO loader it names import no Vite or Vitest), so an out-of-range warning for either there is about another package's copy.
+Each host integration takes its framework as an optional peer: `next` `^16.4.0` for `/next/plugin`, `vite` `^8.2.0` for `/vite`, and `vitest` `^5.0.0` for `/vitest` and the Vitest module-cache hook of `intlCatalogs()`. A tsdown or Rolldown build that takes `intlCatalogs()` from `/vite` needs no Vite installed. CI tests each range at its floor and at the version of its top major the workspace pins ([CONTRIBUTING.md, Peer ranges](../../CONTRIBUTING.md#peer-ranges)). Use Vite 8.2 or later in the 8.x series. Vite 6 and 7 use Rollup, and the build-watch suite relies on Rolldown. Passing a Start build on an older Vite does not establish build-watch support. Below 8.2 the known defects are a build watch's: on 8.0 it misses rebuilds (no catalog check after a source edit, no recovery once a missing PO or catalog directory is created), on 8.1 one that should stay idle after a missing config is created reports extra changes to the project directory; and the plugin's own under a symlinked project root (macOS's `/var` temp directories), 8.1 included: its catalog paths and watch filtering come out through the link (`../../…/private/var/…/messages/sv.po is not a configured catalog`), so its errors and watch go wrong (#96). Optional means an app without the host need not install it, not that any version will do: an installed Vite or Vitest, also one another package brings (a test runner's Vite, say), outside its range is a peer conflict, which npm can refuse (`ERESOLVE`, for example when the app pins that version itself), and pnpm reports as a warning, or as an error with `strictPeerDependencies`. An app that uses only `/next` loads neither through the tools (`withIntl` and the PO loader it names import no Vite or Vitest), so an out-of-range warning for either there is about another package's copy.
 
 ### Extraction contract (deny-by-default)
 
@@ -516,6 +516,28 @@ Check and the watcher run as scripts, because Next loads its config in more than
   "dev": "concurrently \"next dev\" \"elmera-intl extract --watch\"",
   "build": "elmera-intl check && next build"
 }
+```
+
+tsdown, or Rolldown itself (a Node server or a library):
+
+```ts
+import { defineConfig } from "tsdown";
+
+import { intlCatalogs } from "@elmeragroup/intl/vite";
+
+export default defineConfig({ entry: "src/main.ts", plugins: [intlCatalogs()] });
+```
+
+`intlCatalogs()` compiles `*.po` imports as under Vite: each configured catalog for its own locale with the config's `formats`, and `?source` for an `en` that is not configured. It reads `elmera-intl.json` from the build's `cwd`, or at the `config` it is given, relative to that. A PO that does not compile fails the build with every problem. `tsdown --watch` rebuilds on a save of an imported PO, `elmera-intl.json` or the formats module, with a linked catalog's rules and limits as in `vite build --watch`. Builds in different directories each need a call of their own: a plugin object they share (a tsdown workspace that inherits the root config's `plugins`) fails the build, naming the directories. `intl()` is Vite's alone, so the check and the watcher run as scripts here too: `elmera-intl check && tsdown`, and `elmera-intl extract --watch` beside `tsdown --watch`.
+
+With `dts` on, export a catalog through a typed const, not re-exported directly (`export { default } from "./nb.po"`): tsdown emits no declarations for the PO module, so a direct re-export fails a `cjs` build and leaves an ESM one's consumers a catalog with no type (TS7016). List this package in the library's `dependencies` or `peerDependencies`, or tsdown copies the `Catalog` type into the declarations and the consumer's `createIntl` rejects it.
+
+```ts
+import type { Catalog } from "@elmeragroup/intl/core";
+
+import nb from "./nb.po";
+
+export const catalog: Catalog = nb;
 ```
 
 ### Vitest

@@ -1,0 +1,9 @@
+{
+  "extends": "@elmeragroup/typescript-config/base.json",
+  "compilerOptions": {
+    "verbatimModuleSyntax": true,
+    // Node loads tsdown.config.ts by type stripping.
+    "erasableSyntaxOnly": true
+  },
+  "include": ["src", "tsdown.config.ts"]
+}

@@ -84,8 +84,8 @@ The Effect service `@elmeragroup/intl/effect` exports: its value is the request'
 _Avoid_: Intl (it shadows the global), translator service
 
 **Fixture app**:
-A minimal app per host in `packages/intl-e2e`, built and driven by Playwright to prove the package
-works as a consumer gets it.
+A minimal app per host in `packages/intl-e2e`, built and driven by Playwright (or run, where the host
+serves no pages) to prove the package works as a consumer gets it.
 
 **Example app**:
 An app in `apps/` that shows the recommended setup of the package, for readers to copy: one per

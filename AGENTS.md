@@ -22,8 +22,9 @@ behavior.
   - `docs/problems` holds one page per problem code (`ProblemCode` in `tools/src/problem.ts`), shipped through
     `files` and printed by `elmera-intl explain <code>`, beside `docs/agents.md`, the agent guide `elmera-intl explain agents`
     prints.
-- `packages/intl-e2e` holds the Next.js, TanStack Start and `effect/ui` fixture apps and their Playwright gates.
-  Private; nothing depends on it, so its framework dependencies stay out of consumers' installs.
+- `packages/intl-e2e` holds the Next.js, TanStack Start, `effect/ui` and tsdown fixture apps and their gates: Playwright
+  specs, and for tsdown the built program's output. Private; nothing depends on it, so its framework dependencies stay
+  out of consumers' installs.
 - `apps/next-example` (Next.js App Router) and `apps/start-example` (TanStack Start) are the example
   apps: the recommended setup of the package on each host, each with its own Playwright specs
   against its production build and its own Vitest unit tests. Both are the same customer portal on
@@ -159,8 +160,8 @@ Each kind of test lives with its owner:
   `packages/intl/test/bundle-boundary.test.ts`, against the built package.
 - Host integration as consumers get it: `packages/intl-e2e`, whose script builds each fixture app on
   the linked package, then on its `pnpm pack` archive installed as a real copy, and runs the
-  Playwright specs in `tests/` against each build. A new host adapter or build plugin adds a
-  fixture app there.
+  Playwright specs in `tests/` against each build (the tsdown fixture serves no page, so its built program
+  runs and its output is compared). A new host adapter or build plugin adds a fixture app there.
 - The recommended setup on each host: `apps/<name>/tests`, Playwright specs against the example
   app's production build, run by its `e2e` script, and `apps/<name>/test`, its Vitest unit tests
   (pure logic and the compiled catalog, behind the catalog check). The Effect example's `tests` are
